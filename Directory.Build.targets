@@ -1,0 +1,8 @@
+<Project>
+  <!-- Fail the build loudly if /VERSION is missing/empty instead of silently
+       shipping a wrong version. -->
+  <Target Name="PcAgentCheckVersion" BeforeTargets="CoreCompile">
+    <Error Condition="'$(PcAgentVersion)' == ''"
+           Text="VERSION file at repo root is missing or empty; assembly version cannot be determined." />
+  </Target>
+</Project>
