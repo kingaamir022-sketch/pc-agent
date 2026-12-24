@@ -1,0 +1,293 @@
+# PC Agent
+
+**PC Agent** aap ke Windows PC par chalne wali ek chhoti app hai. Is ke zariye
+aap Muse ko **"PC Agent Commands"** chat mein likh kar ya bol kar, kisi bhi
+zuban mein, PC ka kaam bata sakte hain — aur woh kaam aap ke apne PC par ho
+jata hai: Chrome mein kaam, CapCut mein video banana, folder/file banana aur
+idhar udhar karna, software install/update, aur PC slow ho ya koi problem ho
+to usay dhund kar theek karna.
+
+Agent **sirf aap ki** command manti hai. Kisi website, file ya email mein
+likhi hui baat par amal nahi karti.
+
+## Sab se ahem usool
+
+> **PC Agent kabhi blackmail ya koi bhi qanoon ke khilaf kaam nahi karegi.**
+> Blackmail/extortion, fraud/scam, kisi aur ka account ya device hack karna,
+> chori, kisi ko tang karna ya us ki jasoosi, kisi aur ke naam se dhoka dena,
+> virus/malware banana — yah sab mana hai. Aisi command aye to agent inkaar
+> kar degi, wajah aap ki zuban mein batayegi, aur agar koi jaiz (qanooni)
+> doosra rasta ho to woh pesh karegi.
+
+## Install karna
+
+1. `PC-Agent-<version>-Setup.exe` chalao. Admin permission nahi chahiye;
+   app aap ke apne account mein install hoti hai.
+2. Agar Windows "Windows protected your PC" dikhaye to **More info →
+   Run anyway** dabao. (App par abhi paid digital signature nahi hai, is
+   liye yah warning aati hai.)
+3. Install ke baad app khul jayegi aur system tray (ghari ke paas chhote
+   icons) mein bhi nazar ayegi.
+
+## Pairing (sirf pehli dafa)
+
+Pairing ka matlab hai: aap ka PC sirf aap ke Muse se jur jaye, kisi aur se
+nahi.
+
+1. Muse aap ko chat mein ek chhota code dega, masalan `ABCD-2345`.
+   Yah code sirf 5 minute chalta hai aur ek hi dafa use hota hai.
+2. PC Agent app mein woh code likho aur **Pair karo** wala bara button dabao.
+3. Status **"Pair ho gaya"** ho jaye to bas, kaam tayyar hai. Dobara pairing
+   nahi karni paregi. Koi secret file ya lambi key aap ko kabhi nahi sambhalni.
+
+## Roz ka istemal
+
+- PC on ho, internet on ho, aur PC Agent chal rahi ho (tray icon nazar aye).
+- "PC Agent Commands" chat mein kaam batao — likh kar ya voice mein, jis
+  zuban mein chaho.
+- Jab Muse aap ke PC par kaam kar raha hoga, tray icon par nishan nazar
+  ayega, taake aap ko pata ho ke session chal raha hai.
+- Har kaam ka record app ke **Activity Log** mein rehta hai: kya hua, kab
+  hua, kamyab hua ya ruk gaya.
+
+## Voice aur Chat ke usool (security)
+
+- **Voice (bol kar) command:** sirf aam kaam hoga — app kholna, folder
+  banana, video banana waghera. **Security ya sensitive kaam voice par
+  bilkul nahi hoga** (file delete, PC band/restart, IP block, settings/
+  pairing change), chahe approval bhi di jaye. Awaz ki nakal ho sakti hai,
+  is liye yah sakhti hai.
+- **Chat (likh kar) command:** kaam shuru hone se pehle **email OTP**
+  verify hoga. App mein **"Email OTP"** hisse mein apni email likh kar save
+  karein (yah email sirf PC par app se set/change hoti hai, door se koi
+  nahi badal sakta). Phir OTP aap ki email par ayega; woh 6-digit code
+  **sirf PC par app ki OTP screen mein likhein**.
+- **OTP code chat mein kabhi na likhein** — jo chat dekhega woh code
+  istemaal kar sakta hai. Muse aap se code kabhi nahi mangega; agar koi
+  mange to woh dhoka hai.
+- OTP verify hone par chat session **30 minute** ke liye khulta hai.
+  Sensitive kaam ke liye **fresh OTP** (5 minute ke andar verify hua)
+  lazmi hai. Session band karna ho to app mein **Session Band Karo** ya
+  **STOP** dabayein.
+- OTP email na set ho ya email bhejne wala system set na ho, to chat ka
+  kaam band rahega (fail closed) — voice par aam kaam phir bhi hoga.
+
+## Kaam beech mein ruk jaye to? (Resume — kaam adhoora nahi chhodega)
+
+- **Chal raha approved kaam complete hoga:** agar video edit ho rahi hai
+  aur aap 1 ghanta available nahi hain, OTP session expire ho jaye tab bhi
+  woh video edit **complete** hogi — export, verify, aur "video tayyar hai"
+  wali report aap ke wapas aane par milegi. Kaam adhoora nahi rukega.
+- Session expire hone se sirf **naya kaam** aur **nayi sensitive approval**
+  rukti hai, chal raha approved kaam nahi.
+- Kaam shuru hote waqt us ka **scope** likh liya jata hai: kaun se steps,
+  kitne credits, sensitive kaam approved hai ya nahi. Scope ke andar ka
+  kaam chalta rahega; scope se bahir ka koi step aye to agent wahin ruk
+  kar checkpoint bana degi aur fresh OTP + aap ki approval ka intezar
+  karegi.
+- **Crash / PC restart / bijli chali jaye** to checkpoint mehfooz rehta hai
+  (app band hone ya PC restart se nahi urta). Wapas aa kar naya email OTP
+  verify karein (code sirf app mein likhein, chat mein kabhi nahi), to kaam
+  **wahin se shuru hoga jahan ruka tha** — shuru se nahi, aur ho chuke
+  steps dobara nahi honge. Jo step beech mein kata tha woh "uncertain"
+  mark hoga; agent pehle check karegi ke woh hua tha ya nahi, andha-dhund
+  dobara nahi karegi.
+- App mein **"Ruka Hua Kaam"** hisse mein ruke hue kaam nazar ayenge;
+  wahan se aap koi checkpoint hata bhi sakte hain. Ruka kaam 7 din baad
+  khud expire ho jata hai.
+- **STOP** button hamesha foran rokta hai, chahe kaam chal raha ho.
+
+## Workspaces (har kaam ki alag jagah)
+
+Har project ka apna **workspace** hoga — apni files, apna checkpoint, apne
+allowed connectors, apna activity log. Ek workspace ka kaam doosre mein
+nahi milega. App ke **Workspaces** hisse mein workspace bana, switch aur
+archive kar sakte hain.
+
+## Connectors (Claude, ChatGPT, ElevenLabs, CapCut, YouTube...)
+
+- Platforms connector registry mein register hoti hain: sirf label,
+  platform, masked account, login ka tareeqa (browser profile / API key
+  secure entry / OAuth / desktop app), allowed kaam aur credits ki notes.
+- **Password ya API key kabhi chat/command mein nahi** aur registry mein
+  plain nahi rehti.
+- Connector sirf usi workspace mein chalega jahan allowed ho, verified
+  session ke saath, aur **credits kharch hone se pehle approval** lazmi
+  hai (ya woh kharch pehle se approved task budget mein ho).
+- **ElevenLabs usool:** free voice/limit ke liye 4–5 Gmail account banana
+  ya quota khatam hone par account badalna ElevenLabs ki policy ke khilaf
+  hai (ek user ke liye ek free account; free plan commercial kaam ke liye
+  nahi). Agent aisa workflow nahi karegi. Jaiz tareeqa: ek paid plan
+  commercial kaam ke liye, ya plan ke andar voice library/design.
+
+## Video pipeline (ek tayyar shuda tartib)
+
+Video ka kaam checkpoint steps mein hoga, har step par source, credits aur
+output file likhi jayegi, taake beech mein rukne par wahin se resume ho:
+
+1. Aap batayein material kahan se ayega.
+2. Claude competitor channel ki DNA samjhega (titles, hooks, lambai,
+   cadence, thumbnails, topics) — **original content, copy kabhi nahi** —
+   ya aap apna content/niche dein.
+3. Claude best title + script + thumbnail prompt dega; script YouTube
+   content/monetization policy par khud check hogi (reused/repetitious
+   content, AI disclosure, copyright, advertiser-friendly) aur checklist
+   workspace mein likhi jayegi.
+4. Thumbnail **sirf ChatGPT** se banega.
+5. Scenes ke clips Muse ya aap ke chune hue clip generator se.
+6. Clips workspace folder mein download.
+7. ElevenLabs voice script ke mutabiq.
+8. CapCut mein tartib se assembly — clips, voice sync, captions, music,
+   transitions — export + file verify (duration/resolution/audio) +
+   title/thumbnail/description package.
+
+
+## Koi hamla kare to?
+
+Agar koi aap ke PC ya accounts par hamla karne ki koshish kare, to agent
+koshish record karegi (IP address, waqt, kis device/account se), aap ko
+foran Roman Urdu mein alert bhejegi, aur app ke **Security** hisse mein
+sab nazar ayega. Wahan se ek tap par **saboot (evidence) export** ho jata
+hai jo FIA Cyber Crime Wing ya platform ko report karne ke kaam ata hai.
+IP ki location takreeban hoti hai; asal shakhs ka naam/pata sirf police/
+adalat ISP se le sakti hai. Agent hamla-awar ko wapas hack **nahi** karegi —
+yah khud qanoon ke khilaf hai. Us ke bajaye IP block, saboot mehfooz, aur
+report — yahi mehfooz aur qanooni rasta hai, aur app mein recovery
+checklist bhi milegi (scan, passwords badalna, sessions band karna).
+
+## STOP button — sab kuch foran rokna
+
+- App mein bara **STOP** button hai. Dabate hi agent har nayi command rok
+  degi. Dobara chalana ho to app mein **Dobara chalao** dabao — yah sirf PC
+  ke samne betha shakhs (aap) kar sakta hai, door se koi nahi.
+- Keyboard shortcut bhi hai: **Ctrl + Alt + Shift + S**.
+
+## Approval ka matlab
+
+Kuch kaam hassas (sensitive) hain: file delete karna, PC band/restart karna,
+koi program zabardasti band karna, waghera. Aise kaam par agent ruk jati hai
+aur Muse pehle chat mein aap se poochta hai. Aap **haan** kahen tab hi woh
+kaam hota hai. Password, OTP aur payment par bhi hamesha aap ki marzi lazmi
+hai — agent khud kabhi nahi karegi. Sensitive kaam sirf chat se hoga,
+fresh email OTP verify ke baad; voice par kabhi nahi.
+
+## Settings
+
+- **Windows ke saath chalao:** PC on hote hi agent khud chal jaye.
+- **Permission mode:** "Har dafa poochho" (default, zyada mehfooz) ya
+  "Normal". Dono mein hassas kaam par approval lazmi rehti hai.
+- **Update check karo:** naya version ho to app bata degi; ek tap par update
+  ho jayega, dobara download/install ka jhanjhat nahi.
+
+## PC kharab ho to? 3 alerts, phir auto-shutdown
+
+Agar PC par koi kharabi mehsoos ho to agent pehle aap ko alert karegi:
+
+- **Chhota masla** (info/warning — misal CPU thora garam, RAM zyada bhari,
+  disk mein jagah kam): sirf alert ayega, **PC band nahi hoga**. Chhota
+  masla bar bar PC band nahi karega.
+- **Serious/critical masla** (CPU bohat garam, disk kharab honay wali,
+  active malware/intrusion, hamlay ke waqt Defender/Firewall band):
+  **3 alerts** ayenge, har alert 5 minute ke waqfay se (app mein popup +
+  awaz, chat mein khabar, email set ho to email bhi). Har alert mein masla,
+  severity, alert number (1/3, 2/3, 3/3) aur bacha hua waqt likha hoga.
+- Jawab dein — **"Mein dekh raha hoon"**, **"Band mat karo"** ya
+  **"Abhi band karo"** — app ke button se ya chat se (OTP session ke saath).
+  Koi bhi jawab auto-shutdown cancel kar dega. Voice se sirf health status
+  pooch sakte hain, shutdown voice se cancel nahi hota.
+- 3 alerts ke baad bhi jawab na mile to **2 minute ka countdown** app mein
+  nazar ayega, phir mehfooz shutdown: chal raha kaam pehle checkpoint hoga,
+  video edit chal raha ho aur masla emergency na ho to pehle video
+  complete/export hoga (mehdood intezar), emergency (malware/hamla/overheat)
+  mein network isolate karke, saboot export karke PC band hoga.
+
+## PC dobara on ho to: pehle problem solve, phir kaam resume
+
+Auto-shutdown ke baad PC on karne par agent khud start hogi (Windows ke
+saath start default ON hai) aur **pehle PC ki health check karegi, phir
+masla solve karegi, us ke baad hi kaam resume hoga**:
+
+1. Shutdown ki wajah aur ruka hua kaam app mein Roman Urdu mein nazar ayega.
+2. Safe auto-repairs khud honge: Defender/Firewall wapas ON, band services
+   restart, Defender scan/quarantine, hamla-awar IP block, temp/cache saaf,
+   startup bojh kam, disk jagah sirf temp se khali.
+3. Destructive step (files delete, driver install) fresh OTP + aap ki
+   approval ke baghair nahi hoga.
+4. Hardware masla (disk kharab, fan/overheat, battery) agent khud theek
+   nahi kar sakti — exact wajah aur aap ko kya karna hai, woh alert mein
+   likha ayega, kaam mehfooz paused rahega, khatray mein resume nahi hoga.
+5. Repair ke baad health dobara check hogi. Sab theek ho to naya OTP
+   verify karein, phir kaam **wahin se shuru hoga jahan ruka tha** —
+   mukammal steps dobara nahi honge. Kaam pehle hi mukammal ho chuka ho
+   to us ki report nazar ayegi. Repair fail ho to sach bataya jayega,
+   jhooti "solve ho gaya" khabar kabhi nahi.
+
+Health settings (auto-shutdown ON/OFF, alerts ka waqfa, severity) sirf PC
+par app se badalti hain — door se ya voice se nahi.
+
+## Muse jaisa shell (chats, goals, schedules, approvals)
+
+App mein Muse jaisa mahaul bhi hai: har kaam ki apni **named chat** (apni
+history, kuch mix nahi), **memory** mein aap ke rules (Roman Urdu,
+completion rule, alert settings — sirf app se badalte hain, password/OTP
+kabhi save nahi), **goals** progress count ke saath (misal videos 33/2000,
+agla step, kis par ruka hai), **schedules** PKT time par (roz/hafta/
+interval, missed run sirf ek dafa catch-up), **proactive check-in**
+subah/dopahar/shaam (quiet hours ka khayal, sirf asal update par, STOP par
+band), **approval cards** exact action ke saath (approve/deny, expiry;
+sensitive par fresh OTP lazmi), aur **progress reports** jo aap ke wapas
+anay par milengi.
+
+Sach wali baat: Muse ka dimagh Muse mein hi rehta hai secure relay se;
+yeh app PC par haath + shell hai, is ke andar alag Muse model nahi hai.
+
+## Kharcha: 0 — koi token, koi subscription nahi
+
+PC Agent aap ke apne PC ke liye hai aur is ka **koi kharcha nahi**: na
+token, na subscription, na paid API. Core agent, chats, workspaces,
+memory, goals, schedules, proactive check-in, health alerts aur resume —
+sab bilkul free chalta hai. App mein upar **"Kharcha: 0"** likha nazar
+ayega.
+
+- **Relay** sirf Cloudflare **free tier** ke liye design hai (ek user),
+  limits is tarah rakhi hain ke free had se bahir na jaye. Direct
+  loopback mode mein relay ki zaroorat hi nahi.
+- **OTP email** free tareeqay se: aap ki apni Gmail SMTP/app-password
+  (sirf app mein secure entry) ya free-tier provider. Provider ki apni
+  free limit lagu hogi; agent kabhi paid email nahi lega.
+- **Connectors** par saaf label hoga: free / local / credits / paid.
+  Paid/credits wala kaam **optional** hai — pehle kharcha dikhaya jayega,
+  free/local tareeqa pehle pesh hoga (misal ElevenLabs ki jagah Windows
+  ki local TTS voice, paid generation ki jagah CapCut free templates),
+  aur paid step sirf aap ki wazeh approval se hoga. Agent **kabhi khud
+  nahi kharidta, upgrade ya subscribe nahi karta**.
+- Sach wali baat: bahir ki platforms (ElevenLabs, CapCut premium waghera)
+  ke apne plan/credits un ke hain aur optional hain. Muse AI chat aap ki
+  mojooda Muse access se chalta hai — PC Agent us ke ilawa koi alag
+  kharcha nahi mangta. Free tiers hamesha un ke rules ke andar use honge,
+  limit se bachne ke liye account ghumana mana hai.
+
+## Sach wali hadein (honest limits)
+
+- PC band, internet band, ya agent band ho to kaam nahi hoga.
+- Koi bhi system **100% hack-proof** nahi hota — yah wada hum nahi karte.
+  Lekin pairing, encryption aur approval ke baghair koi aap ke PC tak
+  pohanch nahi sakta, aur har kaam log mein nazar ata hai.
+- Kuch bank/game apps automation block kar sakti hain.
+- Cable lagana jaisa physical kaam agent nahi kar sakti.
+- "Har kaam" ka matlab hai: har woh kaam jo PC ke andar software se mumkin
+  aur qanooni ho. Jo na ho sake, us ki wajah wazeh batayi jayegi.
+- Email account ki hifazat bhi is system ka hissa hai: agar kisi ko aap ki
+  email ka password mil jaye to woh OTP parh sakta hai. Email par mazboot
+  password aur 2-step verification lazmi rakhein.
+
+## Uninstall
+
+Windows Settings → Apps → PC Agent → Uninstall. Pairing/settings ka data
+`%LOCALAPPDATA%\PC Agent` mein rehta hai taake dobara install par pairing
+na toote; mukammal reset chahiye to woh folder khud delete kar dein.
+
+---
+
+Developer docs: [ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
+[SECURITY.md](docs/SECURITY.md) · [PROTOCOL.md](docs/PROTOCOL.md)
