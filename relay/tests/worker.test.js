@@ -1,0 +1,229 @@
+// HTTP routing tests for worker.js using a fake Durable Object state.
+// This exercises the real route/auth/status-code code in Node, but NOT the
+// real Cloudflare runtime: WebSocketPair upgrade, DO hibernation/eviction,
+// and wrangler deployment can only be verified after an actual deploy.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { RelayDO } from '../src/worker.js';
+import { DEVICE_ID, FakeSocket, commandEnvelope, resultEnvelope } from './helpers.js';
+
+const TOKEN = 'test-controller-token-0123456789abcdef';
+
+function makeRelay(env = {}) {
+  const store = new Map();
+  const state = {
+    storage: {
+      get: async (k) => store.get(k),
+      put: async (k, v) => { store.set(k, v); },
+    },
+  };
+  const relay = new RelayDO(state, { CONTROLLER_TOKEN: TOKEN, COMMAND_WAIT_MS: '30', ...env });
+  return { relay, store };
+}
+
+function req(path, { method = 'GET', body, auth = TOKEN, headers = {} } = {}) {
+  return new Request(`https://relay.example${path}`, {
+    method,
+    headers: {
+      ...(auth ? { authorization: `Bearer ${auth}` } : {}),
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...headers,
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+}
+
+test('health endpoint is public and reveals nothing', async () => {
+  const { relay } = makeRelay();
+  const res = await relay.fetch(req('/', { auth: null }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, service: 'pc-agent-relay' });
+});
+
+test('controller API requires Bearer auth on every route', async () => {
+  const { relay } = makeRelay();
+  for (const [path, method] of [
+    ['/pairing', 'POST'], ['/pairing/abc', 'GET'], ['/pairing/abc/payload', 'POST'],
+    ['/devices', 'GET'], [`/devices/${DEVICE_ID}/commands`, 'POST'],
+    [`/devices/${DEVICE_ID}/results/c1`, 'GET'], [`/devices/${DEVICE_ID}`, 'DELETE'],
+  ]) {
+    const noAuth = await relay.fetch(req(path, { method, auth: null, body: method === 'POST' ? {} : undefined }));
+    assert.equal(noAuth.status, 401, `${method} ${path} without auth`);
+    assert.equal((await noAuth.json()).error.code, 'unauthorized');
+    const wrong = await relay.fetch(req(path, { method, auth: 'wrong-token', body: method === 'POST' ? {} : undefined }));
+    assert.equal(wrong.status, 401, `${method} ${path} with wrong auth`);
+  }
+});
+
+test('missing CONTROLLER_TOKEN secret fails closed with 503', async () => {
+  const { relay } = makeRelay({ CONTROLLER_TOKEN: undefined });
+  const res = await relay.fetch(req('/devices'));
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).error.code, 'server_misconfigured');
+});
+
+test('POST /pairing -> 201 with code; GET /pairing/:id waiting; persisted hash only', async () => {
+  const { relay, store } = makeRelay();
+  const res = await relay.fetch(req('/pairing', { method: 'POST', body: {} }));
+  assert.equal(res.status, 201);
+  const created = await res.json();
+  assert.match(created.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.ok(created.pairingId);
+  assert.ok(created.expiresAt);
+
+  const status = await relay.fetch(req(`/pairing/${created.pairingId}`));
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).status, 'waiting');
+
+  const persisted = JSON.stringify([...store.values()]);
+  assert.ok(!persisted.includes(created.code.replace('-', '')), 'plaintext code persisted');
+});
+
+test('full HTTP flow: claim via core, payload, command 202, result poll, delete', async () => {
+  const { relay } = makeRelay();
+  const created = await (await relay.fetch(req('/pairing', { method: 'POST', body: {} }))).json();
+
+  // Simulate the device WebSocket claim (real WS upgrade is CF-only).
+  await relay.init();
+  const socket = new FakeSocket();
+  relay.core.claimPairing(
+    { code: created.code, deviceId: DEVICE_ID, deviceName: 'Aamir-PC', appVersion: '0.1.0' },
+    socket,
+  );
+
+  let res = await relay.fetch(req(`/pairing/${created.pairingId}`));
+  let body = await res.json();
+  assert.equal(body.status, 'claimed');
+  assert.equal(body.deviceId, DEVICE_ID);
+
+  res = await relay.fetch(req(`/pairing/${created.pairingId}/payload`, {
+    method: 'POST', body: { payload: { salt: 's', nonce: 'n', ciphertext: 'c' } },
+  }));
+  assert.equal(res.status, 200);
+  assert.equal(socket.lastOfType('pairing_payload').payload.ciphertext, 'c');
+
+  res = await relay.fetch(req('/devices'));
+  body = await res.json();
+  assert.ok(Array.isArray(body), 'GET /devices returns a bare array per spec');
+  assert.equal(body[0].online, true);
+
+  // Command: no result within the (test-shortened) wait -> 202 pending.
+  res = await relay.fetch(req(`/devices/${DEVICE_ID}/commands`, {
+    method: 'POST', body: { envelope: commandEnvelope('cmd-1') },
+  }));
+  assert.equal(res.status, 202);
+  assert.deepEqual(await res.json(), { commandId: 'cmd-1', status: 'pending' });
+  assert.equal(socket.lastOfType('command').envelope.id, 'cmd-1');
+
+  res = await relay.fetch(req(`/devices/${DEVICE_ID}/results/cmd-1`));
+  assert.deepEqual(await res.json(), { status: 'pending', commandId: 'cmd-1' });
+
+  relay.core.handleDeviceMessage(DEVICE_ID,
+    JSON.stringify({ type: 'result', envelope: resultEnvelope('cmd-1') }));
+  res = await relay.fetch(req(`/devices/${DEVICE_ID}/results/cmd-1`));
+  body = await res.json();
+  assert.equal(body.status, 'done');
+  assert.equal(body.envelope.id, 'cmd-1');
+
+  res = await relay.fetch(req(`/devices/${DEVICE_ID}`, { method: 'DELETE' }));
+  assert.equal(res.status, 200);
+  res = await relay.fetch(req('/devices'));
+  assert.deepEqual(await res.json(), []);
+});
+
+test('command answered during wait -> 200 done with envelope', async () => {
+  const { relay } = makeRelay({ COMMAND_WAIT_MS: '2000' });
+  await relay.init();
+  const created = relay.core.createPairing();
+  relay.core.claimPairing(
+    { code: created.code, deviceId: DEVICE_ID, deviceName: 'Aamir-PC' }, new FakeSocket());
+
+  const pending = relay.fetch(req(`/devices/${DEVICE_ID}/commands`, {
+    method: 'POST', body: { envelope: commandEnvelope('cmd-fast') },
+  }));
+  // Let the route post the command, then deliver the result.
+  await new Promise((r) => setTimeout(r, 20));
+  relay.core.handleDeviceMessage(DEVICE_ID,
+    JSON.stringify({ type: 'result', envelope: resultEnvelope('cmd-fast') }));
+  const res = await pending;
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.status, 'done');
+  assert.equal(body.envelope.id, 'cmd-fast');
+});
+
+test('offline device command -> 409 device_offline over HTTP', async () => {
+  const { relay } = makeRelay();
+  await relay.init();
+  const created = relay.core.createPairing();
+  const socket = new FakeSocket();
+  relay.core.claimPairing(
+    { code: created.code, deviceId: DEVICE_ID, deviceName: 'Aamir-PC' }, socket);
+  relay.core.detachSocket(DEVICE_ID, socket);
+
+  const res = await relay.fetch(req(`/devices/${DEVICE_ID}/commands`, {
+    method: 'POST', body: { envelope: commandEnvelope('cmd-1') },
+  }));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error.code, 'device_offline');
+});
+
+test('unknown routes/devices/results and bad JSON get clean errors', async () => {
+  const { relay } = makeRelay();
+  let res = await relay.fetch(req('/nope'));
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).error.code, 'not_found');
+
+  res = await relay.fetch(req(`/devices/${DEVICE_ID}`, { method: 'DELETE' }));
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).error.code, 'unknown_device');
+
+  res = await relay.fetch(new Request('https://relay.example/pairing', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: '{not json',
+  }));
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error.code, 'invalid_json');
+});
+
+test('device WS endpoint without upgrade -> 426 (real upgrade is CF-only)', async () => {
+  const { relay } = makeRelay();
+  const res = await relay.fetch(req('/device/ws', { auth: null }));
+  assert.equal(res.status, 426);
+  assert.equal((await res.json()).error.code, 'upgrade_required');
+});
+
+test('otp routes: verify is local-only 403, request fails closed, session masked', async () => {
+  const { relay } = makeRelay();
+  await relay.init();
+  const created = relay.core.createPairing();
+  relay.core.claimPairing(
+    { code: created.code, deviceId: DEVICE_ID, deviceName: 'Aamir-PC' },
+    new FakeSocket());
+  relay.core.registerOtpEmail(DEVICE_ID, 'aamir@example.com');
+
+  // Controller can never verify an OTP (chat must never carry the code).
+  let res = await relay.fetch(req(`/devices/${DEVICE_ID}/otp/verify`,
+    { method: 'POST', body: { code: '123456' } }));
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).error.code, 'otp_verify_local_only');
+
+  // No email provider secrets in env: fail closed.
+  res = await relay.fetch(req(`/devices/${DEVICE_ID}/otp/request`,
+    { method: 'POST', body: {} }));
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).error.code, 'email_not_configured');
+
+  res = await relay.fetch(req(`/devices/${DEVICE_ID}/session`));
+  assert.equal(res.status, 200);
+  const session = await res.json();
+  assert.equal(session.maskedEmail, 'aa***@example.com');
+  assert.equal(session.verified, false);
+  assert.ok(!JSON.stringify(session).includes('aamir@example.com'));
+
+  res = await relay.fetch(req(`/devices/${DEVICE_ID}/session/revoke`,
+    { method: 'POST', body: {} }));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).verified, false);
+});
