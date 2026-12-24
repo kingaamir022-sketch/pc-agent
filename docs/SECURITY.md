@@ -210,9 +210,17 @@ Who we defend against:
 
 ## Health monitor, 3-alert auto-shutdown, boot repair (2026-12-24)
 
-- **Severity discipline:** info/warning findings are alert-only and
-  NEVER shut the PC down. Only serious/critical findings at/above the
-  locally configured threshold (default serious) enter the flow:
+- **Severity discipline (amended 2026-12-24, user: "auto shut down
+  jab hi ho jab pc bhut hi bada khatra ho, agr koi problem milti hy to
+  usy solve kardy"):** auto-shutdown ONLY for extreme danger
+  (`ShutdownEligible` = emergency + critical: active malware/intrusion,
+  critical overheating, protection off during an attack, mass
+  unauthorized attempts). Every other finding — serious included
+  (BSOD history, disk SMART, RAM/CPU pressure, Defender/firewall off,
+  failed services) — NEVER shuts the PC down: alert + automatic safe
+  auto-repair attempt + report fixed/approval-pending, work continues.
+  The old serious threshold is normalized to critical. Extreme danger
+  enters the flow:
   exactly 3 alerts (default 5 min apart, app popup+sound, structured
   chat payload in `status.ping`/`health.status`, email if SMTP
   configured), then a visible 2-minute countdown, then safe shutdown.

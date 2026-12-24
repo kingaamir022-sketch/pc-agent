@@ -28,8 +28,9 @@ public sealed class WindowsOsLayer : IOsLayer
     }
 
     public Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? width,
-        int? height, int? maxWidth, CancellationToken ct)
+        int? height, int? maxWidth, ScreenshotOptions? options, CancellationToken ct)
     {
+        options ??= new ScreenshotOptions();
         var screen = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
         int rx = Math.Clamp(x ?? screen.X, screen.X, screen.Right - 1);
         int ry = Math.Clamp(y ?? screen.Y, screen.Y, screen.Bottom - 1);
@@ -49,18 +50,22 @@ public sealed class WindowsOsLayer : IOsLayer
                 current = Resize(current, maxWidth.Value);
                 ownsCurrent = true;
             }
-            // Cap result plaintext at 8 MiB: base64 inflates by 4/3, so keep
-            // PNG under ~6 MiB by downscaling until it fits.
+            // JPEG by default and capped small: a ~794 KB full PNG result
+            // flapped the relay socket live. PNG/full stays available via
+            // params, still capped so one result cannot kill the socket.
+            bool jpeg = options.NormalizedFormat == "jpeg";
+            long cap = jpeg ? 900 * 1024 : 6 * 1024 * 1024;
+            int quality = options.NormalizedQuality;
             while (true)
             {
-                using var ms = new MemoryStream();
-                current.Save(ms, ImageFormat.Png);
-                var bytes = ms.ToArray();
-                if (bytes.Length <= 6 * 1024 * 1024 || current.Width <= 320)
+                var bytes = jpeg ? EncodeJpeg(current, quality) : EncodePng(current);
+                if (bytes.Length <= cap || current.Width <= 320)
                 {
-                    return Task.FromResult(new ScreenshotResult("png",
-                        current.Width, current.Height, Convert.ToBase64String(bytes)));
+                    return Task.FromResult(new ScreenshotResult(
+                        jpeg ? "jpeg" : "png", current.Width, current.Height,
+                        Convert.ToBase64String(bytes)));
                 }
+                if (jpeg && quality > 40) { quality -= 15; continue; }
                 var smaller = Resize(current, Math.Max(320, current.Width * 3 / 4));
                 if (ownsCurrent) current.Dispose();
                 current = smaller;
@@ -68,6 +73,26 @@ public sealed class WindowsOsLayer : IOsLayer
             }
         }
         finally { if (ownsCurrent) current.Dispose(); }
+    }
+
+    private static byte[] EncodePng(Bitmap bitmap)
+    {
+        using var ms = new MemoryStream();
+        bitmap.Save(ms, ImageFormat.Png);
+        return ms.ToArray();
+    }
+
+    private static byte[] EncodeJpeg(Bitmap bitmap, int quality)
+    {
+        var codec = ImageCodecInfo.GetImageEncoders()
+            .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+        using var ms = new MemoryStream();
+        if (codec is null) { bitmap.Save(ms, ImageFormat.Jpeg); return ms.ToArray(); }
+        using var parameters = new EncoderParameters(1);
+        parameters.Param[0] = new EncoderParameter(
+            System.Drawing.Imaging.Encoder.Quality, (long)quality);
+        bitmap.Save(ms, codec, parameters);
+        return ms.ToArray();
     }
 
     private static Bitmap Resize(Bitmap source, int newWidth)
@@ -322,13 +347,18 @@ public sealed class WindowsOsLayer : IOsLayer
 
     // ---------------- apps / windows / processes ----------------
 
-    public Task AppOpenAsync(string target, string? args, CancellationToken ct)
+    public Task<string> AppOpenAsync(string target, string? args, CancellationToken ct)
     {
+        var resolved = ResolveApp(target);
+        if (resolved is null)
+            throw new AgentException(ErrorCodes.OsError,
+                $"'{target}' nahi mila: known jagah, registry aur Start Menu " +
+                "check kar liya. Poora path dein ya app install check karein.");
         try
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = target,
+                FileName = resolved,
                 Arguments = args ?? "",
                 UseShellExecute = true,
             });
@@ -336,9 +366,67 @@ public sealed class WindowsOsLayer : IOsLayer
         catch (Exception ex)
         {
             throw new AgentException(ErrorCodes.OsError,
-                $"'{target}' open nahi hua: {ex.Message}");
+                $"'{target}' ({resolved}) open nahi hua: {ex.Message}");
         }
-        return Task.CompletedTask;
+        return Task.FromResult(resolved);
+    }
+
+    private static string? ResolveApp(string target)
+    {
+        var env = new Dictionary<string, string>
+        {
+            ["LOCALAPPDATA"] = Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData),
+            ["APPDATA"] = Environment.GetFolderPath(
+                Environment.SpecialFolder.ApplicationData),
+            ["PROGRAMFILES"] = Environment.GetFolderPath(
+                Environment.SpecialFolder.ProgramFiles),
+            ["PROGRAMFILESX86"] = Environment.GetFolderPath(
+                Environment.SpecialFolder.ProgramFilesX86),
+            ["SYSTEMROOT"] = Environment.GetFolderPath(
+                Environment.SpecialFolder.Windows),
+            ["USERPROFILE"] = Environment.GetFolderPath(
+                Environment.SpecialFolder.UserProfile),
+        };
+        return AppResolver.Resolve(target, env, File.Exists,
+            RegistryAppPath, StartMenuShortcuts());
+    }
+
+    private static string? RegistryAppPath(string exeName)
+    {
+        foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
+        {
+            try
+            {
+                using var key = hive.OpenSubKey(
+                    @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exeName);
+                if (key?.GetValue(null) is string path && path.Length > 0)
+                    return path.Trim().Trim('"');
+            }
+            catch { /* registry is best-effort */ }
+        }
+        return null;
+    }
+
+    private static IEnumerable<string> StartMenuShortcuts()
+    {
+        foreach (var folder in new[]
+        {
+            Environment.SpecialFolder.StartMenu,
+            Environment.SpecialFolder.CommonStartMenu,
+        })
+        {
+            var root = Environment.GetFolderPath(folder);
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
+            string[] found;
+            try
+            {
+                found = Directory.GetFiles(root, "*.lnk",
+                    SearchOption.AllDirectories);
+            }
+            catch { continue; }
+            foreach (var shortcut in found) yield return shortcut;
+        }
     }
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);

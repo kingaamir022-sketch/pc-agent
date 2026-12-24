@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import sys
@@ -135,23 +136,30 @@ def http_json(method: str, url: str, body: dict | None = None, *,
     connection failure.  HTTP error statuses are returned, not raised, so
     callers can distinguish e.g. 409 device_offline / 202 pending."""
     data = None
-    headers = {"Accept": "application/json"}
+    # Cloudflare edge blocks the default Python-urllib user agent (403).
+    headers = {"Accept": "application/json", "User-Agent": "PC-Agent-Controller/0.1"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
     if use_token:
         headers["Authorization"] = "Bearer " + _controller_token()
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read()
-            return response.status, _parse_json(raw, url)
-    except urllib.error.HTTPError as exc:
-        raw = exc.read() if exc.fp else b""
-        return exc.code, _parse_json(raw, url, allow_empty=True)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        # Deliberately do not include headers/token in the message.
-        raise ControllerError(f"connection error talking to {url}: {exc}")
+    # The egress path occasionally drops a connection without a response;
+    # retry idempotent reads and pairing creation a few times.
+    last_exc = None
+    for _attempt in range(4):
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read()
+                return response.status, _parse_json(raw, url)
+        except urllib.error.HTTPError as exc:
+            raw = exc.read() if exc.fp else b""
+            return exc.code, _parse_json(raw, url, allow_empty=True)
+        except (urllib.error.URLError, TimeoutError, OSError,
+                http.client.IncompleteRead) as exc:
+            last_exc = exc
+    # Deliberately do not include headers/token in the message.
+    raise ControllerError(f"connection error talking to {url}: {last_exc}")
 
 
 def _parse_json(raw: bytes, url: str, allow_empty: bool = False):
@@ -378,10 +386,21 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
             raise ControllerError("agent response did not contain a result envelope")
     else:
         relay = _relay_base(config, getattr(args, "relay", None))
-        remaining = max(1.0, deadline - time.monotonic())
-        status, response = http_json(
-            "POST", f"{relay}/devices/{device_id}/commands",
-            {"envelope": envelope}, use_token=True, timeout=remaining + 5)
+        # The device socket can flap for a second or two (live finding);
+        # a 409 means NOT delivered, so resending the same envelope is
+        # safe. Retry a few times with short waits before giving up.
+        status, response = None, None
+        for wait in (0, 0.5, 1, 2, 3, 5):
+            if wait:
+                if time.monotonic() + wait >= deadline:
+                    break
+                time.sleep(wait)
+            remaining = max(1.0, deadline - time.monotonic())
+            status, response = http_json(
+                "POST", f"{relay}/devices/{device_id}/commands",
+                {"envelope": envelope}, use_token=True, timeout=remaining)
+            if status != 409:
+                break
         if status == 409:
             raise ControllerError(
                 "device_offline: the PC Agent is not connected. Check the PC "
@@ -688,7 +707,7 @@ def _add_send_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--task", default=None,
                         help="user's task description, for the policy pre-check")
     parser.add_argument("--save-screenshot", default=None, metavar="PATH",
-                        help="write screenshot PNG here; printed JSON gets the path")
+                        help="write screenshot image (JPEG by default) here; printed JSON gets the path")
     parser.add_argument("--save-evidence", default=None, metavar="PATH",
                         help="write evidence export here; printed JSON gets the path")
     parser.add_argument("--timeout", type=float, default=60.0,
@@ -811,7 +830,7 @@ def build_parser() -> argparse.ArgumentParser:
         parser.add_argument("--timeout", type=float, default=30.0)
         parser.add_argument("--config", default=None)
 
-    # Health monitor: 3-alert auto-shutdown. Voice may ask status only;
+    # Health: solve problems; 3-alert shutdown only extreme danger. Voice status only;
     # alert-ack (cancel/confirm shutdown) is chat + verified OTP session.
     p = sub.add_parser("health-status",
                        help="health.status: PC health, pending alerts/countdown")

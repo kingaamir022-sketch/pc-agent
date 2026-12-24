@@ -313,8 +313,8 @@ public sealed class MainForm : Form
             _host.Settings.HealthAutoShutdownEnabled = _healthAutoShutdown.Checked;
             _host.Settings.HealthAlertIntervalMinutes = (int)_healthInterval.Value;
             _host.Settings.HealthFinalCountdownSeconds = (int)_healthCountdown.Value;
-            _host.Settings.HealthShutdownSeverityThreshold =
-                _healthThreshold.SelectedIndex == 1 ? "critical" : "serious";
+            // Critical-extreme-only rule: never "serious".
+            _host.Settings.HealthShutdownSeverityThreshold = "critical";
             if (_smtpPassBox.Text.Length > 0)
             {
                 _host.SaveSmtpPasswordLocal(_smtpPassBox.Text);
@@ -327,15 +327,17 @@ public sealed class MainForm : Form
         };
         Add(saveSettings);
 
-        // Health monitor: 3 alerts -> countdown -> safe shutdown.
-        Add(Heading("PC Health — Kharabi Alert + Auto-Shutdown"));
+        // Health monitor: solve problems; shutdown only extreme danger.
+        Add(Heading("PC Health — Masla Solve + Sirf Bade Khatray Par Shutdown"));
         Add(new Label
         {
-            Text = "Chhota masla (info/warning) sirf alert hoga, PC band nahi " +
-                   "hoga. Serious/critical kharabi par 3 alerts ayenge; jawab " +
-                   "na mila to countdown ke baad kaam checkpoint karke PC khud " +
-                   "band ho jayega. PC dobara on karne par health pehle check " +
-                   "hogi aur kaam naya OTP verify karke wahin se resume hoga.",
+            Text = "Auto-shutdown sirf bohat bade khatray par hoga (active " +
+                   "malware/intrusion, CPU had se zyada garam): 3 alerts, " +
+                   "jawab na mile to countdown ke baad kaam checkpoint " +
+                   "karke PC band. Baaki har masla — serious bhi (blue " +
+                   "screen history, disk warning, RAM/CPU zyada, Defender/" +
+                   "Firewall band) — agent solve karne ki koshish karegi, " +
+                   "alert degi, PC band nahi hoga aur kaam chalega.",
             AutoSize = true,
         });
         _healthLabel.AutoSize = true;
@@ -374,7 +376,7 @@ public sealed class MainForm : Form
         };
         Add(healthNow);
         _healthAutoShutdown.Text =
-            "Serious kharabi par 3 alerts ke baad auto-shutdown ON";
+            "Sirf bohat bade khatray par 3 alerts ke baad auto-shutdown ON";
         _healthAutoShutdown.AutoSize = true;
         _healthAutoShutdown.Checked = _host.Settings.HealthAutoShutdownEnabled;
         Add(_healthAutoShutdown);
@@ -390,17 +392,16 @@ public sealed class MainForm : Form
         Add(_healthCountdown);
         Add(new Label
         {
-            Text = "Auto-shutdown kis severity par ho (sirf is PC se badlega):",
+            Text = "Auto-shutdown sirf critical bade khatray par hota hai:",
             AutoSize = true,
         });
         _healthThreshold.DropDownStyle = ComboBoxStyle.DropDownList;
         _healthThreshold.Items.AddRange(new object[]
         {
-            "serious — serious ya critical par",
-            "critical — sirf critical par",
+            "critical — sirf bohat bade khatray par (serious par kabhi nahi)",
         });
-        _healthThreshold.SelectedIndex =
-            _host.Settings.HealthShutdownSeverityThreshold == "critical" ? 1 : 0;
+        _healthThreshold.SelectedIndex = 0;
+        _healthThreshold.Enabled = false;
         Add(_healthThreshold);
 
         // Security

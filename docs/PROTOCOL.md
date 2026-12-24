@@ -68,8 +68,9 @@ envelope:
 - Replay protection: receiver rejects `ts` more than 120 s from its clock,
   and remembers seen envelope `id`s for 10 minutes; duplicates rejected.
 - Size caps: envelope JSON max 12 MiB (relay and agent enforce). Screenshot
-  PNG is base64 inside the result plaintext; agent caps screenshot result at
-  8 MiB plaintext by downscaling/re-encoding if needed.
+  image is base64 inside the result plaintext; default is a scaled JPEG
+  (maxWidth 1280, quality 70, capped ~900 KiB — a full PNG result flapped
+  the relay socket live), full/PNG is opt-in and still capped.
 
 Crypto test vector (RFC 8439 A.5) both implementations must assert:
 key=`808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f`,
@@ -109,8 +110,10 @@ Command types (v1):
   otpEmailConfigured, otpEmailMasked, session:{verified, fresh, maskedEmail,
   verifiedAt, expiresAt, freshUntil, remainingSec}, uptimeSec,
   screen:{width,height}} — allowed without OTP session (both origins)
-- `screen.screenshot` params {x?,y?,width?,height?, maxWidth?} →
-  {format:"png", width, height, imageBase64}
+- `screen.screenshot` params {x?,y?,width?,height?, maxWidth?, format?
+  ("jpeg"|"png", default jpeg), quality? (30-95, default 70), full?
+  (true = no downscale)} → {format, width, height, imageBase64}.
+  Default maxWidth 1280 unless full or explicit maxWidth.
 - `mouse.move` {x,y} ; `mouse.click` {x?,y?,button:"left|right|middle",
   count:1|2} ; `mouse.drag` {fromX,fromY,toX,toY,durationMs?} ;
   `mouse.scroll` {x?,y?,deltaY,deltaX?}
@@ -118,6 +121,9 @@ Command types (v1):
   `keyboard.hotkey` {keys:[...]}
 - `clipboard.get` → {text}; `clipboard.set` {text}
 - `app.open` {target, args?} target = exe path, app name, file path or URL;
+  friendly names (CapCut, Chrome, Edge, Notepad, ...) resolve via known
+  install paths, registry App Paths and Start Menu shortcuts;
+  result {opened, launched} carries the resolved path;
   `window.list` → [{handle,title,processName,pid}];
   `window.focus` {handle?|titleContains?}
 - `process.list` → [{pid,name,workingSetBytes}];
@@ -256,7 +262,7 @@ CLI `controller/pc_agent.py`:
   [--task "user's task description"]` → policy pre-check on --task text
   (refuse + explain + lawful alternative, exit code 3), builds envelope,
   posts to relay, waits/polls result, prints result JSON. Screenshot results:
-  `--save-screenshot PATH` writes PNG and replaces imageBase64 with the path
+  `--save-screenshot PATH` writes the image (JPEG by default) and replaces imageBase64 with the path
   in printed JSON.
 - `direct --host 127.0.0.1 --port 47821 ...` same send path over loopback
   HTTP for testing/direct use; pairing secret can be provisioned with
@@ -412,13 +418,14 @@ New command types (same envelope/origin/OTP gates as section 4):
   needs `approved=true`. Voice refused. Any cancel response stops the
   3-alert/countdown flow and is logged.
 - `health.settings` — LOCAL-ONLY (remote/voice refused). Settings:
-  auto-shutdown on/off, alert interval (default 5 min), final
-  countdown (default 120 s), severity threshold (serious|critical),
+  extreme-danger auto-shutdown on/off, alert interval (default 5 min),
+  final countdown (default 120 s), severity threshold (always critical;
+  serious problems are solve+alert, never shutdown),
   temperature/disk/battery thresholds, video-completion wait.
 - `health.repairApprove` — approval-gated boot repairs only; chat
   needs FRESH OTP + `approved=true`; voice refused. Boot order:
   health re-check → diagnose → safe auto-repairs → re-verify →
-  fresh OTP → exact-step resume. Still-critical/hardware blocks
+  fresh OTP → exact-step resume. Still-extreme-danger blocks
   `task.resume` with `health_critical`.
 - `status.ping` additionally returns `health` {state, severity,
   alertCount, totalAlerts, countdownSecondsLeft, bootBlocked,

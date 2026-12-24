@@ -693,9 +693,9 @@ Test("settings: normalize + save/load round-trip", () =>
     AssertEq("dev-1", loaded.DeviceId);
 });
 
-Test("version: assembly version comes from /VERSION (0.1.0)", () =>
+Test("version: assembly version comes from /VERSION (0.1.1)", () =>
 {
-    AssertEq("0.1.0", AppVersion.Current);
+    AssertEq("0.1.1", AppVersion.Current);
 });
 
 
@@ -1588,7 +1588,7 @@ TestAsync("health: response at alert 1/2/3 and during countdown cancels", async 
     foreach (var stage in new[] { 1, 2, 3, 4 })
     {
         var h = new HealthHarness(TempDir("health-cancel-" + stage));
-        h.Snapshot = new HealthSignalSnapshot(DiskSmartFailurePredicted: true);
+        h.Snapshot = new HealthSignalSnapshot(CpuTempC: 105); // extreme
         await h.Monitor.CheckOnceAsync();
         if (stage >= 2) { h.AdvanceMinutes(5); await h.Monitor.TickAsync(); }
         if (stage >= 3) { h.AdvanceMinutes(5); await h.Monitor.TickAsync(); }
@@ -1617,30 +1617,51 @@ TestAsync("health: response at alert 1/2/3 and during countdown cancels", async 
     Assert(local.Cancelled);
 });
 
-TestAsync("health: running video completes before non-emergency shutdown", async () =>
+TestAsync("health: serious BSOD/disk problems solve+alert, NEVER shutdown", async () =>
 {
-    var h = new HealthHarness(TempDir("health-video"));
-    var task = h.Tasks.Create("CapCut video edit", "video banana hai", "chat",
-        "", new List<TaskStep>
-        {
-            new() { Title = "Edit", CommandType = "pipeline.create" },
-            new() { Title = "Export" },
-        });
-    h.VideoWait = _ =>
-    {
-        h.Tasks.Complete(task.TaskId, "Video export ho gaya", queueReport: true);
-        return Task.FromResult(true);
-    };
-    h.Snapshot = new HealthSignalSnapshot(DiskSmartFailurePredicted: true);
+    // User rule 2026-12-24: shutdown only for very big danger; a problem
+    // found must be solved instead. Repeated BSOD history (the live case
+    // that shut the PC down) + disk SMART + RAM pressure: repair attempt
+    // + alert + approval-pending report, PC stays on, work continues.
+    var h = new HealthHarness(TempDir("health-serious-solve"));
+    h.Snapshot = new HealthSignalSnapshot(BsodPatternCountRecent: 3,
+        DiskSmartFailurePredicted: true, RamUsedPercent: 99,
+        FirewallEnabled: false);
     await h.Monitor.CheckOnceAsync();
-    h.AdvanceMinutes(10);
-    await h.Monitor.TickAsync();
-    h.AdvanceMinutes(2);
-    await h.Monitor.TickAsync();
-    AssertEq(1, h.Shutdowns);
-    Assert(h.Order.IndexOf("video_wait") < h.Order.IndexOf("checkpoint"),
+    AssertEq("normal", h.Monitor.State, "serious never enters shutdown flow");
+    AssertEq(1, h.Alerts.Count, "one solve+alert");
+    Assert(h.Alerts[0].RomanUrduText.Contains("PC band nahi hoga"),
+        h.Alerts[0].RomanUrduText);
+    Assert(h.Alerts[0].RomanUrduText.Contains("Solve ki koshish"),
+        h.Alerts[0].RomanUrduText);
+    Assert(h.Order.Contains("repair.restart_failed_services"),
+        "safe repair attempted: " + string.Join(",", h.Order));
+    Assert(h.Order.Contains("repair.reenable_defender_firewall"),
         string.Join(",", h.Order));
-    AssertEq(TaskStatuses.Completed, h.Tasks.Get(task.TaskId)!.Status);
+    Assert(!h.Order.Contains("repair.driver_install"),
+        "driver install needs approval, must not auto-run");
+    Assert(h.Alerts[0].RomanUrduText.Contains("approval"),
+        "approval-pending step reported: " + h.Alerts[0].RomanUrduText);
+    Assert(h.StateStore.Load().PendingRepairApprovals
+        .Contains("driver_install"), "pending approval recorded");
+    Assert(!h.Monitor.ResumeBlocked(out _), "work continues");
+    h.AdvanceMinutes(20); // inside 30-min cooldown
+    await h.Monitor.TickAsync();
+    await h.Monitor.CheckOnceAsync();
+    AssertEq(0, h.Shutdowns, "serious problem never shuts down");
+    AssertEq(1, h.Alerts.Count, "cooldown: no alert/repair spam");
+
+    // Stored old "serious" threshold must not re-enable shutdown.
+    var h2 = new HealthHarness(TempDir("health-serious-old-threshold"));
+    h2.Settings.HealthShutdownSeverityThreshold = "serious";
+    h2.Settings.Normalize();
+    AssertEq("critical", h2.Settings.HealthShutdownSeverityThreshold);
+    h2.Snapshot = new HealthSignalSnapshot(BsodPatternCountRecent: 2);
+    await h2.Monitor.CheckOnceAsync();
+    h2.AdvanceMinutes(30);
+    await h2.Monitor.TickAsync();
+    AssertEq(0, h2.Shutdowns, "old serious threshold ignored");
+    AssertEq("normal", h2.Monitor.State);
 });
 
 TestAsync("health: emergency malware isolates network + checkpoints first", async () =>
@@ -1680,7 +1701,7 @@ TestAsync("health: disabled auto-shutdown + critical threshold are alert-only", 
     await h2.Monitor.CheckOnceAsync();
     h2.AdvanceMinutes(30);
     await h2.Monitor.TickAsync();
-    AssertEq(0, h2.Shutdowns, "serious below critical threshold");
+    AssertEq(0, h2.Shutdowns, "serious overheat solve+alert, no shutdown");
 });
 
 TestAsync("health: settings remote refused, voice ack refused, voice status ok, ping summary", async () =>
@@ -1730,7 +1751,7 @@ TestAsync("boot: shutdown -> boot health ok -> fresh OTP -> exact-step resume, n
         });
     h.Tasks.Checkpoint(task.TaskId, 0, "complete", null, null, null, null, null, null, null, null, null);
     h.Tasks.Checkpoint(task.TaskId, 1, "begin", null, null, null, null, null, null, null, null, null);
-    h.Snapshot = new HealthSignalSnapshot(DiskSmartFailurePredicted: true);
+    h.Snapshot = new HealthSignalSnapshot(CpuTempC: 105); // extreme danger
     await h.Monitor.CheckOnceAsync();
     h.AdvanceMinutes(12);
     await h.Monitor.TickAsync();
@@ -1739,7 +1760,7 @@ TestAsync("boot: shutdown -> boot health ok -> fresh OTP -> exact-step resume, n
     AssertEq(1, h.Shutdowns);
     AssertEq(TaskStatuses.Paused, h.Tasks.Get(task.TaskId)!.Status);
 
-    // PC on again: new monitor, disk replaced (health ok).
+    // PC on again: new monitor, cooling fixed (health ok).
     var boot = new HealthHarness(dir);
     boot.Tasks = h.Tasks;
     boot.Snapshot = new HealthSignalSnapshot();
@@ -1788,7 +1809,7 @@ TestAsync("boot: repair success -> verify -> resume allowed", async () =>
     Assert(h.StateStore.Load().RepairLog.Count > 0);
 });
 
-TestAsync("boot: hardware fault alerts exact cause, no resume into danger", async () =>
+TestAsync("boot: hardware fault alerts exact cause, work continues (not extreme)", async () =>
 {
     var dir = TempDir("health-boot-hardware");
     var h = new HealthHarness(dir);
@@ -1798,17 +1819,15 @@ TestAsync("boot: hardware fault alerts exact cause, no resume into danger", asyn
     h.Snapshot = new HealthSignalSnapshot(DiskSmartFailurePredicted: true);
     var payload = JsonSerializer.Serialize(
         await h.Monitor.BootCheckAsync(), JsonUtil.Options);
-    Assert(payload.Contains("\"bootHealthSafe\":false"), payload);
     Assert(payload.Contains("backup"), payload);
-    Assert(h.Monitor.ResumeBlocked(out var message));
-    Assert(message.Contains("hardware"), message);
+    Assert(payload.Contains("hardware"), payload);
+    AssertEq(0, h.Shutdowns, "disk SMART never shuts down");
+    Assert(!h.Monitor.ResumeBlocked(out _),
+        "serious/hardware problem: solve+alert, work continues");
     var (dispatcher, _, _) = MakeDispatcher(health: h.Monitor, tasks: h.Tasks);
     var resumed = await dispatcher.DispatchAsync(
         CommandObj.Create("task.resume", new { taskId = task.TaskId }));
-    Assert(!resumed.Ok &&
-           resumed.Error!.Code == ErrorCodes.HealthCritical,
-        DataJson(resumed));
-    AssertEq(TaskStatuses.Paused, h.Tasks.Get(task.TaskId)!.Status);
+    Assert(resumed.Ok, DataJson(resumed));
 });
 
 TestAsync("boot: destructive repair blocked without approval, then approved succeeds", async () =>
@@ -1819,8 +1838,8 @@ TestAsync("boot: destructive repair blocked without approval, then approved succ
     // Temp-only repair does not free enough; user-files step pending.
     var payload = JsonSerializer.Serialize(
         await h.Monitor.BootCheckAsync(), JsonUtil.Options);
-    Assert(payload.Contains("\"bootHealthSafe\":false"), payload);
-    Assert(h.Monitor.ResumeBlocked(out _));
+    Assert(!h.Monitor.ResumeBlocked(out _),
+        "serious disk-full: solve+alert, work continues");
     Assert(!h.Order.Contains("repair.free_disk_user_files"),
         "destructive step must not run without approval");
 
@@ -2125,6 +2144,87 @@ Test("zero-cost: no purchase path, purchase text refused", () =>
         "no purchase command type exists");
 });
 
+// ---------- v0.1.1 speed/stability: app resolver + screenshot defaults ----------
+
+Test("app resolver: CapCut/Chrome known paths, registry, shortcut, unknown", () =>
+{
+    var env = new Dictionary<string, string>
+    {
+        ["LOCALAPPDATA"] = @"C:\Users\SR\AppData\Local",
+        ["APPDATA"] = @"C:\Users\SR\AppData\Roaming",
+        ["PROGRAMFILES"] = @"C:\Program Files",
+        ["PROGRAMFILESX86"] = @"C:\Program Files (x86)",
+        ["SYSTEMROOT"] = @"C:\Windows",
+        ["USERPROFILE"] = @"C:\Users\SR",
+    };
+    var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        @"C:\Users\SR\AppData\Local\CapCut\Apps\CapCut.exe",
+        @"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        @"C:\Windows\System32\notepad.exe",
+        @"D:\Tools\Zoom.exe",
+    };
+    AssertEq(@"C:\Users\SR\AppData\Local\CapCut\Apps\CapCut.exe",
+        AppResolver.Resolve("CapCut", env, existing.Contains));
+    AssertEq(@"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        AppResolver.Resolve("chrome", env, existing.Contains));
+    AssertEq(@"C:\Windows\System32\notepad.exe",
+        AppResolver.Resolve("Notepad", env, existing.Contains));
+    // Registry App Paths fallback when known locations miss.
+    AssertEq(@"D:\Tools\Zoom.exe", AppResolver.Resolve("Zoom", env,
+        existing.Contains, exe => exe == "Zoom.exe" ? @"D:\Tools\Zoom.exe" : null));
+    // Start Menu shortcut fallback (exact, then partial).
+    AssertEq(@"C:\Menu\My Editor.lnk", AppResolver.Resolve("My Editor", env,
+        _ => false, null, new[] { @"C:\Menu\Other.lnk", @"C:\Menu\My Editor.lnk" }));
+    AssertEq(@"C:\Menu\CapCut Video Editor.lnk", AppResolver.Resolve("CapCut", env,
+        _ => false, null, new[] { @"C:\Menu\CapCut Video Editor.lnk" }));
+    // Explicit path/URL passes through; unknown name resolves to null.
+    AssertEq(@"E:\Apps\thing.exe",
+        AppResolver.Resolve(@"E:\Apps\thing.exe", env, _ => false));
+    AssertEq("https://example.com",
+        AppResolver.Resolve("https://example.com", env, _ => false));
+    Assert(AppResolver.Resolve("NoSuchAppXYZ", env, _ => false) is null);
+    AssertEq("capcut", AppResolver.Normalize(" CapCut.exe "));
+});
+
+TestAsync("screenshot: default scaled JPEG, full/png opt-in, bad format refused", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var def = await dispatcher.DispatchAsync(CommandObj.Create("screen.screenshot"));
+    Assert(def.Ok, JsonSerializer.Serialize(def, JsonUtil.Options));
+    AssertEq(1280, os.LastScreenshotMaxWidth ?? -1);
+    AssertEq("jpeg", os.LastScreenshotOptions!.NormalizedFormat);
+    AssertEq(70, os.LastScreenshotOptions.NormalizedQuality);
+
+    var full = await dispatcher.DispatchAsync(CommandObj.Create("screen.screenshot",
+        new { full = true, format = "png" }));
+    Assert(full.Ok);
+    Assert(os.LastScreenshotMaxWidth is null, "full must not downscale");
+    AssertEq("png", os.LastScreenshotOptions!.NormalizedFormat);
+
+    var custom = await dispatcher.DispatchAsync(CommandObj.Create("screen.screenshot",
+        new { maxWidth = 800, quality = 50 }));
+    Assert(custom.Ok);
+    AssertEq(800, os.LastScreenshotMaxWidth ?? -1);
+    AssertEq(50, os.LastScreenshotOptions!.NormalizedQuality);
+
+    var bad = await dispatcher.DispatchAsync(CommandObj.Create("screen.screenshot",
+        new { format = "gif" }));
+    Assert(!bad.Ok, "gif format must be refused");
+});
+
+TestAsync("app.open: launched path reported", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var result = await dispatcher.DispatchAsync(
+        CommandObj.Create("app.open", new { target = "CapCut" }));
+    Assert(result.Ok, JsonSerializer.Serialize(result, JsonUtil.Options));
+    AssertEq("CapCut", os.LastAppTarget);
+    Assert(JsonSerializer.Serialize(result.Data, JsonUtil.Options)
+        .Contains("launched"));
+});
+
+
 // ---------- run ----------
 
 int passed = 0, failed = 0;
@@ -2164,8 +2264,16 @@ sealed class FakeOs : IOsLayer
     private Task<T> Done<T>(string name, T value) { Calls.Add(name); return Task.FromResult(value); }
 
     public ScreenSize GetScreenSize() => new(1920, 1080);
-    public Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? w, int? h, int? mw, CancellationToken ct) =>
-        Done("screenshot", new ScreenshotResult("png", 1920, 1080, ScreenshotBase64));
+    public int? LastScreenshotMaxWidth { get; private set; }
+    public ScreenshotOptions? LastScreenshotOptions { get; private set; }
+    public Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? w, int? h, int? mw,
+        ScreenshotOptions? options, CancellationToken ct)
+    {
+        LastScreenshotMaxWidth = mw;
+        LastScreenshotOptions = options;
+        return Done("screenshot", new ScreenshotResult(
+            options?.NormalizedFormat ?? "jpeg", mw ?? 1920, 1080, ScreenshotBase64));
+    }
     public Task MouseMoveAsync(int x, int y, CancellationToken ct) => Done("mouse.move");
     public Task MouseClickAsync(int? x, int? y, string b, int c, CancellationToken ct) => Done("mouse.click");
     public Task MouseDragAsync(int a, int b, int c, int d, int dur, CancellationToken ct) => Done("mouse.drag");
@@ -2175,7 +2283,12 @@ sealed class FakeOs : IOsLayer
     public Task KeyboardHotkeyAsync(IReadOnlyList<string> keys, CancellationToken ct) => Done("keyboard.hotkey");
     public Task<string> ClipboardGetAsync(CancellationToken ct) => Done("clipboard.get", _clipboard);
     public Task ClipboardSetAsync(string text, CancellationToken ct) { _clipboard = text; return Done("clipboard.set"); }
-    public Task AppOpenAsync(string target, string? args, CancellationToken ct) => Done("app.open");
+    public string? LastAppTarget { get; private set; }
+    public Task<string> AppOpenAsync(string target, string? args, CancellationToken ct)
+    {
+        LastAppTarget = target;
+        return Done("app.open", target);
+    }
     public Task<List<WindowInfo>> WindowListAsync(CancellationToken ct) =>
         Done("window.list", new List<WindowInfo> { new(1, "CapCut", "CapCut", 111) });
     public Task WindowFocusAsync(long? h, string? t, CancellationToken ct) => Done("window.focus");

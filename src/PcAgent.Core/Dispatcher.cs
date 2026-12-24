@@ -35,7 +35,7 @@ public sealed class DispatcherOptions
             Path.Combine(Path.GetTempPath(),
                 "PcAgentWorkspaces-" + Guid.NewGuid().ToString("N") + ".json")),
         Path.GetTempPath());
-    /// <summary>Health monitor (3-alert auto-shutdown + boot check).
+    /// <summary>Health monitor (solve-first; shutdown only extreme danger).
     /// Host supplies the live instance (popup/email/state store);
     /// default is built from Os/Tasks/Security.</summary>
     public HealthMonitor? Health { get; set; }
@@ -316,7 +316,7 @@ public sealed class CommandDispatcher
         }
 
         // Boot/health gate: never resume into danger. If boot health is
-        // still critical or a serious incident flow is running, resume
+        // extreme danger remains or its shutdown flow is running, resume
         // is refused until the problem is fixed / alert answered.
         if (type == CommandTypes.TaskResume &&
             Health.ResumeBlocked(out var healthBlock))
@@ -726,9 +726,21 @@ public sealed class CommandDispatcher
                         _opt.Connectors.List()),
                 };
             case CommandTypes.Screenshot:
+            {
+                var format = (OptString(p, "format") ?? "jpeg").ToLowerInvariant();
+                if (format is not ("jpeg" or "jpg" or "png"))
+                    throw Invalid("format must be jpeg|png");
+                bool full = OptBool(p, "full") ?? false;
+                var shotOptions = new ScreenshotOptions(
+                    format == "jpg" ? "jpeg" : format,
+                    OptInt(p, "quality") ?? 70, full);
+                int? maxWidth = OptInt(p, "maxWidth")
+                    ?? (full ? null : ScreenshotOptions.DefaultMaxWidth);
                 return await os.ScreenshotAsync(
                     OptInt(p, "x"), OptInt(p, "y"), OptInt(p, "width"),
-                    OptInt(p, "height"), OptInt(p, "maxWidth"), ct).ConfigureAwait(false);
+                    OptInt(p, "height"), maxWidth, shotOptions, ct)
+                    .ConfigureAwait(false);
+            }
             case CommandTypes.MouseMove:
                 await os.MouseMoveAsync(ReqInt(p, "x"), ReqInt(p, "y"), ct).ConfigureAwait(false);
                 return new { moved = true };
@@ -779,9 +791,12 @@ public sealed class CommandDispatcher
                 return new { set = true };
             }
             case CommandTypes.AppOpen:
-                await os.AppOpenAsync(ReqString(p, "target"), OptString(p, "args"), ct)
+            {
+                var launched = await os.AppOpenAsync(
+                    ReqString(p, "target"), OptString(p, "args"), ct)
                     .ConfigureAwait(false);
-                return new { opened = true };
+                return new { opened = true, launched };
+            }
             case CommandTypes.WindowList:
                 return await os.WindowListAsync(ct).ConfigureAwait(false);
             case CommandTypes.WindowFocus:
@@ -928,7 +943,7 @@ public sealed class CommandDispatcher
                 {
                     try
                     {
-                        var shot = await os.ScreenshotAsync(null, null, null, null, 1280, ct)
+                        var shot = await os.ScreenshotAsync(null, null, null, null, 1280, new ScreenshotOptions(), ct)
                             .ConfigureAwait(false);
                         screenshot = Convert.FromBase64String(shot.ImageBase64);
                     }

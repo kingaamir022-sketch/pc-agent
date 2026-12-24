@@ -11,7 +11,8 @@ namespace PcAgent.App;
 ///   -> {type:"claim_ok", pairingId, deviceId, deviceToken} (store token DPAPI)
 ///   or {type:"auth", deviceId, deviceToken} -> {type:"auth_ok", deviceId}
 /// - errors: {type:"error", code, message}, close 4003 on failed first message
-/// - heartbeat {type:"ping"} every 30 s, no pong expected
+/// - heartbeat {type:"ping"} every 10 s + WS protocol keepalive 10 s
+///   (30 s was too slow live: NAT/relay dropped the idle socket)
 /// - relay->device: {type:"command", envelope}, {type:"pairing_payload", payload},
 ///   {type:"otp_sent"}, {type:"otp_session", session}, {type:"otp_error"},
 ///   {type:"otp_session_revoked"}
@@ -20,7 +21,10 @@ namespace PcAgent.App;
 ///   {type:"otp_email_register", email} (set locally in app only),
 ///   {type:"otp_request"}, {type:"otp_verify", code} (app UI only),
 ///   {type:"otp_session_revoke"}
-/// Auto-reconnect with backoff 1s -> 60s. Message cap 12 MiB.
+/// Auto-reconnect fast: 0.25s -> 10s backoff, reset after a healthy
+/// connection. Sends are fragmented into 64 KiB frames; an oversize
+/// payload is dropped with a log entry instead of killing the socket.
+/// Message cap 12 MiB.
 /// </summary>
 public sealed class RelayClient : IDisposable
 {
@@ -29,6 +33,9 @@ public sealed class RelayClient : IDisposable
     private CancellationTokenSource? _cts;
     private ClientWebSocket? _socket;
     private string? _pendingClaimCode;
+    private bool _everAuthed;
+    private Task _commandChain = Task.CompletedTask;
+    private readonly object _commandChainLock = new();
 
     public bool IsConnected { get; private set; }
     public string StatusText { get; private set; } = "Relay band hai (off)";
@@ -84,13 +91,18 @@ public sealed class RelayClient : IDisposable
 
     private async Task RunLoopAsync(CancellationToken ct)
     {
-        int backoffSec = 1;
+        // Fast reconnect: live, the socket flapped and a 1s->60s backoff
+        // made every command feel slow (device_offline, retry seconds
+        // later). Start at 250 ms, cap at 10 s, reset after a connection
+        // that authenticated or lived a while.
+        int backoffMs = 250;
         while (!ct.IsCancellationRequested)
         {
+            var started = DateTimeOffset.UtcNow;
+            bool authedBefore = _everAuthed;
             try
             {
                 await ConnectOnceAsync(ct);
-                backoffSec = 1;
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
@@ -100,9 +112,12 @@ public sealed class RelayClient : IDisposable
             if (ct.IsCancellationRequested) break;
             // A failed claim must not retry the same burned code forever.
             if (_pendingClaimCode is not null && _host.IsPaired) _pendingClaimCode = null;
-            try { await Task.Delay(TimeSpan.FromSeconds(backoffSec), ct); }
+            bool healthy = (_everAuthed && !authedBefore)
+                || DateTimeOffset.UtcNow - started > TimeSpan.FromSeconds(20);
+            if (healthy) backoffMs = 250;
+            try { await Task.Delay(backoffMs, ct); }
             catch (OperationCanceledException) { break; }
-            backoffSec = Math.Min(60, backoffSec * 2);
+            backoffMs = Math.Min(10_000, backoffMs * 2);
         }
         SetStatus(false, "Relay band hai (off)");
     }
@@ -110,6 +125,8 @@ public sealed class RelayClient : IDisposable
     private async Task ConnectOnceAsync(CancellationToken ct)
     {
         using var socket = new ClientWebSocket();
+        // Protocol-level ping keeps NAT/relay from dropping an idle socket.
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
         _socket = socket;
         SetStatus(false, "Relay se connect ho raha hai...");
         await socket.ConnectAsync(RelayWsUri(), ct);
@@ -159,7 +176,7 @@ public sealed class RelayClient : IDisposable
         {
             while (!ct.IsCancellationRequested && socket.State == WebSocketState.Open)
             {
-                await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
                 await SendJsonAsync(socket, new { type = "ping" }, ct);
             }
         }
@@ -204,12 +221,14 @@ public sealed class RelayClient : IDisposable
                 var token = root.TryGetProperty("deviceToken", out var dt)
                     ? dt.GetString() : null;
                 if (!string.IsNullOrEmpty(token)) _host.StoreDeviceToken(token);
+                _everAuthed = true;
                 _pendingClaimCode = null;
                 SetStatus(true, "Relay connected — pairing payload ka intezar hai");
                 RegisterOtpEmail();
                 break;
             }
             case "auth_ok":
+                _everAuthed = true;
                 SetStatus(true, "Relay connected — online hai");
                 RegisterOtpEmail();
                 break;
@@ -279,14 +298,30 @@ public sealed class RelayClient : IDisposable
             case "command":
             {
                 if (!root.TryGetProperty("envelope", out var envEl)) break;
-                var resultJson = await _host.HandleEnvelopeJsonAsync(
-                    envEl.GetRawText(), sourceIp: null, ct);
-                if (resultJson is not null)
+                var envelopeText = envEl.GetRawText();
+                // Do not block the receive loop on a long command (that
+                // starved heartbeats and flapped the socket live). Queue
+                // commands in order on a chain; receive/ping keep flowing.
+                lock (_commandChainLock)
                 {
-                    await SendJsonAsync(socket, new
+                    var previous = _commandChain;
+                    _commandChain = Task.Run(async () =>
                     {
-                        type = "result",
-                        envelope = JsonDocument.Parse(resultJson).RootElement,
+                        try { await previous; } catch { }
+                        try
+                        {
+                            var resultJson = await _host.HandleEnvelopeJsonAsync(
+                                envelopeText, sourceIp: null, ct);
+                            if (resultJson is not null)
+                            {
+                                await SendJsonAsync(socket, new
+                                {
+                                    type = "result",
+                                    envelope = JsonDocument.Parse(resultJson).RootElement,
+                                }, ct);
+                            }
+                        }
+                        catch { /* socket loss is reported by the receive loop */ }
                     }, ct);
                 }
                 break;
@@ -333,10 +368,30 @@ public sealed class RelayClient : IDisposable
     private async Task SendJsonAsync(ClientWebSocket socket, object payload, CancellationToken ct)
     {
         var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, JsonUtil.Options));
+        if (bytes.Length > EnvelopeCrypto.MaxEnvelopeBytes)
+        {
+            // Never let one oversize result kill the socket: drop + log.
+            _host.Security.AuthFailure(null,
+                $"Relay par {bytes.Length} bytes ka message cap se bara tha, " +
+                "socket bachane ke liye drop kar diya.");
+            return;
+        }
         await _sendLock.WaitAsync(ct);
         try
         {
-            await socket.SendAsync(bytes, WebSocketMessageType.Text, true, ct);
+            // Fragment large messages into 64 KiB frames: one giant frame
+            // was dropped/flapped by the path live (screenshot result).
+            const int chunk = 64 * 1024;
+            for (int offset = 0; offset < bytes.Length; offset += chunk)
+            {
+                int count = Math.Min(chunk, bytes.Length - offset);
+                bool last = offset + count >= bytes.Length;
+                await socket.SendAsync(
+                    new ArraySegment<byte>(bytes, offset, count),
+                    WebSocketMessageType.Text, last, ct);
+            }
+            if (bytes.Length == 0)
+                await socket.SendAsync(bytes, WebSocketMessageType.Text, true, ct);
         }
         finally { _sendLock.Release(); }
     }

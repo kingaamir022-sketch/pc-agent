@@ -179,16 +179,19 @@ fresh email OTP verify ke baad; voice par kabhi nahi.
 - **Update check karo:** naya version ho to app bata degi; ek tap par update
   ho jayega, dobara download/install ka jhanjhat nahi.
 
-## PC kharab ho to? 3 alerts, phir auto-shutdown
+## PC kharab ho to? Pehle solve, shutdown sirf bohat bade khatray par
 
 Agar PC par koi kharabi mehsoos ho to agent pehle aap ko alert karegi:
 
-- **Chhota masla** (info/warning — misal CPU thora garam, RAM zyada bhari,
-  disk mein jagah kam): sirf alert ayega, **PC band nahi hoga**. Chhota
-  masla bar bar PC band nahi karega.
-- **Serious/critical masla** (CPU bohat garam, disk kharab honay wali,
-  active malware/intrusion, hamlay ke waqt Defender/Firewall band):
-  **3 alerts** ayenge, har alert 5 minute ke waqfay se (app mein popup +
+- **Har aam/serious masla** (blue screen history, disk kharab honay ki
+  warning, RAM/CPU zyada, Defender/Firewall band, services band, disk
+  jagah kam): agent **masla solve karne ki koshish khud karegi** (safe
+  repairs), alert mein batayegi kya theek hua aur kis step ke liye aap
+  ki approval chahiye — **PC band nahi hoga, kaam chalta rahega**.
+- **Sirf bohat bada khatra** (active malware/intrusion chal raha ho, CPU
+  had se zyada garam ke hardware kharab ho sakta ho, hamlay ke waqt
+  Defender/Firewall band): **3 alerts** ayenge, har alert 5 minute ke
+  waqfay se (app mein popup +
   awaz, chat mein khabar, email set ho to email bhi). Har alert mein masla,
   severity, alert number (1/3, 2/3, 3/3) aur bacha hua waqt likha hoga.
 - Jawab dein — **"Mein dekh raha hoon"**, **"Band mat karo"** ya
@@ -215,14 +218,15 @@ masla solve karegi, us ke baad hi kaam resume hoga**:
    approval ke baghair nahi hoga.
 4. Hardware masla (disk kharab, fan/overheat, battery) agent khud theek
    nahi kar sakti — exact wajah aur aap ko kya karna hai, woh alert mein
-   likha ayega, kaam mehfooz paused rahega, khatray mein resume nahi hoga.
+   likha ayega. PC band nahi hoga aur kaam chal sakta hai; sirf bohat
+   bada khatra baaki ho to resume ruka rahega.
 5. Repair ke baad health dobara check hogi. Sab theek ho to naya OTP
    verify karein, phir kaam **wahin se shuru hoga jahan ruka tha** —
    mukammal steps dobara nahi honge. Kaam pehle hi mukammal ho chuka ho
    to us ki report nazar ayegi. Repair fail ho to sach bataya jayega,
    jhooti "solve ho gaya" khabar kabhi nahi.
 
-Health settings (auto-shutdown ON/OFF, alerts ka waqfa, severity) sirf PC
+Health settings (bade-khatray auto-shutdown ON/OFF, alerts ka waqfa) sirf PC
 par app se badalti hain — door se ya voice se nahi.
 
 ## Muse jaisa shell (chats, goals, schedules, approvals)

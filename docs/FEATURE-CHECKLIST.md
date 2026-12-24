@@ -93,12 +93,12 @@ decrypted by C# Core, C# envelope decrypted by Python.
 | Controller CLI task-*/workspace-*/connector-*/pipeline-create | OK (mocked-send CLI tests + policy mirror tests) |
 | Controller config chmod 600, token env-only never printed | OK |
 
-| Health monitor severity (info/warning alert-only, serious/critical 3-alert flow) | OK (simulated clock/sensors tests) |
+| Health monitor severity (serious = solve+alert never shutdown; only extreme danger 3-alert flow) | OK (simulated clock/sensors tests) |
 | 3 alerts 5-min apart (popup+sound, chat payload, email) + 2-min countdown + safe shutdown once | OK logic; Windows sensors/popup/shutdown Compile-only |
 | Response cancel at alert 1/2/3/countdown; voice ack refused, voice status OK | OK |
-| Video completes before non-emergency shutdown; emergency isolate+checkpoint+evidence | OK logic; isolation/graceful-close Compile-only |
+| Emergency isolate+checkpoint+evidence before extreme-danger shutdown | OK logic; isolation/graceful-close Compile-only |
 | Boot: auto-start, health first, shutdown reason + paused tasks, fresh-OTP exact-step resume, no repeat | OK logic; registry auto-start Compile-only |
-| Boot repair stage: safe auto-repairs, destructive fresh-OTP+approval, hardware alert no-resume, honest failure | OK logic; repair scripts Compile-only (admin may be needed) |
+| Boot repair stage: safe auto-repairs, destructive fresh-OTP+approval, hardware alert (work continues unless extreme), honest failure | OK logic; repair scripts Compile-only (admin may be needed) |
 | Muse-like shell: isolated named chats, memory redacted/local-only, goals counts | OK |
 | Schedules PKT due/missed-catch-up-once/cancel; voice sensitive schedule refused | OK logic; due-work execution via approved task scope |
 | Proactive check-ins quiet-hours/no-spam/STOP; approval cards expiry/deny/fresh-OTP | OK |

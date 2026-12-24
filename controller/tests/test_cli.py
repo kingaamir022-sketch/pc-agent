@@ -181,6 +181,11 @@ def make_handler(agent: FakeAgent, relay_state: dict | None):
             elif relay_state is not None and self.path == f"/devices/{DEVICE_ID}/session/revoke":
                 self._send(200, {"ok": True, "verified": False})
             elif relay_state is not None and self.path == f"/devices/{DEVICE_ID}/commands":
+                if relay_state.get("offline_remaining", 0) > 0:
+                    relay_state["offline_remaining"] -= 1
+                    relay_state["offline_hits"] = relay_state.get("offline_hits", 0) + 1
+                    self._send(409, {"error": {"code": "device_offline"}})
+                    return
                 relay_state["result_envelope"] = agent.handle_command_envelope(
                     body["envelope"])
                 self._send(202, {"commandId": body["envelope"]["id"]})
@@ -323,6 +328,24 @@ class TestRelayFlow(CliTestBase):
             "--poll-interval", "0.05"])
         self.assertEqual(code, 0, output)
         self.assertEqual(json.loads(output)["data"]["deviceName"], "Test PC")
+
+
+class TestDeviceOfflineRetry(TestRelayFlow):
+    def test_send_retries_device_offline_then_succeeds(self):
+        code, output = self.run_cli([
+            "pair", "--relay", f"http://127.0.0.1:{self.port}",
+            "--config", self.config, "--timeout", "20",
+            "--poll-interval", "0.05"])
+        self.assertEqual(code, 0, output)
+        # Socket flaps twice (409 = not delivered), then accepts.
+        self.relay_state["offline_remaining"] = 2
+        code, output = self.run_cli([
+            "send", "--config", self.config, "--type", "status.ping",
+            "--task", "check karo", "--timeout", "20",
+            "--poll-interval", "0.05"])
+        self.assertEqual(code, 0, output)
+        self.assertTrue(json.loads(output)["ok"])
+        self.assertEqual(self.relay_state["offline_hits"], 2)
 
 
 class TestVoiceAndOtpCli(TestRelayFlow):

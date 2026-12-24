@@ -4,6 +4,17 @@ namespace PcAgent.Core;
 
 public sealed record ScreenSize(int Width, int Height);
 public sealed record ScreenshotResult(string Format, int Width, int Height, string ImageBase64);
+
+/// <summary>Screenshot encoding. Default is a scaled JPEG: a full-screen
+/// PNG was ~794 KB live and the large relay result flapped the socket.
+/// Full=true (or format=png) is opt-in for when detail matters.</summary>
+public sealed record ScreenshotOptions(string Format = "jpeg", int Quality = 70, bool Full = false)
+{
+    public const int DefaultMaxWidth = 1280;
+    public string NormalizedFormat =>
+        string.Equals(Format, "png", StringComparison.OrdinalIgnoreCase) ? "png" : "jpeg";
+    public int NormalizedQuality => Math.Clamp(Quality, 30, 95);
+}
 public sealed record WindowInfo(long Handle, string Title, string ProcessName, int Pid);
 public sealed record ProcessInfo(int Pid, string Name, long WorkingSetBytes);
 public sealed record ShellResult(int ExitCode, string Stdout, string Stderr, bool Truncated);
@@ -26,7 +37,7 @@ public sealed record SecurityStatusSnapshot(bool? FirewallEnabled, bool? Defende
 public interface IOsLayer
 {
     ScreenSize GetScreenSize();
-    Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? width, int? height, int? maxWidth, CancellationToken ct);
+    Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? width, int? height, int? maxWidth, ScreenshotOptions? options, CancellationToken ct);
     Task MouseMoveAsync(int x, int y, CancellationToken ct);
     Task MouseClickAsync(int? x, int? y, string button, int count, CancellationToken ct);
     Task MouseDragAsync(int fromX, int fromY, int toX, int toY, int durationMs, CancellationToken ct);
@@ -36,7 +47,8 @@ public interface IOsLayer
     Task KeyboardHotkeyAsync(IReadOnlyList<string> keys, CancellationToken ct);
     Task<string> ClipboardGetAsync(CancellationToken ct);
     Task ClipboardSetAsync(string text, CancellationToken ct);
-    Task AppOpenAsync(string target, string? args, CancellationToken ct);
+    /// <returns>The resolved path/shortcut that was launched.</returns>
+    Task<string> AppOpenAsync(string target, string? args, CancellationToken ct);
     Task<List<WindowInfo>> WindowListAsync(CancellationToken ct);
     Task WindowFocusAsync(long? handle, string? titleContains, CancellationToken ct);
     Task<List<ProcessInfo>> ProcessListAsync(CancellationToken ct);

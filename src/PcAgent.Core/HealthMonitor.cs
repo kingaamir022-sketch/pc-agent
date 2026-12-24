@@ -8,11 +8,17 @@ namespace PcAgent.Core;
 /// 3 dafa alrt milyga agr mein ny koi respons na dya to pc ko auto hi
 /// shut down kardyga."
 ///
-/// Severity discipline: info/warning problems are alert-only and NEVER
-/// shut the PC down (a minor problem must not keep shutting it down).
-/// Only serious/critical findings (critical overheat, disk failure
-/// imminent, active malware/intrusion, protection disabled during attack
-/// signs, ...) enter the flow: 3 alerts (default 5 minutes apart, app
+/// Severity discipline (user rule 2026-12-24, amended same day: "auto
+/// shut down jab hi ho jab pc bhut hi bada khatra ho, agr koi problem
+/// milti hy to usy solve kardy"): auto-shutdown ONLY for extreme danger
+/// — active malware/intrusion in progress, critical overheating that can
+/// damage hardware, or an equivalent immediate-damage threat
+/// (HealthFinding.ShutdownEligible). Every other problem — serious ones
+/// included (repeated BSOD history, disk SMART warning, high RAM/CPU,
+/// Defender/firewall off, failed services, ...) — NEVER shuts the PC
+/// down: alert the user, attempt the safe auto-repairs automatically,
+/// report what was fixed / what needs approval, work continues.
+/// Extreme danger enters the flow: 3 alerts (default 5 minutes apart, app
 /// popup+sound, controller/chat payload, email if configured), then a
 /// 2-minute visible countdown, then a safe shutdown. Any user response
 /// cancels; voice alone can never cancel a security shutdown (voice
@@ -71,7 +77,15 @@ public sealed record HealthSignalSnapshot(
     string Detail = "");
 
 public sealed record HealthFinding(
-    string Code, string Severity, bool Emergency, string RomanUrduDetail);
+    string Code, string Severity, bool Emergency, string RomanUrduDetail)
+{
+    /// <summary>Extreme danger only: emergency + critical (active
+    /// malware/intrusion, critical overheating, protection off during an
+    /// attack, mass unauthorized attempts). A merely critical finding
+    /// (disk SMART, BSOD pattern) is solve+alert, never shutdown.</summary>
+    public bool ShutdownEligible =>
+        Emergency && Severity == HealthSeverities.Critical;
+}
 
 /// <summary>Pure severity evaluation (thresholds from local settings).</summary>
 public static class HealthEvaluator
@@ -361,8 +375,14 @@ public sealed class HealthMonitor
     public string State => _state;
     public HealthAlert? LastAlert => _lastAlert;
 
-    private int ThresholdRank =>
-        HealthSeverities.Rank(Settings.HealthShutdownSeverityThreshold);
+    // Shutdown flow is critical-extreme-only; the old serious threshold
+    // setting is normalized to "critical" and never widens this.
+    private static List<HealthFinding> Extreme(List<HealthFinding> findings) =>
+        findings.Where(f => f.ShutdownEligible).ToList();
+    private static List<HealthFinding> Notable(List<HealthFinding> findings) =>
+        findings.Where(f => HealthSeverities.Rank(f.Severity) >=
+                            HealthSeverities.Rank(HealthSeverities.Warning))
+                .ToList();
     private TimeSpan AlertInterval =>
         TimeSpan.FromMinutes(Math.Clamp(Settings.HealthAlertIntervalMinutes, 1, 60));
     private TimeSpan FinalCountdown =>
@@ -392,23 +412,27 @@ public sealed class HealthMonitor
         finally { _gate.Release(); }
     }
 
-    /// <summary>Apply findings (also used directly by tests/boot check).</summary>
+    /// <summary>Apply findings (also used directly by tests/boot check).
+    /// Extreme danger -> 3-alert shutdown flow. Anything else -> alert +
+    /// safe auto-repair/solve, PC stays on, work continues.</summary>
     public async Task ApplyFindingsAsync(
         List<HealthFinding> findings, CancellationToken ct = default)
     {
         var settings = Settings;
-        var serious = findings
-            .Where(f => HealthSeverities.Rank(f.Severity) >= ThresholdRank)
-            .ToList();
+        var extreme = Extreme(findings);
 
         if (_state is "alerting" or "countdown")
         {
-            if (serious.Count == 0)
+            if (extreme.Count == 0)
             {
-                // Problem resolved on its own: cancel the flow, no shutdown.
+                // Extreme danger resolved: cancel shutdown, then solve
+                // whatever lesser problem remains instead of ignoring it.
                 Log("health_resolved", "info",
-                    "PC ki kharabi theek ho gayi, auto-shutdown cancel kar diya.");
+                    "Bada khatra khatam ho gaya, auto-shutdown cancel kar diya.");
                 ResetIncident();
+                _findings = findings;
+                await SolveProblemsAsync(Notable(findings), ct)
+                    .ConfigureAwait(false);
                 StateChanged?.Invoke();
                 return;
             }
@@ -419,42 +443,84 @@ public sealed class HealthMonitor
         if (_state is "shutting_down" or "shutdown_done") return;
 
         _findings = findings;
-        if (serious.Count > 0 && settings.HealthAutoShutdownEnabled)
+        if (extreme.Count > 0 && settings.HealthAutoShutdownEnabled)
         {
-            var key = IncidentKey(serious);
-            if (InCooldown(key, serious)) return;
+            var key = IncidentKey(extreme);
+            if (InCooldown(key, extreme)) return;
             _incidentId = Guid.NewGuid().ToString();
             _incidentKey = key;
             _state = "alerting";
             _alertCount = 0;
             _nextAlertAt = Now; // alert 1 immediately
             Log("health_critical_detected", "high",
-                "Serious/critical PC problem mila: " +
-                string.Join("; ", serious.Select(f => f.RomanUrduDetail)) +
+                "PC ko bohat bada khatra hai: " +
+                string.Join("; ", extreme.Select(f => f.RomanUrduDetail)) +
                 " 3 alerts ke baad jawab na mila to PC band ho jayega.");
             await TickInnerAsync(ct).ConfigureAwait(false);
             return;
         }
 
-        // Info/warning (or auto-shutdown disabled): alert only, NEVER
-        // shutdown. One alert per incident per cooldown window.
-        var notable = findings
-            .Where(f => HealthSeverities.Rank(f.Severity) >=
-                        HealthSeverities.Rank(HealthSeverities.Warning))
-            .ToList();
-        if (notable.Count > 0)
-        {
-            var key = IncidentKey(notable);
-            if (!InCooldown(key, notable))
-            {
-                SetCooldown(key, notable);
-                var alert = BuildAlert(1, notable, alertOnly: true);
-                await DeliverAlertAsync(alert, ct).ConfigureAwait(false);
-                Log("health_warning", "medium",
-                    string.Join("; ", notable.Select(f => f.RomanUrduDetail)));
-            }
-        }
+        // Not extreme danger (or auto-shutdown disabled): NEVER shut
+        // down. Alert + attempt safe repairs automatically.
+        await SolveProblemsAsync(Notable(findings), ct).ConfigureAwait(false);
         StateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Solve-first path for every non-extreme problem (serious included):
+    /// run the pre-approved safe repairs, record approval-gated steps as
+    /// pending, then alert once per incident/cooldown with what was
+    /// fixed and what needs the user. PC stays on; work continues.
+    /// </summary>
+    private async Task SolveProblemsAsync(
+        List<HealthFinding> notable, CancellationToken ct)
+    {
+        if (notable.Count == 0) return;
+        var key = IncidentKey(notable);
+        if (InCooldown(key, notable)) return;
+        SetCooldown(key, notable);
+
+        _repairPlan = HealthRepairPlanner.Plan(notable);
+        _repairLog.Clear();
+        foreach (var item in _repairPlan.Where(i => i.SafeAutoRepair))
+            await RunOneRepairAsync(item, ct).ConfigureAwait(false);
+        var approval = _repairPlan.Where(i => i.RequiresApproval).ToList();
+        var hardware = _repairPlan.Where(i => i.HardwareFault).ToList();
+        _opt.StateStore?.Update(d =>
+        {
+            d.RepairLog = _repairLog.ToList();
+            d.PendingRepairApprovals =
+                approval.Select(i => i.ActionCode).ToList();
+        });
+        _lastRepairResult = approval.Count > 0 ? "repair_needs_approval"
+            : hardware.Count > 0 ? "hardware_fault"
+            : _repairLog.Count > 0 ? "repair_attempted" : "alert_only";
+
+        var extra = new List<string>
+        {
+            "PC band nahi hoga — yeh bohat bada khatra nahi hai, " +
+            "masla solve karne ki koshish ki gayi hai aur kaam chal raha hai.",
+        };
+        if (_repairLog.Count > 0)
+            extra.Add("🔧 Solve ki koshish: " + string.Join("; ", _repairLog));
+        if (approval.Count > 0)
+            extra.Add("Agla step aap ki approval se hoga: " +
+                string.Join("; ", approval.Select(i =>
+                    i.RomanUrduTitle + " — " + i.UserActionRomanUrdu)));
+        if (hardware.Count > 0)
+            extra.Add("Yeh hardware masla hai, agent khud theek nahi kar " +
+                "sakta: " + string.Join("; ", hardware.Select(i =>
+                    i.RomanUrduTitle + ". Aap ko yeh karna hai: " +
+                    i.UserActionRomanUrdu)));
+        var alert = BuildAlert(1, notable, alertOnly: true, extraLines: extra);
+        await DeliverAlertAsync(alert, ct).ConfigureAwait(false);
+        Log("health_problem_solve_attempt", "medium",
+            string.Join("; ", notable.Select(f => f.RomanUrduDetail)) +
+            " | " + string.Join("; ", _repairLog) +
+            (approval.Count > 0
+                ? " | Approval pending: " +
+                  string.Join(", ", approval.Select(i => i.ActionCode))
+                : ""));
     }
 
     private static string IncidentKey(List<HealthFinding> findings) =>
@@ -498,9 +564,7 @@ public sealed class HealthMonitor
                 _countdownEndsAt = last ? next + FinalCountdown : null;
                 _nextAlertAt = last ? null : next + AlertInterval;
                 if (last) _state = "countdown";
-                var alert = BuildAlert(_alertCount,
-                    _findings.Where(f =>
-                        HealthSeverities.Rank(f.Severity) >= ThresholdRank).ToList(),
+                var alert = BuildAlert(_alertCount, Extreme(_findings),
                     alertOnly: false);
                 await DeliverAlertAsync(alert, ct).ConfigureAwait(false);
                 Log("health_alert", "high",
@@ -735,8 +799,9 @@ public sealed class HealthMonitor
     // ---------------- boot check + resume gate ----------------
 
     /// <summary>
-    /// Boot/login: health check FIRST. Still critical = alert + resume
-    /// blocked (do not resume into danger). Safe = restore isolated
+    /// Boot/login: health check FIRST, solve problems first. Resume is
+    /// blocked ONLY if extreme danger remains after repairs; lesser
+    /// problems are repaired/reported and work continues. Safe = restore isolated
     /// network, show shutdown reason + paused tasks + queued reports;
     /// resume then needs fresh OTP (dispatcher gate) at the exact step.
     /// </summary>
@@ -750,31 +815,27 @@ public sealed class HealthMonitor
             _lastCheckAt = Now;
             var findings = HealthEvaluator.Evaluate(snapshot, Settings);
             _findings = findings;
-            var serious = findings.Where(f =>
-                HealthSeverities.Rank(f.Severity) >= ThresholdRank).ToList();
-            bool safe = serious.Count == 0;
-            _bootBlocked = !safe;
+            var notable = Notable(findings);
+            bool safe = Extreme(findings).Count == 0;
+            _bootBlocked = false;
 
             var doc = _opt.StateStore?.Load() ?? new HealthStateDocument();
             string bootText = "";
-            if (!safe)
+            if (notable.Count > 0)
             {
                 // Repair stage FIRST: diagnose -> safe auto-repairs ->
-                // re-verify. Work resumes only after health is OK.
-                bootText = await RunBootRepairStageAsync(serious, ct)
+                // re-verify. Only remaining extreme danger blocks resume.
+                bootText = await RunBootRepairStageAsync(notable, ct)
                     .ConfigureAwait(false);
+                findings = _findings;
                 safe = !_bootBlocked;
-                if (safe)
-                {
-                    findings = _findings;
-                    serious = new List<HealthFinding>();
-                }
             }
             if (!safe)
             {
                 _bootAlertText = bootText;
                 Log("health_boot_still_critical", "high", bootText);
-                var alert = BuildAlert(1, serious, alertOnly: false, boot: true);
+                var alert = BuildAlert(1, Extreme(findings),
+                    alertOnly: false, boot: true);
                 await DeliverAlertAsync(alert, ct).ConfigureAwait(false);
             }
             else
@@ -842,19 +903,20 @@ public sealed class HealthMonitor
             resumeRule = safe
                 ? "Naya OTP verify karein (chat), phir task-resume se kaam " +
                   "exact step se shuru hoga; mukammal steps dobara nahi honge."
-                : "Kharabi theek honay tak resume band hai.",
+                : "Bohat bada khatra theek honay tak resume band hai.",
         };
     }
 
     /// <summary>
     /// Boot repair stage: diagnose, run pre-approved safe repairs,
-    /// re-verify. Returns Roman Urdu boot text; sets _bootBlocked.
-    /// Hardware faults and approval-gated steps keep work paused.
+    /// re-verify. Returns Roman Urdu boot text; sets _bootBlocked ONLY
+    /// when extreme danger remains. Hardware/approval steps are
+    /// reported and work continues.
     /// </summary>
     private async Task<string> RunBootRepairStageAsync(
-        List<HealthFinding> serious, CancellationToken ct)
+        List<HealthFinding> notable, CancellationToken ct)
     {
-        _repairPlan = HealthRepairPlanner.Plan(serious);
+        _repairPlan = HealthRepairPlanner.Plan(notable);
         _repairLog.Clear();
         var hardware = _repairPlan.Where(p => p.HardwareFault).ToList();
         var safeRepairs = _repairPlan.Where(p => p.SafeAutoRepair).ToList();
@@ -862,7 +924,7 @@ public sealed class HealthMonitor
             .Where(p => p.RequiresApproval).ToList();
         Log("health_repair_diagnosis", "high",
             "Boot diagnosis: " +
-            string.Join("; ", serious.Select(f => f.RomanUrduDetail)) +
+            string.Join("; ", notable.Select(f => f.RomanUrduDetail)) +
             " | Plan: " + string.Join(", ",
                 _repairPlan.Select(p => p.ActionCode)));
 
@@ -874,18 +936,18 @@ public sealed class HealthMonitor
         _lastSnapshot = snapshot;
         _lastCheckAt = Now;
         _findings = HealthEvaluator.Evaluate(snapshot, Settings);
-        var stillSerious = _findings.Where(f =>
-            HealthSeverities.Rank(f.Severity) >= ThresholdRank).ToList();
+        var stillNotable = Notable(_findings);
+        var stillExtreme = Extreme(_findings);
 
         _opt.StateStore?.Update(d =>
         {
             d.RepairLog = _repairLog.ToList();
-            d.PendingRepairApprovals = stillSerious.Count > 0
+            d.PendingRepairApprovals = stillNotable.Count > 0
                 ? approvalRepairs.Select(p => p.ActionCode).ToList()
                 : new List<string>();
         });
 
-        if (stillSerious.Count == 0 && hardware.Count == 0)
+        if (stillNotable.Count == 0 && hardware.Count == 0)
         {
             _bootBlocked = false;
             _lastRepairResult = "repair_succeeded";
@@ -897,7 +959,9 @@ public sealed class HealthMonitor
                    ") aur health dobara check mein theek hai.";
         }
 
-        _bootBlocked = true;
+        // Only remaining extreme danger blocks resume / keeps PC in the
+        // shutdown rule. Hardware/approval problems: report, work goes on.
+        _bootBlocked = stillExtreme.Count > 0;
         if (hardware.Count > 0)
         {
             _lastRepairResult = "hardware_fault";
@@ -906,8 +970,11 @@ public sealed class HealthMonitor
                 string.Join("; ", hardware.Select(h =>
                     h.RomanUrduTitle + ". Aap ko yeh karna hai: " +
                     h.UserActionRomanUrdu)) +
-                " Ruka hua kaam mehfooz paused hai, resume nahi hoga " +
-                "jab tak masla theek na ho.";
+                (_bootBlocked
+                    ? " Bohat bada khatra hai, is liye ruka hua kaam " +
+                      "mehfooz paused hai."
+                    : " PC band nahi hoga aur kaam chal sakta hai; " +
+                      "yeh masla jald theek karwayein.");
             Log("health_repair_hardware", "high", text);
             return text;
         }
@@ -915,20 +982,23 @@ public sealed class HealthMonitor
         {
             _lastRepairResult = "repair_needs_approval";
             var text = "⚠️ Safe repairs ho gaye lekin masla abhi bhi hai: " +
-                string.Join("; ", stillSerious.Select(f => f.RomanUrduDetail)) +
+                string.Join("; ", stillNotable.Select(f => f.RomanUrduDetail)) +
                 " Agla step: " + string.Join("; ", approvalRepairs.Select(
                     p => p.RomanUrduTitle + " — " + p.UserActionRomanUrdu)) +
-                " Approval ke baghair yeh step nahi hoga aur kaam paused rahega.";
+                " Approval ke baghair yeh step nahi hoga; PC band nahi " +
+                "hoga aur baaki kaam chal sakta hai.";
             Log("health_repair_needs_approval", "high", text);
             return text;
         }
         _lastRepairResult = "repair_failed";
         var failedText = "⚠️ Repair ki koshish hui lekin masla solve nahi " +
             "hua: " + string.Join("; ",
-                stillSerious.Select(f => f.RomanUrduDetail)) +
+                stillNotable.Select(f => f.RomanUrduDetail)) +
             " Koshish: " + string.Join("; ", _repairLog) +
-            " Ruka hua kaam mehfooz paused hai; masla theek kiye baghair " +
-            "resume nahi hoga.";
+            (_bootBlocked
+                ? " Bohat bada khatra hai, ruka hua kaam mehfooz paused hai."
+                : " PC band nahi hoga; kaam chal sakta hai, masla phir " +
+                  "check hota rahega.");
         Log("health_repair_failed", "high", failedText);
         return failedText;
     }
@@ -1003,16 +1073,15 @@ public sealed class HealthMonitor
             var snapshot = await _opt.ReadSignalsAsync(ct).ConfigureAwait(false);
             _lastSnapshot = snapshot;
             _findings = HealthEvaluator.Evaluate(snapshot, Settings);
-            var stillSerious = _findings.Where(f =>
-                HealthSeverities.Rank(f.Severity) >= ThresholdRank).ToList();
+            var stillNotable = Notable(_findings);
             _opt.StateStore?.Update(d =>
             {
                 d.RepairLog = _repairLog.ToList();
-                d.PendingRepairApprovals = stillSerious.Count > 0
+                d.PendingRepairApprovals = stillNotable.Count > 0
                     ? pending.Select(p => p.ActionCode).ToList()
                     : new List<string>();
             });
-            if (stillSerious.Count == 0)
+            if (stillNotable.Count == 0)
             {
                 _bootBlocked = false;
                 _bootAlertText = "";
@@ -1025,32 +1094,36 @@ public sealed class HealthMonitor
                     "Problem solve ho gaya hai aur health theek hai. " +
                     "Ab naya OTP verify karke kaam wahin se resume karein.");
             }
+            _bootBlocked = Extreme(_findings).Count > 0;
             _lastRepairResult = "repair_failed";
             Log("health_repair_failed", "high",
                 "Approval-wala repair ke baad bhi masla hai: " +
-                string.Join("; ", stillSerious.Select(f => f.RomanUrduDetail)));
+                string.Join("; ", stillNotable.Select(f => f.RomanUrduDetail)));
             return new HealthResponseResult(true, false, false,
                 "Repair ki koshish hui lekin masla abhi bhi hai: " +
-                string.Join("; ", stillSerious.Select(f => f.RomanUrduDetail)) +
-                " Kaam paused rahega.");
+                string.Join("; ", stillNotable.Select(f => f.RomanUrduDetail)) +
+                (_bootBlocked
+                    ? " Bohat bada khatra hai, kaam paused rahega."
+                    : " PC band nahi hoga, kaam chal sakta hai."));
         }
         finally { _gate.Release(); }
     }
 
-    /// <summary>True when resume must be blocked: boot health still
-    /// critical, or a serious incident flow is running.</summary>
+    /// <summary>True when resume must be blocked: extreme danger remains
+    /// at boot, or the extreme-danger shutdown flow is running. Serious
+    /// problems alone never block resume (solve + alert, work continues).</summary>
     public bool ResumeBlocked(out string message)
     {
         if (_bootBlocked)
         {
             message = _bootAlertText.Length > 0 ? _bootAlertText :
-                "PC ki kharabi abhi bhi mojood hai; kaam resume nahi hoga " +
-                "jab tak health theek na ho.";
+                "PC ko bohat bada khatra abhi bhi hai; kaam resume nahi " +
+                "hoga jab tak khatra theek na ho.";
             return true;
         }
         if (_state is "alerting" or "countdown" or "shutting_down")
         {
-            message = "PC par serious kharabi ka alert chal raha hai " +
+            message = "PC par bohat bade khatray ka alert chal raha hai " +
                       $"({_state}); pehle alert ka jawab dein ya kharabi " +
                       "theek karein, phir resume hoga.";
             return true;
@@ -1062,7 +1135,8 @@ public sealed class HealthMonitor
     // ---------------- alerts + status ----------------
 
     private HealthAlert BuildAlert(int alertNumber,
-        List<HealthFinding> findings, bool alertOnly, bool boot = false)
+        List<HealthFinding> findings, bool alertOnly, bool boot = false,
+        List<string>? extraLines = null)
     {
         var now = Now;
         long secondsLeft = 0;
@@ -1086,14 +1160,17 @@ public sealed class HealthMonitor
             $"Severity: {severity}",
             $"Waqt: {PktTime.Format(now)}",
         };
-        if (boot)
-            lines.Add("Ruka hua kaam abhi resume nahi hoga — pehle kharabi theek karein.");
+        if (extraLines is not null) lines.AddRange(extraLines);
+        else if (boot)
+            lines.Add("Bohat bada khatra hai — ruka hua kaam abhi resume " +
+                      "nahi hoga, pehle khatra theek karein.");
         else if (alertOnly)
             lines.Add(!Settings.HealthAutoShutdownEnabled &&
-                      HealthSeverities.Rank(severity) >= ThresholdRank
+                      findings.Any(f => f.ShutdownEligible)
                 ? "Auto-shutdown settings mein band hai, is liye PC band nahi " +
                   "hoga. Sirf khabar di hai."
-                : "Yeh chhota masla hai, PC band nahi hoga. Sirf khabar di hai.");
+                : "PC band nahi hoga — masla solve karne ki koshish ki " +
+                  "gayi hai, kaam chal raha hai.");
         else
         {
             lines.Add(alertNumber < TotalAlerts
@@ -1187,9 +1264,10 @@ public sealed class HealthMonitor
             lastShutdownAtUtc = doc.LastShutdownAtUtc,
             bootHealthSafe = doc.BootHealthSafe,
             responseOptions = ResponseOptions,
-            note = "Chhota masla (info/warning) sirf alert hai, PC band nahi " +
-                   "hoga. Serious/critical par 3 alerts, phir countdown, " +
-                   "phir mehfooz shutdown. Jawab dene se cancel ho jayega.",
+            note = "Auto-shutdown sirf bohat bade khatray par hoga (active " +
+                   "malware/intrusion, CPU had se zyada garam). Baaki har " +
+                   "masla — serious bhi — solve karne ki koshish + alert, " +
+                   "PC band nahi hoga aur kaam chalega.",
         };
     }
 
@@ -1207,7 +1285,7 @@ public sealed class HealthMonitor
                       "wahin se resume hoga.");
         lines.Add(_state switch
         {
-            "alerting" => $"⚠️ Serious kharabi: alert {_alertCount}/{TotalAlerts} " +
+            "alerting" => $"⚠️ Bohat bada khatra: alert {_alertCount}/{TotalAlerts} " +
                           "ja chuka hai. Jawab dein warna PC khud band ho jayega.",
             "countdown" => "⛔ Aakhri countdown chal raha hai: " +
                            $"{Math.Max(0, (long)((_countdownEndsAt ?? Now) - Now).TotalSeconds)} " +

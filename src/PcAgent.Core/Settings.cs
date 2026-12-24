@@ -29,18 +29,21 @@ public sealed class AgentSettings
     [JsonPropertyName("smtpUseSsl")] public bool SmtpUseSsl { get; set; } = true;
 
     // ---- Health monitor / 3-alert auto-shutdown (local-only settings) ----
-    /// <summary>Serious/critical problem -> 3 alerts -> countdown ->
-    /// safe shutdown. Info/warning never shut down regardless.</summary>
+    /// <summary>ONLY extreme danger (active malware/intrusion, critical
+    /// overheating, equivalent immediate-damage threat) -> 3 alerts ->
+    /// countdown -> safe shutdown (user rule 2026-12-24: "auto shut down
+    /// jab hi ho jab pc bhut hi bada khatra ho"). Every other problem is
+    /// alert + safe auto-repair/solve; the PC stays on.</summary>
     [JsonPropertyName("healthAutoShutdownEnabled")]
     public bool HealthAutoShutdownEnabled { get; set; } = true;
     [JsonPropertyName("healthAlertIntervalMinutes")]
     public int HealthAlertIntervalMinutes { get; set; } = 5;
     [JsonPropertyName("healthFinalCountdownSeconds")]
     public int HealthFinalCountdownSeconds { get; set; } = 120;
-    /// <summary>Minimum severity that enters the shutdown flow:
-    /// "serious" (default) or "critical".</summary>
+    /// <summary>Kept for settings-file compatibility; the shutdown flow
+    /// is critical-extreme-only now, so this is always "critical".</summary>
     [JsonPropertyName("healthShutdownSeverityThreshold")]
-    public string HealthShutdownSeverityThreshold { get; set; } = "serious";
+    public string HealthShutdownSeverityThreshold { get; set; } = "critical";
     [JsonPropertyName("healthCpuTempWarningC")]
     public double HealthCpuTempWarningC { get; set; } = 85;
     [JsonPropertyName("healthCpuTempSeriousC")]
@@ -71,9 +74,9 @@ public sealed class AgentSettings
         if (SmtpPort is <= 0 or > 65535) SmtpPort = 587;
         HealthAlertIntervalMinutes = Math.Clamp(HealthAlertIntervalMinutes, 1, 60);
         HealthFinalCountdownSeconds = Math.Clamp(HealthFinalCountdownSeconds, 30, 600);
-        HealthShutdownSeverityThreshold = string.Equals(
-            HealthShutdownSeverityThreshold, "critical",
-            StringComparison.OrdinalIgnoreCase) ? "critical" : "serious";
+        // Critical-extreme-only rule: a stored "serious" from an older
+        // version must never re-enable shutdown for serious problems.
+        HealthShutdownSeverityThreshold = "critical";
         HealthCpuTempWarningC = Math.Clamp(HealthCpuTempWarningC, 50, 110);
         HealthCpuTempSeriousC = Math.Clamp(
             Math.Max(HealthCpuTempSeriousC, HealthCpuTempWarningC), 55, 115);

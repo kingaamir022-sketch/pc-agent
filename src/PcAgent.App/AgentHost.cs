@@ -37,7 +37,7 @@ public sealed class AgentHost : IDisposable
     public TaskCheckpointManager Tasks { get; }
     public WorkspaceManager Workspaces { get; }
     public ConnectorRegistry Connectors { get; }
-    /// <summary>Health monitor: 3-alert auto-shutdown + boot check.</summary>
+    /// <summary>Health monitor: solve-first; shutdown only extreme danger.</summary>
     public HealthMonitor Health { get; }
     /// <summary>Muse-like shell (chats/memory/goals/schedules/
     /// proactive/approvals). Brain stays in Muse via relay.</summary>
