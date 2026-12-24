@@ -1,0 +1,216 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { LIMITS } from '../src/logic.js';
+import {
+  DEVICE_ID, DEVICE_ID_2, FakeSocket, assertRelayError, commandEnvelope,
+  makeCore, pairDevice, resultEnvelope,
+} from './helpers.js';
+
+test('command flows to socket; result resolves waiter and is pollable', async () => {
+  const { core } = makeCore();
+  const { socket } = pairDevice(core);
+  const envelope = commandEnvelope('cmd-1');
+  const { commandId } = core.postCommand(DEVICE_ID, envelope);
+  assert.equal(commandId, 'cmd-1');
+  assert.deepEqual(socket.lastOfType('command'), { type: 'command', envelope });
+  assert.deepEqual(core.getResult(DEVICE_ID, 'cmd-1'), { status: 'pending', commandId: 'cmd-1' });
+
+  const wait = core.waitForResult(DEVICE_ID, 'cmd-1', 5000);
+  const result = resultEnvelope('cmd-1');
+  core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'result', envelope: result }));
+  assert.deepEqual(await wait, result);
+  assert.deepEqual(core.getResult(DEVICE_ID, 'cmd-1'),
+    { status: 'done', commandId: 'cmd-1', envelope: result });
+  assert.equal(core.pendingCount(DEVICE_ID), 0);
+});
+
+test('waitForResult times out to null (controller then polls)', async () => {
+  const { core } = makeCore();
+  pairDevice(core);
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-slow'));
+  const started = Date.now();
+  const got = await core.waitForResult(DEVICE_ID, 'cmd-slow', 30);
+  assert.equal(got, null);
+  assert.ok(Date.now() - started >= 25);
+  assert.equal(core.getResult(DEVICE_ID, 'cmd-slow').status, 'pending');
+});
+
+test('offline device: command rejected 409 device_offline, nothing queued', () => {
+  const { core } = makeCore();
+  const { socket } = pairDevice(core);
+  core.detachSocket(DEVICE_ID, socket);
+  assert.equal(core.listDevices()[0].online, false);
+  assertRelayError(assert,
+    () => core.postCommand(DEVICE_ID, commandEnvelope('cmd-1')),
+    'device_offline', 409);
+  assert.equal(core.pendingCount(DEVICE_ID), 0);
+});
+
+test('unknown device rejected everywhere', () => {
+  const { core } = makeCore();
+  assertRelayError(assert,
+    () => core.postCommand(DEVICE_ID_2, commandEnvelope('c', DEVICE_ID_2)),
+    'unknown_device', 404);
+  assertRelayError(assert, () => core.getResult(DEVICE_ID_2, 'c'), 'unknown_device', 404);
+  assertRelayError(assert, () => core.deleteDevice(DEVICE_ID_2), 'unknown_device', 404);
+  assertRelayError(assert,
+    () => core.authDevice({ deviceId: DEVICE_ID_2, deviceToken: 'f'.repeat(64) }, new FakeSocket()),
+    'unknown_device', 401);
+  assertRelayError(assert,
+    () => core.handleDeviceMessage(DEVICE_ID_2, JSON.stringify({ type: 'ping' })),
+    'unknown_device', 401);
+});
+
+test('wrong device token rejected; right token attaches socket', () => {
+  const { core } = makeCore();
+  const { claimed, socket } = pairDevice(core);
+  core.detachSocket(DEVICE_ID, socket);
+  assertRelayError(assert,
+    () => core.authDevice({ deviceId: DEVICE_ID, deviceToken: '0'.repeat(64) }, new FakeSocket()),
+    'bad_device_token', 401);
+  const s2 = new FakeSocket();
+  core.authDevice({ deviceId: DEVICE_ID, deviceToken: claimed.deviceToken }, s2);
+  assert.equal(core.isOnline(DEVICE_ID), true);
+});
+
+test('queue cap: 20 pending allowed, 21st is 429 queue_full', () => {
+  const { core } = makeCore();
+  pairDevice(core);
+  for (let i = 0; i < LIMITS.maxPendingPerDevice; i++) {
+    core.postCommand(DEVICE_ID, commandEnvelope(`cmd-${i}`));
+  }
+  assert.equal(core.pendingCount(DEVICE_ID), 20);
+  assertRelayError(assert,
+    () => core.postCommand(DEVICE_ID, commandEnvelope('cmd-21')),
+    'queue_full', 429);
+  // Completing one frees a slot.
+  core.handleDeviceMessage(DEVICE_ID,
+    JSON.stringify({ type: 'result', envelope: resultEnvelope('cmd-0') }));
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-21'));
+  assert.equal(core.pendingCount(DEVICE_ID), 20);
+});
+
+test('duplicate command id rejected (pending and completed)', () => {
+  const { core } = makeCore();
+  pairDevice(core);
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-1'));
+  assertRelayError(assert,
+    () => core.postCommand(DEVICE_ID, commandEnvelope('cmd-1')),
+    'duplicate_command', 409);
+  core.handleDeviceMessage(DEVICE_ID,
+    JSON.stringify({ type: 'result', envelope: resultEnvelope('cmd-1') }));
+  assertRelayError(assert,
+    () => core.postCommand(DEVICE_ID, commandEnvelope('cmd-1')),
+    'duplicate_command', 409);
+});
+
+test('results retained 10 minutes, then gone', () => {
+  const { core, clock } = makeCore();
+  pairDevice(core);
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-1'));
+  core.handleDeviceMessage(DEVICE_ID,
+    JSON.stringify({ type: 'result', envelope: resultEnvelope('cmd-1') }));
+  clock.advance(LIMITS.resultRetentionMs - 1000);
+  assert.equal(core.getResult(DEVICE_ID, 'cmd-1').status, 'done');
+  clock.advance(2000);
+  assertRelayError(assert, () => core.getResult(DEVICE_ID, 'cmd-1'), 'result_not_found', 404);
+});
+
+test('stale pending command expires after retention window', () => {
+  const { core, clock } = makeCore();
+  pairDevice(core);
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-1'));
+  clock.advance(LIMITS.resultRetentionMs + 1000);
+  assertRelayError(assert, () => core.getResult(DEVICE_ID, 'cmd-1'), 'result_not_found', 404);
+  assert.equal(core.pendingCount(DEVICE_ID), 0);
+});
+
+test('new socket replaces old: old closed, commands go to new only', () => {
+  const { core } = makeCore();
+  const { claimed, socket: oldSocket } = pairDevice(core);
+  const newSocket = new FakeSocket();
+  core.authDevice({ deviceId: DEVICE_ID, deviceToken: claimed.deviceToken }, newSocket);
+  assert.deepEqual(oldSocket.closedWith, { code: 4000, reason: 'replaced by new connection' });
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-1'));
+  assert.equal(newSocket.lastOfType('command')?.envelope.id, 'cmd-1');
+  assert.equal(oldSocket.lastOfType('command'), undefined);
+  // A late close event from the old socket must not detach the new one.
+  core.detachSocket(DEVICE_ID, oldSocket);
+  assert.equal(core.isOnline(DEVICE_ID), true);
+});
+
+test('ping refreshes lastSeen; any message counts as alive', () => {
+  const { core, clock } = makeCore();
+  pairDevice(core);
+  const before = core.listDevices()[0].lastSeenAtMs;
+  clock.advance(30_000);
+  assert.deepEqual(core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'ping' })), { type: 'ping' });
+  assert.equal(core.listDevices()[0].lastSeenAtMs, before + 30_000);
+});
+
+test('delete device: socket closed, registry/pending/results cleared, auth dead', () => {
+  const { core } = makeCore();
+  const { claimed, socket } = pairDevice(core);
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-1'));
+  const out = core.deleteDevice(DEVICE_ID);
+  assert.equal(out.deleted, true);
+  assert.equal(socket.closedWith.code, 4000);
+  assert.equal(core.listDevices().length, 0);
+  assertRelayError(assert,
+    () => core.authDevice({ deviceId: DEVICE_ID, deviceToken: claimed.deviceToken }, new FakeSocket()),
+    'unknown_device', 401);
+});
+
+test('socket send failure during command -> 409 and pending rolled back', () => {
+  const { core } = makeCore();
+  const { socket } = pairDevice(core);
+  socket.failSend = true;
+  assertRelayError(assert,
+    () => core.postCommand(DEVICE_ID, commandEnvelope('cmd-1')),
+    'device_offline', 409);
+  assert.equal(core.pendingCount(DEVICE_ID), 0);
+  assert.equal(core.isOnline(DEVICE_ID), false);
+});
+
+test('envelope validation: kind, id, deviceId mismatch, ciphertext', () => {
+  const { core } = makeCore();
+  pairDevice(core);
+  const bad = (env) => () => core.postCommand(DEVICE_ID, env);
+  assertRelayError(assert, bad(null), 'invalid_envelope', 400);
+  assertRelayError(assert, bad({ ...commandEnvelope('c'), kind: 'result' }), 'invalid_envelope', 400);
+  assertRelayError(assert, bad({ ...commandEnvelope('c'), id: '' }), 'invalid_envelope', 400);
+  assertRelayError(assert, bad(commandEnvelope('c', DEVICE_ID_2)), 'invalid_envelope', 400);
+  assertRelayError(assert, bad({ ...commandEnvelope('c'), ciphertext: '' }), 'invalid_envelope', 400);
+  assertRelayError(assert, bad({ ...commandEnvelope('c'), v: 2 }), 'invalid_envelope', 400);
+});
+
+test('result for unknown command id is still stored (late/restart tolerance)', () => {
+  const { core } = makeCore();
+  pairDevice(core);
+  core.handleDeviceMessage(DEVICE_ID,
+    JSON.stringify({ type: 'result', envelope: resultEnvelope('cmd-ghost') }));
+  assert.equal(core.getResult(DEVICE_ID, 'cmd-ghost').status, 'done');
+});
+
+test('device message validation: bad JSON, unknown type, re-auth', () => {
+  const { core } = makeCore();
+  pairDevice(core);
+  assertRelayError(assert, () => core.handleDeviceMessage(DEVICE_ID, 'not json'), 'invalid_message', 400);
+  assertRelayError(assert, () => core.handleDeviceMessage(DEVICE_ID, '{"type":"wat"}'), 'unknown_message_type', 400);
+  assertRelayError(assert,
+    () => core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'auth', deviceId: DEVICE_ID })),
+    'already_authenticated', 400);
+  assertRelayError(assert, () => core.handleDeviceMessage(DEVICE_ID, 42), 'invalid_message', 400);
+});
+
+test('hello without a claimed pairing is refused', () => {
+  const { core } = makeCore();
+  const { created } = pairDevice(core);
+  // Simulate pairing record aged out / already consumed elsewhere.
+  delete core.pairings[created.pairingId];
+  assertRelayError(assert,
+    () => core.handleDeviceMessage(DEVICE_ID, JSON.stringify({
+      type: 'hello', envelope: resultEnvelope('h'), helloSignature: 'c2ln',
+    })),
+    'no_active_pairing', 409);
+});
