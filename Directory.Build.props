@@ -1,0 +1,17 @@
+<Project>
+  <!-- Single source of truth for the version: /VERSION at repo root.
+       Every project under this tree gets its assembly/file/product version
+       from that file; bump VERSION and rebuild, nothing else to edit. -->
+  <PropertyGroup>
+    <PcAgentVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</PcAgentVersion>
+    <Version>$(PcAgentVersion)</Version>
+    <AssemblyVersion>$(PcAgentVersion).0</AssemblyVersion>
+    <FileVersion>$(PcAgentVersion).0</FileVersion>
+    <InformationalVersion>$(PcAgentVersion)</InformationalVersion>
+    <Product>PC Agent</Product>
+    <Company>Muhammad Aamir</Company>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+</Project>
