@@ -1,0 +1,457 @@
+# PC Agent Protocol v1 (internal spec — all components must match this)
+
+Version: app 0.1.0 (single source: `/VERSION` file at repo root).
+
+## 1. Identities and pairing
+
+- Each PC agent has a `deviceId` (UUID, generated on first run) and an RSA-2048
+  keypair. Private key never leaves the PC; on Windows it is stored
+  DPAPI-protected (CurrentUser). Public key is exported as SubjectPublicKeyInfo
+  DER, base64.
+- Pairing is one-time and beginner-friendly: the controller asks the relay to
+  create a pairing session; the relay returns an 8-character code from the
+  unambiguous alphabet `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, displayed as
+  `XXXX-XXXX`, valid 5 minutes, single use, max 5 wrong attempts then burned.
+- The user types the code into the agent app. The agent connects to the relay
+  over outbound WSS and presents the code. The relay binds the device to the
+  controller session that created the code.
+- The controller then sends a **pairing payload** through the relay:
+  `{ "controllerName": "...", "sharedSecret": "<base64 32 random bytes>" }`
+  encrypted with ChaCha20-Poly1305 under
+  `key = PBKDF2-HMAC-SHA256(password = code without dash, uppercase,
+  salt = 16 random bytes, iterations = 310000, keyLen = 32)`.
+  Wire form: `{ "salt": b64, "nonce": b64(12), "ciphertext": b64 }`
+  where ciphertext includes the 16-byte Poly1305 tag appended.
+  AAD = ASCII `"pc-agent-pairing-v1"`.
+- The agent decrypts, stores `sharedSecret` DPAPI-protected, and replies with
+  a **device hello**: `{ "deviceId", "deviceName", "appVersion",
+  "publicKey": b64 SPKI DER }` as a normal encrypted envelope (below), plus
+  `helloSignature` = RSA PKCS#1 v1.5 + SHA-256 signature over
+  ASCII `"pc-agent-hello-v1|" + deviceId + "|" + publicKeyB64`, base64.
+- The relay never sees the shared secret or any command plaintext. It only
+  routes opaque envelopes. The pairing code itself is only ever sent by the
+  agent to the relay over TLS to claim the session; the relay stores only a
+  SHA-256 hash of the code.
+- Unpairing is local (button in app) and deletes the stored secret; the relay
+  device record can be deleted by the controller.
+
+## 2. Encrypted envelope (commands and results)
+
+All command/result traffic, via relay or direct loopback HTTP, uses one JSON
+envelope:
+
+```json
+{
+  "v": 1,
+  "kind": "command" | "result",
+  "id": "<uuid>",
+  "deviceId": "<uuid>",
+  "origin": "chat" | "voice",
+  "ts": 1735000000,
+  "nonce": "<base64 12 random bytes>",
+  "ciphertext": "<base64 ChaCha20-Poly1305 ciphertext+tag>",
+  "mac": "<base64 HMAC-SHA256>"
+}
+```
+
+- Key = `sharedSecret` (32 bytes) used directly as ChaCha20-Poly1305 key.
+- Plaintext = UTF-8 JSON of the command or result object (section 3).
+- AAD = ASCII `v|kind|id|deviceId|origin|ts` (ts as decimal string).
+- `mac` = HMAC-SHA256(key = sharedSecret,
+  msg = ASCII `v|kind|id|deviceId|origin|ts|nonceB64|ciphertextB64`).
+  Verify MAC (constant-time) before decrypting.
+- `origin` is authenticated metadata: flipping chat<->voice anywhere in
+  transit (relay or device side) breaks MAC/AAD and the agent rejects the
+  envelope without executing. Missing/unknown origin is treated as voice
+  (most restrictive). Remote envelopes claiming `local` are rejected;
+  `local` exists only for commands generated inside the app UI.
+- Replay protection: receiver rejects `ts` more than 120 s from its clock,
+  and remembers seen envelope `id`s for 10 minutes; duplicates rejected.
+- Size caps: envelope JSON max 12 MiB (relay and agent enforce). Screenshot
+  PNG is base64 inside the result plaintext; agent caps screenshot result at
+  8 MiB plaintext by downscaling/re-encoding if needed.
+
+Crypto test vector (RFC 8439 A.5) both implementations must assert:
+key=`808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f`,
+nonce=`070000004041424344454647`, AAD=`50515253c0c1c2c3c4c5c6c7`,
+plaintext = the RFC "Ladies and Gentlemen..." text (114 bytes),
+ciphertext starts `d31a8d34648e60db7b86afbc53ef7ec2`, tag
+`1ae10b594f09e26a7e902ecbd0600691`. Tag is appended to ciphertext in our
+wire form (C# `ChaCha20Poly1305` takes tag separately; Python impl returns
+ciphertext+tag combined — keep that convention everywhere).
+
+## 3. Command and result objects (plaintext, inside envelope)
+
+Command:
+```json
+{ "id": "<uuid, same as envelope id>", "type": "mouse.click",
+  "params": { }, "approved": false, "origin": "chat", "timeoutMs": 30000 }
+```
+`approved: true` is set by the controller only after the user approved a
+sensitive action in chat. `origin` inside the command must match the
+envelope origin, else the agent rejects (`origin_mismatch`). `timeoutMs` is clamped by the agent to
+[1000, 300000].
+
+Result:
+```json
+{ "id": "<command id>", "ok": true, "data": { },
+  "error": null, "durationMs": 123 }
+```
+or `"ok": false, "data": null,
+"error": { "code": "approval_required", "message": "..." }`.
+Error codes: `invalid_command`, `unknown_type`, `approval_required`,
+`policy_refused`, `stopped`, `rate_limited`, `timeout`, `os_error`,
+`not_found`, `too_large`, `internal`, `voice_refused`, `otp_required`,
+`otp_fresh_required`, `local_only`, `otp_in_chat`.
+
+Command types (v1):
+- `status.ping` → {appVersion, deviceName, paired, stopped, permissionMode,
+  otpEmailConfigured, otpEmailMasked, session:{verified, fresh, maskedEmail,
+  verifiedAt, expiresAt, freshUntil, remainingSec}, uptimeSec,
+  screen:{width,height}} — allowed without OTP session (both origins)
+- `screen.screenshot` params {x?,y?,width?,height?, maxWidth?} →
+  {format:"png", width, height, imageBase64}
+- `mouse.move` {x,y} ; `mouse.click` {x?,y?,button:"left|right|middle",
+  count:1|2} ; `mouse.drag` {fromX,fromY,toX,toY,durationMs?} ;
+  `mouse.scroll` {x?,y?,deltaY,deltaX?}
+- `keyboard.type` {text} (max 10000 chars); `keyboard.key` {key};
+  `keyboard.hotkey` {keys:[...]}
+- `clipboard.get` → {text}; `clipboard.set` {text}
+- `app.open` {target, args?} target = exe path, app name, file path or URL;
+  `window.list` → [{handle,title,processName,pid}];
+  `window.focus` {handle?|titleContains?}
+- `process.list` → [{pid,name,workingSetBytes}];
+  `process.kill` {pid} — SENSITIVE
+- `shell.run` {shell:"powershell|cmd", script, cwd?} →
+  {exitCode, stdout, stderr, truncated} output capped 256 KiB each stream
+- `file.list` {path} → [{name,path,isDir,sizeBytes,modifiedUtc}];
+  `file.read` {path, maxBytes?} → {contentBase64, sizeBytes, truncated}
+  cap 4 MiB; `file.write` {path, contentBase64, overwrite?};
+  `file.copy` {from,to,overwrite?}; `file.move` {from,to,overwrite?};
+  `file.mkdir` {path}; `file.delete` {path, recursive?} — SENSITIVE;
+  `file.zip` {sources:[...], zipPath}; `file.unzip` {zipPath, destDir};
+  `file.search` {root, nameContains, maxResults?}
+- `system.info` → {os, machineName, cpuPercent, ramTotalBytes, ramFreeBytes,
+  disks:[{name,totalBytes,freeBytes}], uptimeSec};
+  `system.startup` → [{name,command,location}];
+  `system.services` → [{name,displayName,status,startType}];
+  `system.events` {count?} → [{timeUtc, level, source, message}] recent
+  Error/Critical from System+Application logs
+- `power.lock`, `power.sleep`, `power.restart`, `power.shutdown` — SENSITIVE
+
+## 4. Safety layers (agent-side, defense in depth)
+
+Primary judgment is Muse's, in chat, before any command is sent. The agent
+additionally enforces, and logs every refusal:
+
+1. **Policy guard** — refuse clearly illegal/wrongdoing work, including
+   blackmail/extortion, fraud/scams, hacking or unauthorized access to
+   others' accounts/devices, theft of data/money, harassment/stalking/
+   doxxing, impersonation, malware/ransomware, credential theft. It inspects
+   command text fields (shell script, typed text, clipboard text, open
+   target/URL, file paths) for high-confidence malicious patterns
+   (e.g. mimikatz, LSASS dumping, browser-password extraction,
+   `vssadmin delete shadows`, ransom-note + mass-encrypt patterns,
+   blackmail threat text with money demand). Legitimate own-PC repair/admin
+   (sfc, DISM, ipconfig, driver/service management, CapCut/Chrome/file work)
+   must pass. Refusal error code `policy_refused` with a plain-language
+   message; the controller/Muse explains in the user's language and offers
+   a lawful alternative where one exists. The app alone cannot judge every
+   legal question — docs must say so.
+2. **Sensitive gate** — `file.delete`, `process.kill`, `power.*`, and
+   destructive shell patterns (recursive delete, format, diskpart clean,
+   registry delete, shutdown commands, etc.) require `approved: true`,
+   else `approval_required`. In permission mode `ask` (default), the same
+   applies; mode `normal` still requires approval for the listed types
+   (approval comes from the user in chat via the controller). There is no
+   mode that silently allows sensitive actions.
+3. **Emergency stop** — local button + Ctrl+Alt+Shift+S hotkey. While
+   stopped, every command except `status.ping` is refused with `stopped`.
+   Only the user at the PC can re-enable (local button); no remote command
+   can clear the stop.
+4. **Rate limits** — token bucket: 60 commands/min overall,
+   20 screenshots/min, 10 shell/min per device; excess → `rate_limited`.
+5. **Activity log** — local append-only JSONL: time, command id/type,
+   ok/error code, duration, origin. Never log secrets, clipboard content,
+   typed text, screenshot data, file contents, or OTP codes. Policy/voice/
+   OTP refusals are logged with category only.
+6. **Voice rule** — voice-origin commands may do normal work only.
+   Sensitive-gated actions, every `security.*` command, and pairing/
+   settings/session changes are refused on voice (`voice_refused`) even
+   with `approved: true`. Policy-refused categories are refused for every
+   origin. Agent enforces server-side; controller pre-check mirrors it.
+7. **Email-OTP chat session** — chat-origin work (except `status.ping`)
+   executes only inside a verified session: OTP emailed to the single
+   address set locally in the app (changeable only locally; remote change
+   refused `local_only`), 6 digits, salted-hash storage only, 5-min expiry,
+   max 5 attempts, single-use, resend 60 s apart / max 5 per hour, session
+   30 min, sensitive actions additionally need fresh verification (5 min)
+   plus approval. Verification happens ONLY in the app UI (device socket
+   to relay, or local direct mode); there is no controller/chat verify
+   path, OTP material in command params/text is refused (`otp_in_chat`),
+   and unverified chat commands return `otp_required` /
+   `otp_fresh_required`. Email sending is behind a provider interface
+   (relay HTTPS email API via Worker secrets, or owner SMTP in direct
+   mode) and fails closed when unconfigured. STOP/logout revokes the
+   session. OTP events are logged without the code.
+
+## 5. Relay (Cloudflare Worker + Durable Object)
+
+- HTTPS API (controller auth: `Authorization: Bearer <CONTROLLER_TOKEN>`,
+  a Worker secret; constant-time compare):
+  - `POST /pairing` → {pairingId, code, expiresAt} (code shown once to
+    controller; relay stores SHA-256 hash only)
+  - `POST /pairing/:id/payload` {payload} — controller uploads encrypted
+    pairing payload after device claims; relay forwards to device socket.
+    (Ordering: device claims with code → relay marks pairing claimed with
+    deviceId → controller polls `GET /pairing/:id` → sends payload →
+    device replies hello → controller polls `GET /pairing/:id` for hello.)
+  - `GET /devices` → [{deviceId, deviceName, online, lastSeenAt}]
+  - `POST /devices/:id/commands` {envelope} → {commandId} (queued if
+    offline? No: if device offline return 409 device_offline; if online,
+    deliver over WS and wait up to 25 s for result, else 202 with
+    commandId for polling)
+  - `GET /devices/:id/results/:commandId` → {status:"pending|done", envelope?}
+  - `POST /devices/:id/otp/request` → emails OTP to the locally-set
+    address; {sent, maskedEmail, expiresAt} (never the code);
+    409 `otp_email_not_configured`, 503 `email_not_configured` (fail closed),
+    429 `otp_resend_limited`
+  - `POST /devices/:id/otp/verify` → always 403 `otp_verify_local_only`
+    (verification is app-UI only; OTP never travels through chat/controller)
+  - `GET /devices/:id/session` → masked OTP session state + recent events
+  - `POST /devices/:id/session/revoke` → revoke verified session
+  - `DELETE /devices/:id` → unpair at relay
+- Device WebSocket: `GET /device/ws` upgrade; first message
+  `{type:"auth", deviceId, deviceToken}` where deviceToken is issued by the
+  relay at pairing claim (random 32 bytes, relay stores hash; agent stores
+  it DPAPI-protected) — OR `{type:"claim", code, deviceId, deviceName,
+  appVersion}` for first pairing. Then messages:
+  relay→device `{type:"command", envelope}`, `{type:"pairing_payload",
+  payload}`, `{type:"otp_sent", maskedEmail, expiresAt}`,
+  `{type:"otp_session", session}`, `{type:"otp_error", code, message}`,
+  `{type:"otp_session_revoked"}`; device→relay `{type:"result", envelope}`,
+  `{type:"hello", envelope, helloSignature}`, `{type:"ping"}` heartbeat,
+  `{type:"otp_email_register", email}` (locally-set address only),
+  `{type:"otp_request"}`, `{type:"otp_verify", code}` (app UI only),
+  `{type:"otp_session_revoke"}`
+  every 30 s. Relay caps message size 12 MiB, one socket per device
+  (new socket replaces old), command queue per device max 20 pending,
+  results kept 10 minutes.
+- The relay stores: device registry (id, name, token hash, last seen),
+  pairing sessions (code hash, expiry, attempts), pending commands/results
+  (opaque envelopes), OTP state (email, salted OTP hash, session, events —
+  never a plaintext code). It cannot read commands or screenshots. It
+  validates envelope origin is chat|voice and passes it through unchanged;
+  it cannot flip origin without breaking the agent MAC check.
+
+## 6. Controller (Python, stdlib only)
+
+CLI `controller/pc_agent.py`:
+- `pair --relay URL` → creates pairing, prints code for the user to type in
+  the app, waits for claim, sends encrypted payload, waits for hello,
+  verifies hello signature, saves `~/.pc-agent-controller.json`
+  (chmod 600) with relay URL, deviceId, sharedSecret, device public key.
+  Controller token from env `PC_AGENT_CONTROLLER_TOKEN` (never printed).
+- `send --type mouse.click --params '{"x":10,"y":20}' [--approved]
+  [--task "user's task description"]` → policy pre-check on --task text
+  (refuse + explain + lawful alternative, exit code 3), builds envelope,
+  posts to relay, waits/polls result, prints result JSON. Screenshot results:
+  `--save-screenshot PATH` writes PNG and replaces imageBase64 with the path
+  in printed JSON.
+- `direct --host 127.0.0.1 --port 47821 ...` same send path over loopback
+  HTTP for testing/direct use; pairing secret can be provisioned with
+  `pair-direct` writing the same config (agent shows/accepts code locally:
+  agent loopback `POST /pair` {code} returns device hello; payload exchange
+  identical crypto).
+- `devices`, `status` convenience commands. `--origin chat|voice` on
+  send/direct/status/security-* (default chat); voice sensitive/security
+  is refused pre-send (exit 3) and again by the agent.
+- `otp-request`, `session-status`, `session-revoke` for the email-OTP
+  chat gate. There is deliberately no OTP verify command and no `--otp`
+  option; OTP-in-task/params is refused (`otp_in_chat`, exit 3).
+- Pure-Python ChaCha20-Poly1305 + PBKDF2 (hashlib) + RSA PKCS#1 v1.5 verify
+  (pow) — no third-party packages.
+
+## 7. Agent transports
+
+- Relay client: outbound WSS to relay, auto-reconnect with backoff
+  (1s→60s), heartbeat, tray indicator while connected/session active.
+- Loopback HTTP: `http://127.0.0.1:47821/` — `GET /status` (minimal:
+  {app, version, paired, stopped}), `POST /command` {envelope} →
+  {envelope result}, `POST /pair` for direct pairing,
+  `POST /otp/request` (trigger OTP email, code never in response),
+  `GET /session` (masked state), `POST /otp/verify` → 403 local-only.
+  Binds loopback only.
+- Both feed the same transport-agnostic dispatcher in PcAgent.Core.
+
+## 8. Security monitoring + incident response (defensive only)
+
+Added 2026-12-24 (user requirement). Explicitly NO hack-back/retaliation/
+unauthorized access to any attacker — that is itself illegal; only law
+enforcement with legal process can compel identity from an ISP. The agent
+policy guard refuses hack-back requests (`policy_refused`,
+category `hack_back_retaliation`) with the lawful alternative: block the IP
+(with approval), preserve/export evidence, report to FIA Cyber Crime Wing /
+the platform.
+
+- Security log: separate append-only JSONL (`security.jsonl` next to the
+  activity log). Events: failed pairing attempts, unknown-device connection
+  attempts, repeated auth failures (source IP where known), suspicious
+  process/network heuristics (labelled heuristic, not proof), firewall/
+  Defender status snapshots, IP blocks. Each event: UTC + PKT timestamp,
+  category, severity, source IP, account/device presented, detail.
+  Never secrets.
+- Alert payload: Roman Urdu text (what happened, when PKT, source IP, what
+  the agent did, what the user should do) + structured JSON for the
+  controller/chat; the app also shows a balloon notification on
+  high-severity events.
+- Evidence export: zip with security log, activity log excerpt,
+  `report.txt` formatted for FIA Cyber Crime Wing / platform abuse reports
+  (complainant placeholders, incident summary, timeline, IPs), `hashes.txt`
+  (SHA-256 of included files), optional screenshot. No secrets in export.
+- IP lookup: approximate geolocation/ISP from a public no-key endpoint
+  (ipapi.co), clearly labelled approximate + VPN/proxy-aware, graceful
+  offline failure. Exact identity/address behind an IP can only be obtained
+  by police/court through the ISP.
+- Local IP block: `netsh advfirewall` rule add — sensitive action, requires
+  `approved: true`, may need admin (reported honestly if elevation fails).
+- Recovery checklist: isolate network, STOP, Defender full scan, change
+  passwords from a clean device, revoke sessions, check startup/apps,
+  evidence + report, restore from backup.
+
+New command types (section 3 list extended):
+- `security.status` → {firewallEnabled, defenderEnabled,
+  defenderRealTimeProtection, detail, recentEventCount, highSeverityCount,
+  lastEventPkt, recoveryChecklist, note}
+- `security.events` {limit?} → recent security events (newest first)
+- `security.ipLookup` {ip} → {ip, lookupOk, city, region, country, isp,
+  approximate, note}
+- `security.blockIp` {ip} — SENSITIVE (approval required)
+- `security.evidenceExport` {includeScreenshot?} → {path, sha256,
+  sizeBytes, contentBase64?} (contentBase64 included when zip ≤ 4 MiB so
+  the controller can save it directly)
+
+Correction (2026-12-24): the RFC 8439 A.5 ciphertext prefix in section 2
+reads `d31a8d34648d60db...`; the actual RFC value is
+`d31a8d34648e60db7b86afbc53ef7ec2` (tag `1ae10b594f09e26a7e902ecbd0600691`
+as written). Implementations must assert the RFC value.
+
+## 9. Task checkpoints, workspaces, connectors, video pipeline
+
+New command types (same envelope/origin/OTP gates as section 4):
+`task.create/checkpoint/get/list/pause/resume/complete/cancel`,
+`workspace.create/list/switch/archive/get`,
+`connector.register/list/get/remove/use`, `pipeline.create`.
+
+- `task.create {title, goalSummary, workspaceId, steps[], paths[],
+  approvedCostCredits, scopeNote}` + command `approved` flag records the
+  authorization scope (approved step indexes = steps at start,
+  `approvedSensitive = approved`, credit budget). Steps are titles or
+  `{title, detail, commandType, sensitive, source}`.
+- Any work command may carry `{taskId, stepIndex}` binding: step is marked
+  begun before execution, done on success, `uncertain` on failure/timeout.
+- **Expiry rule:** unverified chat is refused EXCEPT commands bound to an
+  active task inside its scope (plus that task's checkpoint/complete/get
+  bookkeeping). Out-of-scope bound work pauses the task
+  (`awaiting_fresh_otp_approval`) and is refused `otp_required`. Sensitive
+  fresh-OTP/approval gates likewise exempt in-scope approved work.
+- `task.checkpoint {taskId, stepIndex, stepAction: begin|complete|fail|
+  uncertain, detail, pendingApproval, stateSummary, source, costCredits,
+  outputPath, policyChecklist[], note}` — completion is strictly ordered;
+  done steps cannot re-begin; `pipeline.thumbnail` completes only with
+  source `chatgpt`; `pipeline.script` only with the full policy checklist.
+- `task.resume {taskId}` — chat needs FRESH OTP session; voice only when no
+  sensitive step remains. Returns task, `resumeFromStepIndex`, next step,
+  `completedStepIndexes`, `uncertainStepIndexes`,
+  `requiresStateRecheck: true`, recheck instructions (Roman Urdu),
+  `lastVerifiedStateSummary`, `currentStateSummary`, `stateMayHaveChanged`,
+  `pendingApproval`. State re-check (status/screenshot) is required before
+  executing the resumed step.
+- `task.complete {taskId, completionReport}` — report is queued
+  (`reportQueued`) when the session is unverified; `status.ping` returns
+  `pausedTasks[]` (PKT+UTC pause times) and `queuedReports[]`.
+- `task.cancel` requires verified session; voice refused. Checkpoints:
+  DPAPI-protected `tasks.bin`, redacted, 7-day retention for non-active.
+  Startup recovery pauses interrupted active tasks (`crash_or_restart`),
+  begun step -> `uncertain`.
+- Workspaces: `workspace.create {name, contextSummary}`, `list
+  {includeArchived}`, `switch`, `archive {archived}` (voice refused),
+  `get`. Folder `workspaces/<slug>-<shortid>` under data dir; per-workspace
+  `activity.jsonl`; task output paths must remain inside the folder.
+- Connectors: `connector.register {label, platform, accountLabel,
+  loginRoute, allowedTasks[], creditCostNotes, policyFlags[],
+  policyAttestation, workspaceId?}` — account label stored masked only;
+  secret-shaped params (`password/apiKey/token/...`) refused on any remote
+  command; second account on a platform needs `policyAttestation`;
+  rotation/limit-evasion text refused (`account_rotation_evasion`).
+  `connector.use {connectorId, workspaceId, taskId, stepIndex, taskKind,
+  estimatedCredits, purpose}` — workspace permission + allowed task kind +
+  cost approval (or in-scope task budget) required; spend recorded.
+  All `connector.*` refused on voice.
+- `pipeline.create {workspaceId, title, materialSource,
+  competitorOrNiche, clipSource, approvedCostCredits}` creates the
+  8-step checkpointed video pipeline (material source -> Claude DNA/niche
+  -> title/script/thumbnail-prompt + policy checklist -> ChatGPT-only
+  thumbnail -> clips -> download to workspace -> ElevenLabs voice ->
+  CapCut assembly/export/verify/package).
+- Controller CLI equivalents: `task-create`, `task-checkpoint`,
+  `task-list`, `task-resume`, `task-complete`, `task-pause`, `task-cancel`,
+  `workspace-create/list/switch/archive`, `connector-add/list/use`,
+  `pipeline-create` (all with `--origin`, `--approved`, `--task`).
+
+## 10. Health monitor, boot repair, Muse-like shell (2026-12-24)
+
+- `health.status` → {state, severity, emergency, autoShutdownEnabled,
+  shutdownSeverityThreshold, alertCount/totalAlerts, nextAlertAtUtc,
+  countdownSecondsLeft, findings[], pendingAlert, bootBlocked,
+  bootAlertText, repairPlan[], repairLog[], lastRepairResult,
+  lastShutdownReason, responseOptions}. Voice may request status;
+  chat status is allowed unverified (like ping).
+- `health.alertAck {response: watching|dont_shutdown|shutdown_now}` —
+  chat needs a verified OTP session; `shutdown_now` additionally
+  needs `approved=true`. Voice refused. Any cancel response stops the
+  3-alert/countdown flow and is logged.
+- `health.settings` — LOCAL-ONLY (remote/voice refused). Settings:
+  auto-shutdown on/off, alert interval (default 5 min), final
+  countdown (default 120 s), severity threshold (serious|critical),
+  temperature/disk/battery thresholds, video-completion wait.
+- `health.repairApprove` — approval-gated boot repairs only; chat
+  needs FRESH OTP + `approved=true`; voice refused. Boot order:
+  health re-check → diagnose → safe auto-repairs → re-verify →
+  fresh OTP → exact-step resume. Still-critical/hardware blocks
+  `task.resume` with `health_critical`.
+- `status.ping` additionally returns `health` {state, severity,
+  alertCount, totalAlerts, countdownSecondsLeft, bootBlocked,
+  pendingAlertText} (the controller/chat alert payload).
+- Shell: `shell.chatCreate/List/Rename/Archive/Post/History`
+  (isolated per-chat history files), `shell.memoryList`,
+  `shell.memorySet` (LOCAL-ONLY), `shell.goalCreate/List/Update`
+  (progress counts, next step, blocked-on),
+  `shell.scheduleCreate/List/Cancel` (PKT once/daily/weekly/interval,
+  approved scope only, missed-run single catch-up; voice cannot
+  create sensitive/security schedules), `shell.proactiveStatus`,
+  `shell.proactiveConfigure` (LOCAL-ONLY; quiet hours, meaningful
+  updates only, respects STOP), `shell.approvalCreate/List/Approve/
+  Deny` (exact action, expiry; sensitive approve needs fresh OTP;
+  voice refused), `shell.progress` (per-task step counts, goals,
+  queued reports, health summary).
+- Controller: `health-status`, `alert-ack --response
+  watching|dont-shutdown|shutdown-now`, `health-repair-approve`,
+  `shell-chats/chat-create/chat-history/memory/goals/goal-create/
+  goal-update/schedules/schedule-create/schedule-cancel/proactive/
+  approvals/approve/deny/progress`. Policy mirror refuses the same
+  voice/local-only cases before sending; the agent remains
+  authoritative.
+
+
+## 11. Zero-cost (2026-12-24)
+
+`status.ping` returns `kharcha: "Kharcha: 0"` and `zeroCost` {note,
+connector cost tiers + free alternatives, relay free-tier guardrails}.
+Connector records carry `costTier` (free|local|credits|paid) and
+`freeAlternative`. `connector.use` on a paid/credits connector (or
+estimatedCredits > 0) without approval returns `approval_required`
+with the cost warning + free/local alternative; with no connectorId,
+the free/local connector is selected by default. Purchase/upgrade/
+subscribe text is refused (`zero_cost_purchase_refused`); no purchase
+command type exists.
