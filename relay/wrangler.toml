@@ -1,0 +1,30 @@
+# PC Agent relay — Cloudflare Worker + Durable Object.
+# Deploy later with:  npx wrangler deploy        (from this relay/ folder)
+#
+# The controller token is a Worker SECRET, never a value in this file:
+#   npx wrangler secret put CONTROLLER_TOKEN
+# (paste a long random token, e.g. output of: openssl rand -hex 32)
+# The same token goes in the controller's PC_AGENT_CONTROLLER_TOKEN env var.
+#
+# Email OTP provider secrets (chat-session OTP; fail closed if unset):
+#   npx wrangler secret put EMAIL_API_URL
+#   npx wrangler secret put EMAIL_API_KEY
+#   npx wrangler secret put EMAIL_FROM
+
+name = "pc-agent-relay"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Optional: how long POST /devices/:id/commands waits for a result before
+# returning 202 (spec default 25000 ms; values above that are clamped).
+# [vars]
+# COMMAND_WAIT_MS = "25000"
+
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "RelayDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayDO"]
