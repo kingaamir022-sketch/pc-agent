@@ -232,8 +232,9 @@ class TestDirectFlow(CliTestBase):
         result = self.pair_direct()
         self.assertTrue(result["paired"])
         self.assertEqual(result["deviceId"], DEVICE_ID)
-        mode = stat.S_IMODE(os.stat(self.config).st_mode)
-        self.assertEqual(mode, 0o600)
+        if os.name != "nt":  # Windows has ACLs, not POSIX mode bits
+            mode = stat.S_IMODE(os.stat(self.config).st_mode)
+            self.assertEqual(mode, 0o600)
         with open(self.config) as handle:
             saved = json.load(handle)
         self.assertEqual(saved["deviceId"], DEVICE_ID)
@@ -301,8 +302,9 @@ class TestRelayFlow(CliTestBase):
         self.assertEqual(code, 0, output)
         self.assertIn(PAIR_CODE, output)  # code is shown for the user to type
         self.assertEqual(self.relay_state["auth_seen"], f"Bearer {TEST_TOKEN}")
-        mode = stat.S_IMODE(os.stat(self.config).st_mode)
-        self.assertEqual(mode, 0o600)
+        if os.name != "nt":  # Windows has ACLs, not POSIX mode bits
+            mode = stat.S_IMODE(os.stat(self.config).st_mode)
+            self.assertEqual(mode, 0o600)
 
         code, output = self.run_cli([
             "send", "--config", self.config, "--type", "mouse.click",

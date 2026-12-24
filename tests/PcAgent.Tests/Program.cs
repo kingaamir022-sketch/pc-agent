@@ -407,18 +407,25 @@ Test("file ops: unzip zip-slip blocked", () =>
 
 TestAsync("shell: runs, timeout kills, output capped", async () =>
 {
-    var runner = new ShellRunner((shell, script) => ("/bin/sh", new[] { "-c", script }));
-    var ok = await runner.RunAsync("powershell", "echo salam", null, 10000);
+    // Cross-platform: /bin/sh on Linux, real powershell.exe on Windows CI.
+    bool win = OperatingSystem.IsWindows();
+    var runner = new ShellRunner((shell, script) => win
+        ? ("powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-Command", script })
+        : ("/bin/sh", new[] { "-c", script }));
+    var ok = await runner.RunAsync("powershell",
+        win ? "Write-Output salam" : "echo salam", null, 10000);
     AssertEq(0, ok.ExitCode);
     Assert(ok.Stdout.Contains("salam"));
     try
     {
-        await runner.RunAsync("powershell", "sleep 10", null, 1000);
+        await runner.RunAsync("powershell",
+            win ? "Start-Sleep -Seconds 10" : "sleep 10", null, 1000);
         throw new Exception("expected timeout");
     }
     catch (AgentException ex) { AssertEq(ErrorCodes.Timeout, ex.Code); }
     var big = await runner.RunAsync("powershell",
-        "head -c 400000 /dev/zero | tr '\\0' 'a'", null, 20000);
+        win ? "[Console]::Out.Write('a' * 400000)"
+            : "head -c 400000 /dev/zero | tr '\\0' 'a'", null, 20000);
     Assert(big.Truncated);
     AssertEq(ShellRunner.MaxOutputBytesPerStream, big.Stdout.Length);
 });
@@ -2145,8 +2152,13 @@ sealed class FakeOs : IOsLayer
     public List<string> Calls { get; } = new();
     public string ScreenshotBase64 { get; set; } = Convert.ToBase64String(new byte[] { 1, 2, 3 });
     private string _clipboard = "";
-    private readonly ShellRunner _shell =
-        new((shell, script) => ("/bin/sh", new[] { "-c", "echo fake-shell-output" }));
+    // Fake shell must exist on the test OS: /bin/sh on Linux, cmd.exe on
+    // Windows CI. The real script is never executed (echo only), so policy
+    // tests can use destructive-looking scripts safely.
+    private readonly ShellRunner _shell = new((shell, script) =>
+        OperatingSystem.IsWindows()
+            ? ("cmd.exe", new[] { "/c", "echo fake-shell-output" })
+            : ("/bin/sh", new[] { "-c", "echo fake-shell-output" }));
 
     private Task Done(string name) { Calls.Add(name); return Task.CompletedTask; }
     private Task<T> Done<T>(string name, T value) { Calls.Add(name); return Task.FromResult(value); }
