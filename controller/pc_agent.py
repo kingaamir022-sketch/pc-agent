@@ -1,0 +1,1175 @@
+#!/usr/bin/env python3
+"""PC Agent controller CLI (PROTOCOL.md section 6).  Stdlib only.
+
+Muse uses this to pair with the user's PC agent once, then send encrypted
+commands via the relay (or directly over loopback HTTP for testing).
+
+Exit codes: 0 ok, 2 usage/connection error, 3 policy refusal,
+4 command returned an error result.
+
+The controller token is read ONLY from env PC_AGENT_CONTROLLER_TOKEN and
+is never printed or logged.  Config (relay URL, deviceId, sharedSecret,
+device public key) lives at ~/.pc-agent-controller.json with chmod 600.
+
+Primary policy judgment is Muse's, in chat, before sending; the pre-send
+check in policy.py is defense-in-depth, not a legal oracle.
+
+Origin rules (user, 2026-12-24): --origin voice may do normal work only
+(security/sensitive refused, agent enforces too). Chat work needs an
+email-OTP verified session: run `otp-request`, the user enters the code
+ONLY in the PC Agent app on the PC. There is deliberately NO way to pass
+an OTP to this CLI; an OTP must never be typed in chat.
+
+Resume rule (corrected 2026-12-24): an already-started approved task
+(e.g. a CapCut video edit) COMPLETES inside its recorded scope even if
+the OTP session expires; expiry blocks only new tasks/commands and new
+sensitive approvals. Checkpoint/resume with a fresh OTP is for crash /
+restart / power loss or a step needing a user decision. Use task-create
++ task-checkpoint to record scope/steps, task-resume after fresh OTP.
+Workspaces isolate each project; connectors never carry passwords/keys;
+credits need --approved before spending.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import crypto  # noqa: E402
+import policy  # noqa: E402
+import security_alerts  # noqa: E402
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_POLICY = 3
+EXIT_COMMAND_ERROR = 4
+
+DEFAULT_CONFIG_PATH = os.path.expanduser("~/.pc-agent-controller.json")
+TOKEN_ENV = "PC_AGENT_CONTROLLER_TOKEN"
+DEFAULT_DIRECT_HOST = "127.0.0.1"
+DEFAULT_DIRECT_PORT = 47821
+
+
+class ControllerError(Exception):
+    """Usage/connection error -> exit 2.  Message must never contain secrets."""
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+def config_path(args) -> str:
+    return (getattr(args, "config", None)
+            or os.environ.get("PC_AGENT_CONFIG")
+            or DEFAULT_CONFIG_PATH)
+
+
+def save_config(path: str, config: dict) -> None:
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    tmp_path = path + ".tmp"
+    # Create with 600 from the start so the secret is never world-readable.
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(config, handle, indent=2)
+            handle.write("\n")
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def load_config(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            config = json.load(handle)
+    except FileNotFoundError:
+        raise ControllerError(
+            f"not paired yet: no config at {path}. Run `pair` (relay) or "
+            "`pair-direct` (loopback) first.")
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ControllerError(f"cannot read config {path}: {exc.__class__.__name__}")
+    for field in ("deviceId", "sharedSecret"):
+        if not config.get(field):
+            raise ControllerError(f"config {path} is missing {field}; pair again.")
+    try:
+        secret = crypto.b64d(config["sharedSecret"])
+    except crypto.EnvelopeError:
+        raise ControllerError("config sharedSecret is not valid base64; pair again.")
+    if len(secret) != 32:
+        raise ControllerError("config sharedSecret must be 32 bytes; pair again.")
+    return config
+
+
+# ---------------------------------------------------------------------------
+# HTTP helpers (token from env only, never printed)
+# ---------------------------------------------------------------------------
+
+def _controller_token() -> str:
+    token = os.environ.get(TOKEN_ENV, "")
+    if not token:
+        raise ControllerError(
+            f"{TOKEN_ENV} is not set. Set it in the environment (never pass "
+            "it on the command line or in chat).")
+    return token
+
+
+def http_json(method: str, url: str, body: dict | None = None, *,
+              use_token: bool = False, timeout: float = 30.0):
+    """Returns (status, parsed_json_or_None).  Raises ControllerError on
+    connection failure.  HTTP error statuses are returned, not raised, so
+    callers can distinguish e.g. 409 device_offline / 202 pending."""
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if use_token:
+        headers["Authorization"] = "Bearer " + _controller_token()
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+            return response.status, _parse_json(raw, url)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read() if exc.fp else b""
+        return exc.code, _parse_json(raw, url, allow_empty=True)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        # Deliberately do not include headers/token in the message.
+        raise ControllerError(f"connection error talking to {url}: {exc}")
+
+
+def _parse_json(raw: bytes, url: str, allow_empty: bool = False):
+    if not raw:
+        if allow_empty:
+            return None
+        raise ControllerError(f"empty response from {url}")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ControllerError(f"non-JSON response from {url}")
+
+
+def _relay_base(config: dict | None, relay_arg: str | None) -> str:
+    relay = relay_arg or (config or {}).get("relayUrl")
+    if not relay:
+        raise ControllerError("no relay URL: pass --relay or pair first.")
+    return relay.rstrip("/")
+
+
+def _print_json(obj) -> None:
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+# ---------------------------------------------------------------------------
+# Pairing
+# ---------------------------------------------------------------------------
+
+def _finish_pairing(config_file: str, base_config: dict, shared_secret: bytes,
+                    hello_envelope: dict, hello_signature: str) -> dict:
+    """Verify hello envelope + RSA signature, then save config (chmod 600)."""
+    hello = crypto.verify_and_decrypt_envelope(
+        hello_envelope, shared_secret, expected_kind="result")
+    for field in ("deviceId", "publicKey"):
+        if not hello.get(field):
+            raise ControllerError(f"device hello is missing {field}")
+    if hello_envelope.get("deviceId") != hello["deviceId"]:
+        raise ControllerError("device hello deviceId does not match its envelope")
+    if not crypto.verify_device_hello(hello, hello_signature or ""):
+        raise ControllerError(
+            "device hello signature verification FAILED; not saving pairing. "
+            "The device may not be the one that showed the code.")
+    config = dict(base_config)
+    config.update({
+        "deviceId": hello["deviceId"],
+        "deviceName": hello.get("deviceName"),
+        "appVersion": hello.get("appVersion"),
+        "sharedSecret": crypto.b64e(shared_secret),
+        "devicePublicKey": hello["publicKey"],
+    })
+    save_config(config_file, config)
+    return config
+
+
+def cmd_pair(args) -> int:
+    relay = _relay_base(None, args.relay)
+    status, created = http_json("POST", f"{relay}/pairing", {}, use_token=True,
+                                timeout=args.timeout)
+    if status not in (200, 201) or not isinstance(created, dict):
+        raise ControllerError(f"relay refused to create pairing (HTTP {status})")
+    pairing_id = created.get("pairingId") or created.get("id")
+    code = created.get("code")
+    if not pairing_id or not code:
+        raise ControllerError("relay pairing response missing pairingId/code")
+    # The code is shown to the user, who types it into the agent app.
+    _print_json({"pairingId": pairing_id, "code": code,
+                 "expiresAt": created.get("expiresAt"),
+                 "instruction": "Type this code into the PC Agent app on the PC."})
+    sys.stdout.flush()
+
+    shared_secret = os.urandom(32)
+    payload = crypto.make_pairing_payload(code, args.controller_name, shared_secret)
+    deadline = time.monotonic() + args.timeout
+    payload_sent = False
+    while time.monotonic() < deadline:
+        status, state = http_json("GET", f"{relay}/pairing/{pairing_id}",
+                                  use_token=True, timeout=30)
+        if status != 200 or not isinstance(state, dict):
+            raise ControllerError(f"relay pairing poll failed (HTTP {status})")
+        hello_envelope, hello_signature = _extract_hello(state)
+        if hello_envelope is not None:
+            if not payload_sent:
+                raise ControllerError("relay returned a hello before payload was sent")
+            config = _finish_pairing(
+                config_path(args), {"relayUrl": relay, "controllerName": args.controller_name},
+                shared_secret, hello_envelope, hello_signature)
+            _print_json({"paired": True, "deviceId": config["deviceId"],
+                         "deviceName": config.get("deviceName"),
+                         "appVersion": config.get("appVersion")})
+            return EXIT_OK
+        claimed = bool(state.get("deviceId") or state.get("claimed")
+                       or state.get("status") in ("claimed", "device_claimed"))
+        if claimed and not payload_sent:
+            status, _ = http_json("POST", f"{relay}/pairing/{pairing_id}/payload",
+                                  {"payload": payload}, use_token=True, timeout=30)
+            if status not in (200, 201, 202, 204):
+                raise ControllerError(f"relay refused pairing payload (HTTP {status})")
+            payload_sent = True
+        if state.get("status") in ("expired", "burned", "failed"):
+            raise ControllerError(f"pairing {state['status']}; run pair again for a new code")
+        time.sleep(args.poll_interval)
+    raise ControllerError(
+        "pairing timed out waiting for the device. Check the code was typed "
+        "into the app within 5 minutes, then run pair again.")
+
+
+def _extract_hello(state: dict):
+    """Tolerate the hello shapes allowed by PROTOCOL.md section 5."""
+    hello = state.get("hello")
+    if isinstance(hello, dict):
+        envelope = hello.get("envelope") or (hello if "ciphertext" in hello else None)
+        signature = hello.get("helloSignature") or state.get("helloSignature")
+        if envelope is not None:
+            return envelope, signature
+    if isinstance(state.get("envelope"), dict):
+        return state["envelope"], state.get("helloSignature")
+    return None, None
+
+
+def cmd_pair_direct(args) -> int:
+    """Direct loopback pairing.
+
+    The agent app shows a pairing code locally; the user gives that code to
+    Muse, who runs this command.  We POST {code, payload} to the agent's
+    loopback /pair endpoint, where payload is the same encrypted pairing
+    payload as the relay flow (section 1 crypto, keyed by the code).  The
+    agent decrypts it with the code it displayed, stores the shared secret,
+    and replies with the device hello envelope + helloSignature, which we
+    verify exactly as in relay pairing.
+    """
+    if not args.code:
+        raise ControllerError(
+            "pair-direct needs --code XXXX-XXXX (the code shown in the PC "
+            "Agent app on the PC).")
+    shared_secret = os.urandom(32)
+    payload = crypto.make_pairing_payload(args.code, args.controller_name, shared_secret)
+    url = f"http://{args.host}:{args.port}/pair"
+    status, response = http_json(
+        "POST", url,
+        {"code": crypto.normalize_pairing_code(args.code), "payload": payload},
+        timeout=args.timeout)
+    if status != 200 or not isinstance(response, dict):
+        raise ControllerError(
+            f"agent refused direct pairing (HTTP {status}). Is the PC Agent "
+            f"app running and showing that code?")
+    hello_envelope, hello_signature = _extract_hello(response)
+    if hello_envelope is None:
+        raise ControllerError("agent /pair response did not contain a device hello")
+    config = _finish_pairing(
+        config_path(args),
+        {"relayUrl": None, "controllerName": args.controller_name,
+         "direct": {"host": args.host, "port": args.port}},
+        shared_secret, hello_envelope, hello_signature)
+    _print_json({"paired": True, "direct": True, "deviceId": config["deviceId"],
+                 "deviceName": config.get("deviceName"),
+                 "appVersion": config.get("appVersion")})
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# Sending commands
+# ---------------------------------------------------------------------------
+
+def _parse_params(text: str | None) -> dict:
+    if not text:
+        return {}
+    try:
+        params = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ControllerError(f"--params is not valid JSON: {exc}")
+    if not isinstance(params, dict):
+        raise ControllerError("--params must be a JSON object")
+    return params
+
+
+def _policy_gate(task: str | None, command_type: str, params: dict,
+                 origin: str = "chat") -> int | None:
+    decision = policy.check_command(task, command_type, params, origin=origin)
+    if decision.allowed:
+        return None
+    _print_json({
+        "ok": False,
+        "error": {"code": "policy_refused", "category": decision.category},
+        "explanation": {
+            "en": decision.explanation_en,
+            "roman_urdu": decision.explanation_roman_urdu,
+        },
+        "lawful_alternative": decision.lawful_alternative or None,
+        "note": "Primary judgment is Muse's in chat; this pre-send check is "
+                "defense-in-depth, not a legal oracle.",
+    })
+    return EXIT_POLICY
+
+
+def _send_and_wait(args, config: dict, command_type: str, params: dict,
+                   direct: tuple[str, int] | None) -> dict:
+    """Build envelope, deliver via relay or direct HTTP, return result object."""
+    shared_secret = crypto.b64d(config["sharedSecret"])
+    device_id = config["deviceId"]
+    command_id = str(uuid.uuid4())
+    origin = (getattr(args, "origin", None) or "chat").lower()
+    command = {
+        "id": command_id,
+        "type": command_type,
+        "params": params,
+        "approved": bool(getattr(args, "approved", False)),
+        "origin": origin,
+        "timeoutMs": int(max(1.0, min(float(args.timeout), 300.0)) * 1000),
+    }
+    envelope = crypto.build_envelope("command", device_id, shared_secret,
+                                     command, env_id=command_id, origin=origin)
+    deadline = time.monotonic() + args.timeout
+    result_envelope = None
+
+    if direct is not None:
+        host, port = direct
+        status, response = http_json("POST", f"http://{host}:{port}/command",
+                                     {"envelope": envelope}, timeout=args.timeout)
+        if status != 200 or not isinstance(response, dict):
+            raise ControllerError(f"agent direct command failed (HTTP {status})")
+        result_envelope = response.get("envelope") or (
+            response if "ciphertext" in response else None)
+        if result_envelope is None:
+            raise ControllerError("agent response did not contain a result envelope")
+    else:
+        relay = _relay_base(config, getattr(args, "relay", None))
+        remaining = max(1.0, deadline - time.monotonic())
+        status, response = http_json(
+            "POST", f"{relay}/devices/{device_id}/commands",
+            {"envelope": envelope}, use_token=True, timeout=remaining + 5)
+        if status == 409:
+            raise ControllerError(
+                "device_offline: the PC Agent is not connected. Check the PC "
+                "is on, online, and the app is running.")
+        if isinstance(response, dict) and isinstance(response.get("envelope"), dict):
+            result_envelope = response["envelope"]
+        elif status in (200, 201, 202) and isinstance(response, dict):
+            relay_command_id = response.get("commandId") or command_id
+            while time.monotonic() < deadline:
+                time.sleep(args.poll_interval)
+                remaining = max(1.0, deadline - time.monotonic())
+                status, poll = http_json(
+                    "GET", f"{relay}/devices/{device_id}/results/{relay_command_id}",
+                    use_token=True, timeout=remaining + 5)
+                if status == 200 and isinstance(poll, dict):
+                    if isinstance(poll.get("envelope"), dict):
+                        result_envelope = poll["envelope"]
+                        break
+                    if poll.get("status") == "done":
+                        raise ControllerError("relay marked result done without an envelope")
+                elif status not in (200, 404):
+                    raise ControllerError(f"relay result poll failed (HTTP {status})")
+            if result_envelope is None:
+                raise ControllerError(
+                    f"timed out after {args.timeout}s waiting for the PC Agent result")
+        else:
+            raise ControllerError(f"relay refused command (HTTP {status})")
+
+    try:
+        result = crypto.verify_and_decrypt_envelope(
+            result_envelope, shared_secret, expected_kind="result",
+            expected_device_id=device_id)
+    except crypto.EnvelopeError as exc:
+        raise ControllerError(f"result envelope verification failed: {exc}")
+    if result.get("id") != command_id:
+        raise ControllerError("result id does not match command id")
+    return result
+
+
+_EVIDENCE_B64_KEYS = ("contentBase64", "evidenceBase64", "archiveBase64",
+                      "zipBase64", "fileBase64")
+
+
+def _save_evidence(result: dict, save_path: str) -> dict:
+    """Write evidence export to save_path; printed JSON gets the path.
+
+    Accepts an archive as base64 under any of _EVIDENCE_B64_KEYS (agent
+    returns e.g. {format: "zip", fileName, contentBase64}); if the result
+    carries no base64 archive, the result data itself is saved as JSON so
+    the evidence is still preserved exactly as received.
+    """
+    data = result.get("data")
+    directory = os.path.dirname(os.path.abspath(save_path))
+    os.makedirs(directory, exist_ok=True)
+    if isinstance(data, dict):
+        for key in _EVIDENCE_B64_KEYS:
+            if data.get(key):
+                try:
+                    raw = base64.b64decode(data[key], validate=True)
+                except Exception:
+                    raise ControllerError(f"evidence {key} in result is invalid base64")
+                with open(save_path, "wb") as handle:
+                    handle.write(raw)
+                new_data = dict(data)
+                del new_data[key]
+                new_data["evidencePath"] = save_path
+                new_data["evidenceBytes"] = len(raw)
+                return dict(result, data=new_data)
+    with open(save_path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
+    if isinstance(data, dict):
+        return dict(result, data=dict(data, evidencePath=save_path))
+    return dict(result, data={"evidencePath": save_path, "originalData": data})
+
+
+def _emit_result(args, result: dict, command_type: str | None = None) -> int:
+    data = result.get("data")
+    if command_type == "security.ipLookup" and isinstance(data, dict):
+        # Approximate + VPN/proxy-aware labelling, exact identity only via
+        # police/court through the ISP (see security_alerts.py).
+        data = security_alerts.annotate_ip_lookup(data)
+        result = dict(result, data=data)
+    evidence_path = getattr(args, "save_evidence", None)
+    if evidence_path and result.get("ok"):
+        result = _save_evidence(result, evidence_path)
+        data = result.get("data")
+    save_path = getattr(args, "save_screenshot", None)
+    if save_path and isinstance(data, dict) and data.get("imageBase64"):
+        try:
+            image_bytes = base64.b64decode(data["imageBase64"], validate=True)
+        except Exception:
+            raise ControllerError("screenshot imageBase64 in result is invalid")
+        directory = os.path.dirname(os.path.abspath(save_path))
+        os.makedirs(directory, exist_ok=True)
+        with open(save_path, "wb") as handle:
+            handle.write(image_bytes)
+        data = dict(data)
+        del data["imageBase64"]
+        data["screenshotPath"] = save_path
+        result = dict(result)
+        result["data"] = data
+    _print_json(result)
+    return EXIT_OK if result.get("ok") else EXIT_COMMAND_ERROR
+
+
+def cmd_send(args, direct: tuple[str, int] | None = None) -> int:
+    params = _parse_params(args.params)
+    refusal = _policy_gate(args.task, args.type, params,
+                           origin=getattr(args, "origin", "chat"))
+    if refusal is not None:
+        return refusal
+    config = load_config(config_path(args))
+    result = _send_and_wait(args, config, args.type, params, direct)
+    return _emit_result(args, result, command_type=args.type)
+
+
+def cmd_devices(args) -> int:
+    config = None
+    try:
+        config = load_config(config_path(args))
+    except ControllerError:
+        if not args.relay:
+            raise
+    relay = _relay_base(config, args.relay)
+    status, response = http_json("GET", f"{relay}/devices", use_token=True,
+                                 timeout=args.timeout)
+    if status != 200:
+        raise ControllerError(f"relay devices request failed (HTTP {status})")
+    _print_json(response)
+    return EXIT_OK
+
+
+def _resolve_direct(args, config: dict):
+    if getattr(args, "direct", False):
+        return (args.host, args.port)
+    if not config.get("relayUrl") and config.get("direct"):
+        return (config["direct"]["host"], int(config["direct"]["port"]))
+    return None
+
+
+def cmd_status(args) -> int:
+    refusal = _policy_gate(args.task, "status.ping", {},
+                           origin=getattr(args, "origin", "chat"))
+    if refusal is not None:
+        return refusal
+    config = load_config(config_path(args))
+    result = _send_and_wait(args, config, "status.ping", {},
+                            _resolve_direct(args, config))
+    return _emit_result(args, result, command_type="status.ping")
+
+
+# ---------------------------------------------------------------------------
+# Security monitoring / incident response (defensive only, NO hack-back)
+#
+# Sends security.* commands to the agent.  Retaliation against an attacker
+# is refused by policy.py (hack_back_retaliation) and is never implemented
+# here: the lawful route is block the IP locally, preserve evidence, and
+# report to the FIA Cyber Crime Wing / platform abuse.  IP location is
+# approximate and VPN/proxy-aware; exact identity behind an IP can only be
+# obtained by police/court through the ISP.
+# ---------------------------------------------------------------------------
+
+def cmd_security(args, command_type: str, params: dict) -> int:
+    refusal = _policy_gate(getattr(args, "task", None), command_type, params,
+                           origin=getattr(args, "origin", "chat"))
+    if refusal is not None:
+        return refusal
+    config = load_config(config_path(args))
+    result = _send_and_wait(args, config, command_type, params,
+                            _resolve_direct(args, config))
+    return _emit_result(args, result, command_type=command_type)
+
+
+def cmd_typed(args, command_type: str, params: dict) -> int:
+    """Task/workspace/connector/pipeline commands (agent enforces gates)."""
+    refusal = _policy_gate(getattr(args, "task", None), command_type, params,
+                           origin=getattr(args, "origin", "chat"))
+    if refusal is not None:
+        return refusal
+    config = load_config(config_path(args))
+    result = _send_and_wait(args, config, command_type, params,
+                            _resolve_direct(args, config))
+    return _emit_result(args, result, command_type=command_type)
+
+
+def _json_arg(text: str | None, flag: str):
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ControllerError(f"{flag} is not valid JSON: {exc}")
+
+
+def _validate_ip(text: str) -> str:
+    import ipaddress
+    try:
+        return str(ipaddress.ip_address(text.strip()))
+    except ValueError:
+        raise ControllerError(f"not a valid IP address: {text!r}")
+
+
+def cmd_security_alert(args) -> int:
+    """Format one security event JSON as a Roman Urdu chat alert."""
+    if args.event:
+        raw = args.event
+    elif args.event_file:
+        with open(args.event_file, encoding="utf-8") as handle:
+            raw = handle.read()
+    else:
+        raw = sys.stdin.read()
+    try:
+        event = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ControllerError(f"security event is not valid JSON: {exc}")
+    if isinstance(event, dict) and isinstance(event.get("data"), dict):
+        event = event["data"]  # accept a full result object too
+    try:
+        print(security_alerts.format_security_alert(event))
+    except ValueError as exc:
+        raise ControllerError(str(exc))
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# Email-OTP session (chat work gate). The OTP is emailed to the address
+# configured locally in the app and entered ONLY in the app. This CLI can
+# request an OTP and read/revoke session state; it can never verify one.
+# ---------------------------------------------------------------------------
+
+def cmd_otp_request(args) -> int:
+    config = load_config(config_path(args))
+    direct = _resolve_direct(args, config)
+    if direct is not None:
+        host, port = direct
+        status, response = http_json("POST", f"http://{host}:{port}/otp/request",
+                                     {}, timeout=args.timeout)
+    else:
+        relay = _relay_base(config, getattr(args, "relay", None))
+        status, response = http_json(
+            "POST", f"{relay}/devices/{config['deviceId']}/otp/request",
+            {}, use_token=True, timeout=args.timeout)
+    if status not in (200, 201, 202) or not isinstance(response, dict):
+        code = (response or {}).get("error", {}).get("code") if isinstance(response, dict) else None
+        raise ControllerError(
+            f"OTP request refused (HTTP {status}{', ' + code if code else ''}). "
+            "Check the OTP email is set in the app and email sending is configured.")
+    # Response carries masked email + expiry only, never the code.
+    _print_json(response)
+    return EXIT_OK
+
+
+def cmd_session_status(args) -> int:
+    config = load_config(config_path(args))
+    direct = _resolve_direct(args, config)
+    if direct is not None:
+        host, port = direct
+        status, response = http_json("GET", f"http://{host}:{port}/session",
+                                     timeout=args.timeout)
+    else:
+        relay = _relay_base(config, getattr(args, "relay", None))
+        status, response = http_json(
+            "GET", f"{relay}/devices/{config['deviceId']}/session",
+            use_token=True, timeout=args.timeout)
+    if status != 200 or not isinstance(response, dict):
+        raise ControllerError(f"session status failed (HTTP {status})")
+    _print_json(response)
+    return EXIT_OK
+
+
+def cmd_session_revoke(args) -> int:
+    config = load_config(config_path(args))
+    direct = _resolve_direct(args, config)
+    if direct is not None:
+        # Direct mode: session lives in the app; revoking is local (STOP /
+        # logout in the app). Report honestly instead of pretending.
+        _print_json({"ok": False, "error": {"code": "local_only"},
+                     "message": "Direct mode mein session PC par app se band karein "
+                                "(STOP ya Session Band button)."})
+        return EXIT_COMMAND_ERROR
+    relay = _relay_base(config, getattr(args, "relay", None))
+    status, response = http_json(
+        "POST", f"{relay}/devices/{config['deviceId']}/session/revoke",
+        {}, use_token=True, timeout=args.timeout)
+    if status != 200 or not isinstance(response, dict):
+        raise ControllerError(f"session revoke failed (HTTP {status})")
+    _print_json(response)
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# CLI wiring
+# ---------------------------------------------------------------------------
+
+def _add_send_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--type", required=True, help="command type, e.g. mouse.click")
+    parser.add_argument("--params", default=None, help="command params as a JSON object")
+    parser.add_argument("--approved", action="store_true",
+                        help="user approved this sensitive action in chat")
+    parser.add_argument("--origin", choices=("chat", "voice"), default="chat",
+                        help="chat (OTP session, sensitive allowed with approval) "
+                             "or voice (normal work only)")
+    parser.add_argument("--task", default=None,
+                        help="user's task description, for the policy pre-check")
+    parser.add_argument("--save-screenshot", default=None, metavar="PATH",
+                        help="write screenshot PNG here; printed JSON gets the path")
+    parser.add_argument("--save-evidence", default=None, metavar="PATH",
+                        help="write evidence export here; printed JSON gets the path")
+    parser.add_argument("--timeout", type=float, default=60.0,
+                        help="overall wait timeout in seconds (default 60)")
+    parser.add_argument("--poll-interval", type=float, default=1.0)
+    parser.add_argument("--config", default=None, help="config path override")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pc_agent.py",
+        description="PC Agent controller (see controller/README.md). "
+                    "Token comes only from env PC_AGENT_CONTROLLER_TOKEN.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("pair", help="pair via relay; prints code for the user")
+    p.add_argument("--relay", required=True, help="relay base URL, e.g. https://…workers.dev")
+    p.add_argument("--controller-name", default="Muse")
+    p.add_argument("--timeout", type=float, default=360.0,
+                   help="seconds to wait for claim+hello (default 360)")
+    p.add_argument("--poll-interval", type=float, default=2.0)
+    p.add_argument("--config", default=None)
+    p.set_defaults(func=cmd_pair)
+
+    p = sub.add_parser("pair-direct", help="pair over loopback HTTP")
+    p.add_argument("--code", required=True, help="code shown in the agent app, XXXX-XXXX")
+    p.add_argument("--host", default=DEFAULT_DIRECT_HOST)
+    p.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)
+    p.add_argument("--controller-name", default="Muse")
+    p.add_argument("--timeout", type=float, default=30.0)
+    p.add_argument("--config", default=None)
+    p.set_defaults(func=cmd_pair_direct)
+
+    p = sub.add_parser("send", help="send a command via the relay")
+    _add_send_options(p)
+    p.add_argument("--relay", default=None, help="relay URL override")
+    p.set_defaults(func=lambda a: cmd_send(a, direct=None))
+
+    p = sub.add_parser("direct", help="send a command over loopback HTTP")
+    p.add_argument("--host", default=DEFAULT_DIRECT_HOST)
+    p.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)
+    _add_send_options(p)
+    p.set_defaults(func=lambda a: cmd_send(a, direct=(a.host, a.port)))
+
+    p = sub.add_parser("devices", help="list devices known to the relay")
+    p.add_argument("--relay", default=None)
+    p.add_argument("--timeout", type=float, default=30.0)
+    p.add_argument("--config", default=None)
+    p.set_defaults(func=cmd_devices)
+
+    p = sub.add_parser("status", help="status.ping the paired device")
+    p.add_argument("--direct", action="store_true", help="use loopback HTTP")
+    p.add_argument("--host", default=DEFAULT_DIRECT_HOST)
+    p.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)
+    p.add_argument("--relay", default=None)
+    p.add_argument("--task", default=None)
+    p.add_argument("--origin", choices=("chat", "voice"), default="chat")
+    p.add_argument("--save-screenshot", default=None)
+    p.add_argument("--approved", action="store_true")
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.add_argument("--poll-interval", type=float, default=1.0)
+    p.add_argument("--config", default=None)
+    p.set_defaults(func=cmd_status)
+
+    # Security monitoring / incident response (defensive only).
+    def _add_security_options(parser):
+        parser.add_argument("--direct", action="store_true", help="use loopback HTTP")
+        parser.add_argument("--host", default=DEFAULT_DIRECT_HOST)
+        parser.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)
+        parser.add_argument("--relay", default=None)
+        parser.add_argument("--task", default=None,
+                            help="user's task description, for the policy pre-check")
+        parser.add_argument("--approved", action="store_true",
+                            help="user approved this sensitive action in chat")
+        parser.add_argument("--origin", choices=("chat", "voice"), default="chat")
+        parser.add_argument("--timeout", type=float, default=60.0)
+        parser.add_argument("--poll-interval", type=float, default=1.0)
+        parser.add_argument("--config", default=None)
+        parser.add_argument("--save-screenshot", default=None)
+        parser.add_argument("--save-evidence", default=None, metavar="PATH")
+
+    p = sub.add_parser("security-status",
+                       help="security.status: Defender/firewall/monitoring state")
+    _add_security_options(p)
+    p.set_defaults(func=lambda a: cmd_security(a, "security.status", {}))
+
+    p = sub.add_parser("security-events",
+                       help="security.events: recent security events")
+    _add_security_options(p)
+    p.add_argument("--limit", type=int, default=50)
+    p.set_defaults(func=lambda a: cmd_security(
+        a, "security.events", {"limit": max(1, min(a.limit, 1000))}))
+
+    p = sub.add_parser("evidence",
+                       help="security.evidenceExport: export evidence for reporting")
+    _add_security_options(p)
+    p.add_argument("--save", dest="save_evidence", default=None, metavar="PATH",
+                   help="write evidence archive/JSON here; printed JSON gets the path")
+    p.set_defaults(func=lambda a: cmd_security(a, "security.evidenceExport", {}))
+
+    p = sub.add_parser("security-ip-lookup",
+                       help="security.ipLookup: approximate IP location/ISP")
+    _add_security_options(p)
+    p.add_argument("--ip", required=True)
+    p.set_defaults(func=lambda a: cmd_security(
+        a, "security.ipLookup", {"ip": _validate_ip(a.ip)}))
+
+    p = sub.add_parser("security-block-ip",
+                       help="security.blockIp: block an IP locally in the firewall")
+    _add_security_options(p)
+    p.add_argument("--ip", required=True)
+    p.set_defaults(func=lambda a: cmd_security(
+        a, "security.blockIp", {"ip": _validate_ip(a.ip)}))
+
+    def _add_session_options(parser):
+        parser.add_argument("--direct", action="store_true", help="use loopback HTTP")
+        parser.add_argument("--host", default=DEFAULT_DIRECT_HOST)
+        parser.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)
+        parser.add_argument("--relay", default=None)
+        parser.add_argument("--timeout", type=float, default=30.0)
+        parser.add_argument("--config", default=None)
+
+    # Health monitor: 3-alert auto-shutdown. Voice may ask status only;
+    # alert-ack (cancel/confirm shutdown) is chat + verified OTP session.
+    p = sub.add_parser("health-status",
+                       help="health.status: PC health, pending alerts/countdown")
+    _add_security_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(a, "health.status", {}))
+
+    p = sub.add_parser("alert-ack",
+                       help="health.alertAck: jawab dein — watching "
+                            "(Mein dekh raha hoon), dont-shutdown "
+                            "(Band mat karo), shutdown-now (Abhi band karo)")
+    _add_security_options(p)
+    p.add_argument("--response", required=True,
+                   choices=("watching", "dont-shutdown", "shutdown-now"))
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "health.alertAck",
+        {"response": a.response.replace("-", "_")}))
+
+    p = sub.add_parser("health-repair-approve",
+                       help="health.repairApprove: destructive repair ki "
+                            "approval (fresh OTP + --approved lazmi)")
+    _add_security_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(a, "health.repairApprove", {}))
+
+    p = sub.add_parser("otp-request",
+                       help="email an OTP to the address set in the app "
+                            "(code is entered only in the app, never in chat)")
+    _add_session_options(p)
+    p.set_defaults(func=cmd_otp_request)
+
+    p = sub.add_parser("session-status",
+                       help="show email-OTP session state (verified/fresh/expiry)")
+    _add_session_options(p)
+    p.set_defaults(func=cmd_session_status)
+
+    p = sub.add_parser("session-revoke",
+                       help="revoke the verified session (relay mode)")
+    _add_session_options(p)
+    p.set_defaults(func=cmd_session_revoke)
+
+
+    # Task checkpoints / resume, workspaces, connectors, video pipeline.
+    def _add_typed_options(parser):
+        parser.add_argument("--direct", action="store_true", help="use loopback HTTP")
+        parser.add_argument("--host", default=DEFAULT_DIRECT_HOST)
+        parser.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)
+        parser.add_argument("--relay", default=None)
+        parser.add_argument("--task", default=None,
+                            help="user's task description, for the policy pre-check")
+        parser.add_argument("--approved", action="store_true",
+                            help="user approved sensitive/cost scope in chat")
+        parser.add_argument("--origin", choices=("chat", "voice"), default="chat")
+        parser.add_argument("--timeout", type=float, default=60.0)
+        parser.add_argument("--poll-interval", type=float, default=1.0)
+        parser.add_argument("--config", default=None)
+        parser.add_argument("--save-screenshot", default=None)
+        parser.add_argument("--save-evidence", default=None)
+
+    p = sub.add_parser("task-create", help="task.create: start a checkpointed task")
+    _add_typed_options(p)
+    p.add_argument("--title", required=True)
+    p.add_argument("--goal", default=None)
+    p.add_argument("--workspace-id", default=None)
+    p.add_argument("--steps-json", default=None,
+                   help='JSON array of step titles or objects')
+    p.add_argument("--paths-json", default=None,
+                   help='JSON array of {"kind":"source|output","path":...}')
+    p.add_argument("--approved-cost-credits", type=float, default=0.0)
+    p.add_argument("--scope-note", default=None)
+    p.set_defaults(func=lambda a: cmd_typed(a, "task.create", {
+        "title": a.title, "goalSummary": a.goal or "",
+        "workspaceId": a.workspace_id,
+        "steps": _json_arg(a.steps_json, "--steps-json") or [],
+        "paths": _json_arg(a.paths_json, "--paths-json") or [],
+        "approvedCostCredits": a.approved_cost_credits,
+        "scopeNote": a.scope_note or ""}))
+
+    p = sub.add_parser("task-checkpoint",
+                       help="task.checkpoint: record step progress")
+    _add_typed_options(p)
+    p.add_argument("--task-id", required=True)
+    p.add_argument("--step-index", type=int, default=None)
+    p.add_argument("--step-action", choices=("begin", "complete", "fail",
+                                             "uncertain"), default=None)
+    p.add_argument("--detail", default=None)
+    p.add_argument("--pending-approval", default=None)
+    p.add_argument("--state-summary", default=None)
+    p.add_argument("--source", default=None)
+    p.add_argument("--cost-credits", type=float, default=None)
+    p.add_argument("--output-path", default=None)
+    p.add_argument("--policy-checklist-json", default=None)
+    p.add_argument("--note", default=None)
+    p.set_defaults(func=lambda a: cmd_typed(a, "task.checkpoint", {
+        k: v for k, v in {
+            "taskId": a.task_id, "stepIndex": a.step_index,
+            "stepAction": a.step_action, "detail": a.detail,
+            "pendingApproval": a.pending_approval,
+            "stateSummary": a.state_summary, "source": a.source,
+            "costCredits": a.cost_credits, "outputPath": a.output_path,
+            "policyChecklist": _json_arg(a.policy_checklist_json,
+                                         "--policy-checklist-json"),
+            "note": a.note}.items() if v is not None}))
+
+    p = sub.add_parser("task-list", help="task.list: list checkpoints")
+    _add_typed_options(p)
+    p.add_argument("--workspace-id", default=None)
+    p.add_argument("--status", default=None)
+    p.set_defaults(func=lambda a: cmd_typed(a, "task.list", {
+        k: v for k, v in {"workspaceId": a.workspace_id,
+                          "status": a.status}.items() if v is not None}))
+
+    p = sub.add_parser("task-resume",
+                       help="task.resume: resume after FRESH OTP (crash/"
+                            "restart/decision pause); never repeats done steps")
+    _add_typed_options(p)
+    p.add_argument("--task-id", required=True)
+    p.set_defaults(func=lambda a: cmd_typed(a, "task.resume",
+                                            {"taskId": a.task_id}))
+
+    p = sub.add_parser("task-complete", help="task.complete: finish + report")
+    _add_typed_options(p)
+    p.add_argument("--task-id", required=True)
+    p.add_argument("--report", default=None,
+                   help="completion report (queued if user away)")
+    p.set_defaults(func=lambda a: cmd_typed(a, "task.complete", {
+        "taskId": a.task_id, "completionReport": a.report or ""}))
+
+    p = sub.add_parser("task-pause", help="task.pause: pause at current step")
+    _add_typed_options(p)
+    p.add_argument("--task-id", required=True)
+    p.add_argument("--reason", default=None)
+    p.set_defaults(func=lambda a: cmd_typed(a, "task.pause", {
+        "taskId": a.task_id, "reason": a.reason or "user_pause"}))
+
+    p = sub.add_parser("task-cancel", help="task.cancel (verified session)")
+    _add_typed_options(p)
+    p.add_argument("--task-id", required=True)
+    p.set_defaults(func=lambda a: cmd_typed(a, "task.cancel",
+                                            {"taskId": a.task_id}))
+
+    p = sub.add_parser("workspace-create", help="workspace.create")
+    _add_typed_options(p)
+    p.add_argument("--name", required=True)
+    p.add_argument("--context", default=None)
+    p.set_defaults(func=lambda a: cmd_typed(a, "workspace.create", {
+        "name": a.name, "contextSummary": a.context or ""}))
+
+    p = sub.add_parser("workspace-list", help="workspace.list")
+    _add_typed_options(p)
+    p.add_argument("--include-archived", action="store_true")
+    p.set_defaults(func=lambda a: cmd_typed(a, "workspace.list", {
+        "includeArchived": a.include_archived}))
+
+    p = sub.add_parser("workspace-switch", help="workspace.switch")
+    _add_typed_options(p)
+    p.add_argument("--workspace-id", required=True)
+    p.set_defaults(func=lambda a: cmd_typed(a, "workspace.switch",
+                                            {"workspaceId": a.workspace_id}))
+
+    p = sub.add_parser("workspace-archive", help="workspace.archive")
+    _add_typed_options(p)
+    p.add_argument("--workspace-id", required=True)
+    p.add_argument("--unarchive", action="store_true")
+    p.set_defaults(func=lambda a: cmd_typed(a, "workspace.archive", {
+        "workspaceId": a.workspace_id, "archived": not a.unarchive}))
+
+    p = sub.add_parser("connector-add",
+                       help="connector.register (never password/API key)")
+    _add_typed_options(p)
+    p.add_argument("--label", required=True)
+    p.add_argument("--platform", required=True,
+                   help="claude|chatgpt|elevenlabs|capcut|youtube|facebook|"
+                        "clip-generator|website|api")
+    p.add_argument("--account-label", default=None,
+                   help="account label; stored masked only")
+    p.add_argument("--login-route", required=True,
+                   help="browser-profile|api-key-secure-entry|oauth|desktop-app")
+    p.add_argument("--allowed-tasks-json", default=None)
+    p.add_argument("--credit-notes", default=None)
+    p.add_argument("--policy-flags-json", default=None)
+    p.add_argument("--policy-attestation", action="store_true",
+                   help="legitimately-owned account within platform policy")
+    p.add_argument("--workspace-id", default=None,
+                   help="also allow this connector in that workspace")
+    p.set_defaults(func=lambda a: cmd_typed(a, "connector.register", {
+        "label": a.label, "platform": a.platform,
+        "accountLabel": a.account_label or "",
+        "loginRoute": a.login_route,
+        "allowedTasks": _json_arg(a.allowed_tasks_json,
+                                  "--allowed-tasks-json") or [],
+        "creditCostNotes": a.credit_notes or "",
+        "policyFlags": _json_arg(a.policy_flags_json,
+                                 "--policy-flags-json") or [],
+        "policyAttestation": a.policy_attestation,
+        "workspaceId": a.workspace_id}))
+
+    p = sub.add_parser("connector-list", help="connector.list")
+    _add_typed_options(p)
+    p.add_argument("--platform", default=None)
+    p.set_defaults(func=lambda a: cmd_typed(a, "connector.list", {
+        k: v for k, v in {"platform": a.platform}.items() if v is not None}))
+
+    p = sub.add_parser("connector-use",
+                       help="connector.use: gate/record use; credits need "
+                            "--approved (or approved task budget)")
+    _add_typed_options(p)
+    p.add_argument("--connector-id", required=True)
+    p.add_argument("--workspace-id", default=None)
+    p.add_argument("--task-id", default=None)
+    p.add_argument("--step-index", type=int, default=None)
+    p.add_argument("--task-kind", default=None)
+    p.add_argument("--estimated-credits", type=float, default=0.0)
+    p.add_argument("--purpose", default=None)
+    p.set_defaults(func=lambda a: cmd_typed(a, "connector.use", {
+        k: v for k, v in {
+            "connectorId": a.connector_id, "workspaceId": a.workspace_id,
+            "taskId": a.task_id, "stepIndex": a.step_index,
+            "taskKind": a.task_kind or "",
+            "estimatedCredits": a.estimated_credits,
+            "purpose": a.purpose or ""}.items() if v is not None}))
+
+    p = sub.add_parser("pipeline-create",
+                       help="pipeline.create: checkpointed video pipeline")
+    _add_typed_options(p)
+    p.add_argument("--workspace-id", default=None)
+    p.add_argument("--title", default=None)
+    p.add_argument("--material-source", default=None,
+                   help="where material comes from (user states this)")
+    p.add_argument("--competitor-or-niche", default=None)
+    p.add_argument("--clip-source", default=None,
+                   help="claude or the chosen clip generator")
+    p.add_argument("--approved-cost-credits", type=float, default=0.0)
+    p.set_defaults(func=lambda a: cmd_typed(a, "pipeline.create", {
+        "workspaceId": a.workspace_id, "title": a.title or "Video pipeline",
+        "materialSource": a.material_source or "",
+        "competitorOrNiche": a.competitor_or_niche or "",
+        "clipSource": a.clip_source or "",
+        "approvedCostCredits": a.approved_cost_credits}))
+
+    # Muse-like shell: chats/memory/goals/schedules/proactive/approvals.
+    def _shell(name, help_text, command_type, params_fn, extra=None):
+        parser = sub.add_parser(name, help=help_text)
+        _add_typed_options(parser)
+        if extra:
+            extra(parser)
+        parser.set_defaults(
+            func=lambda a, ct=command_type, fn=params_fn:
+                cmd_typed(a, ct, fn(a)))
+        return parser
+
+    _shell("shell-chats", "shell.chatList: named chats list",
+           "shell.chatList", lambda a: {})
+    _shell("shell-chat-create", "shell.chatCreate: nayi named chat",
+           "shell.chatCreate",
+           lambda a: {"name": a.name, "workspaceId": a.workspace_id or ""},
+           lambda p: (p.add_argument("--name", required=True),
+                      p.add_argument("--workspace-id", default=None)))
+    _shell("shell-chat-history", "shell.chatHistory: ek chat ki history",
+           "shell.chatHistory", lambda a: {"chatId": a.chat_id},
+           lambda p: p.add_argument("--chat-id", required=True))
+    _shell("shell-memory", "shell.memoryList: user rules/preferences",
+           "shell.memoryList", lambda a: {})
+    _shell("shell-goals", "shell.goalList: goals + progress counts",
+           "shell.goalList", lambda a: {})
+    _shell("shell-goal-create", "shell.goalCreate: naya goal",
+           "shell.goalCreate",
+           lambda a: {"title": a.title, "totalCount": a.total,
+                      "nextStep": a.next_step or ""},
+           lambda p: (p.add_argument("--title", required=True),
+                      p.add_argument("--total", type=int, default=0),
+                      p.add_argument("--next-step", default=None)))
+    _shell("shell-goal-update", "shell.goalUpdate: progress update",
+           "shell.goalUpdate",
+           lambda a: {k: v for k, v in {
+               "goalId": a.goal_id, "completedCount": a.completed,
+               "totalCount": a.total, "nextStep": a.next_step,
+               "blockedOn": a.blocked_on, "state": a.state}.items()
+               if v is not None},
+           lambda p: (p.add_argument("--goal-id", required=True),
+                      p.add_argument("--completed", type=int, default=None),
+                      p.add_argument("--total", type=int, default=None),
+                      p.add_argument("--next-step", default=None),
+                      p.add_argument("--blocked-on", default=None),
+                      p.add_argument("--state", default=None)))
+    _shell("shell-schedules", "shell.scheduleList: schedules list",
+           "shell.scheduleList", lambda a: {})
+    _shell("shell-schedule-create", "shell.scheduleCreate: naya schedule (PKT)",
+           "shell.scheduleCreate",
+           lambda a: {"title": a.title, "kind": a.kind,
+                      "timePkt": a.time_pkt, "dayOfWeek": a.day_of_week,
+                      "intervalMinutes": a.interval_minutes,
+                      "commandType": a.command_type or "",
+                      "approvedScope": a.approved_scope,
+                      "sensitive": a.sensitive},
+           lambda p: (p.add_argument("--title", required=True),
+                      p.add_argument("--kind", default="once",
+                                     choices=("once", "daily", "weekly",
+                                              "interval")),
+                      p.add_argument("--time-pkt", default="09:00"),
+                      p.add_argument("--day-of-week", type=int, default=1),
+                      p.add_argument("--interval-minutes", type=int,
+                                     default=60),
+                      p.add_argument("--command-type", default=None),
+                      p.add_argument("--approved-scope",
+                                     action="store_true"),
+                      p.add_argument("--sensitive", action="store_true")))
+    _shell("shell-schedule-cancel", "shell.scheduleCancel: schedule band",
+           "shell.scheduleCancel", lambda a: {"scheduleId": a.schedule_id},
+           lambda p: p.add_argument("--schedule-id", required=True))
+    _shell("shell-proactive", "shell.proactiveStatus: check-in summary",
+           "shell.proactiveStatus", lambda a: {})
+    _shell("shell-approvals", "shell.approvalList: pending approvals",
+           "shell.approvalList", lambda a: {})
+    _shell("shell-approve", "shell.approvalApprove: approval approve",
+           "shell.approvalApprove", lambda a: {"approvalId": a.approval_id},
+           lambda p: p.add_argument("--approval-id", required=True))
+    _shell("shell-deny", "shell.approvalDeny: approval deny",
+           "shell.approvalDeny", lambda a: {"approvalId": a.approval_id},
+           lambda p: p.add_argument("--approval-id", required=True))
+    _shell("shell-progress", "shell.progress: task/goal progress + reports",
+           "shell.progress", lambda a: {})
+
+    p = sub.add_parser("security-alert",
+                       help="format one security event JSON as a Roman Urdu alert")
+    p.add_argument("--event", default=None, help="event JSON (or read from stdin)")
+    p.add_argument("--event-file", default=None, help="file containing event JSON")
+    p.set_defaults(func=cmd_security_alert)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # An OTP must never be passed to this CLI / typed in chat. There is no
+    # --otp option by design; refuse it loudly instead of ignoring it.
+    if any(a == "--otp" or a.startswith("--otp=") or a == "--otp-code"
+           or a.startswith("--otp-code=") for a in argv):
+        _print_json({
+            "ok": False,
+            "error": {"code": "otp_in_chat"},
+            "message": "OTP code chat/command mein kabhi nahi likhna. "
+                       "Code sirf PC par app ki OTP screen mein likhein.",
+        })
+        return EXIT_POLICY
+    # Accept `direct send ...` as a synonym for `direct ...`.
+    if len(argv) >= 2 and argv[0] == "direct" and argv[1] == "send":
+        argv = ["direct"] + argv[2:]
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except ControllerError as exc:
+        _print_json({"ok": False, "error": {"code": "controller_error",
+                                            "message": str(exc)}})
+        return EXIT_USAGE
+    except crypto.EnvelopeError as exc:
+        _print_json({"ok": False, "error": {"code": "crypto_error",
+                                            "message": str(exc)}})
+        return EXIT_USAGE
+
+
+if __name__ == "__main__":
+    sys.exit(main())
