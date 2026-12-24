@@ -1,0 +1,15 @@
+bin/
+obj/
+publish/
+portable/
+*.zip
+*.exe
+!installer/*.nsi
+node_modules/
+.wrangler/
+__pycache__/
+*.pyc
+.pc-agent-controller.json
+controller.json
+*.log
+activity*.jsonl
