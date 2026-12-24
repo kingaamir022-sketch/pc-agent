@@ -1,0 +1,1633 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace PcAgent.Core;
+
+/// <summary>Context the dispatcher needs from the host app.</summary>
+public sealed class DispatcherOptions
+{
+    public required IOsLayer Os { get; init; }
+    public required Func<AgentSettings> Settings { get; init; }
+    public required Func<bool> IsPaired { get; init; }
+    public required string DeviceName { get; init; }
+    public string AppVersion { get; init; } = Core.AppVersion.Current;
+    public EmergencyStopState Stop { get; init; } = new();
+    /// <summary>Email-OTP verified session state. Default = unverified
+    /// (fail closed): chat commands do not execute until OTP verification
+    /// in the app. Host app supplies the live instance.</summary>
+    public OtpSessionState Session { get; init; } = new();
+    public RateLimiter RateLimiter { get; init; } = new();
+    public ActivityLog? Log { get; init; }
+    public SecurityMonitor Security { get; init; } =
+        new(new SecurityLog(null));
+    public IpLookupClient IpLookup { get; init; } = new();
+    /// <summary>Where evidence zips are written (app: %AppData%\PcAgent\evidence).</summary>
+    public string EvidenceDirectory { get; init; } =
+        Path.Combine(Path.GetTempPath(), "PcAgentEvidence");
+    /// <summary>Durable task checkpoints (resume rule). Host supplies a
+    /// DPAPI-protected store in the app data dir.</summary>
+    public TaskCheckpointManager Tasks { get; init; } = new(
+        new ProtectedJsonStore<TaskStoreDocument>(
+            Path.Combine(Path.GetTempPath(),
+                "PcAgentTasks-" + Guid.NewGuid().ToString("N") + ".json")));
+    public WorkspaceManager Workspaces { get; init; } = new(
+        new ProtectedJsonStore<WorkspaceStoreDocument>(
+            Path.Combine(Path.GetTempPath(),
+                "PcAgentWorkspaces-" + Guid.NewGuid().ToString("N") + ".json")),
+        Path.GetTempPath());
+    /// <summary>Health monitor (3-alert auto-shutdown + boot check).
+    /// Host supplies the live instance (popup/email/state store);
+    /// default is built from Os/Tasks/Security.</summary>
+    public HealthMonitor? Health { get; set; }
+    /// <summary>Muse-like shell (chats/memory/goals/schedules/
+    /// proactive/approvals). Host supplies DPAPI-backed instance.</summary>
+    public ShellManager Shell { get; init; } = new(
+        new ProtectedJsonStore<ShellStoreDocument>(
+            Path.Combine(Path.GetTempPath(),
+                "PcAgentShell-" + Guid.NewGuid().ToString("N") + ".json")),
+        Path.Combine(Path.GetTempPath(),
+            "PcAgentShell-" + Guid.NewGuid().ToString("N")));
+    public ConnectorRegistry Connectors { get; init; } = new(
+        new ProtectedJsonStore<ConnectorStoreDocument>(
+            Path.Combine(Path.GetTempPath(),
+                "PcAgentConnectors-" + Guid.NewGuid().ToString("N") + ".json")));
+    private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
+    public long UptimeSec => (long)(DateTimeOffset.UtcNow - _startedAt).TotalSeconds;
+}
+
+/// <summary>
+/// Transport-agnostic command dispatcher. Never throws: every command returns
+/// a structured result/error per PROTOCOL.md. Safety order:
+/// validation -> local-origin check -> emergency stop -> local-only/OTP-in-chat
+/// -> unknown type -> policy guard -> voice gate -> OTP session gate (chat)
+/// -> sensitive gate (fresh OTP + approval) -> rate limit -> execute.
+/// </summary>
+public sealed class CommandDispatcher
+{
+    private readonly DispatcherOptions _opt;
+    public HealthMonitor Health { get; }
+
+    public CommandDispatcher(DispatcherOptions options)
+    {
+        _opt = options;
+        Health = options.Health ?? CreateDefaultHealth(options);
+    }
+
+    /// <summary>Default health wiring from dispatcher dependencies.
+    /// Sensor counts reuse the security monitor (unauthorized attempts).</summary>
+    public static HealthMonitor CreateDefaultHealth(DispatcherOptions opt,
+        IHealthAlertSink? sink = null, IHealthAlertEmailSender? email = null,
+        ProtectedJsonStore<HealthStateDocument>? stateStore = null,
+        Func<DateTimeOffset>? clock = null)
+    {
+        return new HealthMonitor(new HealthMonitorOptions
+        {
+            Settings = opt.Settings,
+            Security = opt.Security,
+            AlertSink = sink,
+            EmailSender = email,
+            StateStore = stateStore,
+            Clock = clock,
+            RunRepairAsync = (code, ct) => opt.Os.RunHealthRepairAsync(code, ct),
+            BlockAttackerIpsAsync = async ct =>
+            {
+                var ips = opt.Security.Recent(200)
+                    .Where(e => e.SourceIp is not null &&
+                                e.Severity == "high")
+                    .Select(e => e.SourceIp!).Distinct().Take(10).ToList();
+                int blocked = 0;
+                foreach (var ip in ips)
+                {
+                    try { await opt.Os.BlockIpAsync(ip, ct).ConfigureAwait(false); blocked++; }
+                    catch { /* admin may be needed; reported via count */ }
+                }
+                return blocked;
+            },
+            ReadSignalsAsync = async ct =>
+            {
+                var snapshot = await opt.Os.HealthSignalsAsync(ct)
+                    .ConfigureAwait(false);
+                var since = DateTimeOffset.UtcNow.AddHours(-1);
+                int unauthorized = opt.Security.Recent(200).Count(e =>
+                    (e.Category.Contains("auth", StringComparison.OrdinalIgnoreCase) ||
+                     e.Category.Contains("unknown_device", StringComparison.OrdinalIgnoreCase) ||
+                     e.Category.Contains("pairing_failed", StringComparison.OrdinalIgnoreCase)) &&
+                    DateTimeOffset.TryParse(e.TimeUtc, out var at) && at >= since);
+                return snapshot with
+                {
+                    UnauthorizedLoginAttemptsRecent = Math.Max(
+                        snapshot.UnauthorizedLoginAttemptsRecent, unauthorized),
+                };
+            },
+            Actions = new HealthShutdownActions
+            {
+                CheckpointRunningTasksAsync = reason =>
+                    Task.FromResult(opt.Tasks.PauseActive(reason)),
+                WaitForVideoTasksAsync = async (wait, ct) =>
+                {
+                    var deadline = DateTimeOffset.UtcNow + wait;
+                    while (DateTimeOffset.UtcNow < deadline)
+                    {
+                        var running = opt.Tasks.List(status: TaskStatuses.Active)
+                            .Where(IsVideoTask).ToList();
+                        if (running.Count == 0) return true;
+                        await Task.Delay(TimeSpan.FromSeconds(5), ct)
+                            .ConfigureAwait(false);
+                    }
+                    return opt.Tasks.List(status: TaskStatuses.Active)
+                        .All(task => !IsVideoTask(task));
+                },
+                IsolateNetworkAsync = ct => opt.Os.IsolateNetworkAsync(ct),
+                RestoreNetworkAsync = (adapters, ct) =>
+                    opt.Os.RestoreNetworkAsync(adapters, ct),
+                GracefulCloseAppsAsync = ct => opt.Os.GracefulCloseAppsAsync(ct),
+                ExportEvidenceAsync = reason =>
+                {
+                    Directory.CreateDirectory(opt.EvidenceDirectory);
+                    var dest = Path.Combine(opt.EvidenceDirectory,
+                        "health-evidence-" +
+                        DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss") + ".zip");
+                    var result = EvidenceExporter.Export(
+                        opt.Security.Log.FilePath, opt.Log?.FilePath, dest,
+                        deviceName: opt.DeviceName);
+                    return Task.FromResult<string?>(result.ZipPath);
+                },
+                ShutdownAsync = ct => opt.Os.PowerAsync("shutdown", ct),
+            },
+        });
+    }
+
+    /// <summary>Video edit/pipeline task detection for the bounded
+    /// completion wait before a non-emergency health shutdown.</summary>
+    public static bool IsVideoTask(TaskRecord task) =>
+        task.Steps.Any(s => s.CommandType.StartsWith(
+            "pipeline.", StringComparison.OrdinalIgnoreCase)) ||
+        task.Title.Contains("video", StringComparison.OrdinalIgnoreCase) ||
+        task.Title.Contains("capcut", StringComparison.OrdinalIgnoreCase) ||
+        task.GoalSummary.Contains("video", StringComparison.OrdinalIgnoreCase) ||
+        task.GoalSummary.Contains("capcut", StringComparison.OrdinalIgnoreCase);
+
+    /// <param name="local">True only when called from this app's own UI
+    /// (physical access). Remote transports must never pass true; a remote
+    /// command claiming origin "local" is refused.</param>
+    public async Task<ResultObj> DispatchAsync(CommandObj command,
+        CancellationToken ct = default, bool local = false)
+    {
+        var sw = Stopwatch.StartNew();
+        string id = string.IsNullOrWhiteSpace(command?.Id) ? Guid.NewGuid().ToString() : command.Id;
+        string type = command?.Type ?? "";
+        string? category = null;
+        ResultObj result;
+        try
+        {
+            result = await DispatchInnerAsync(command!, id, type, local,
+                c => category = c, ct).ConfigureAwait(false);
+        }
+        catch (AgentException ex)
+        {
+            result = ResultObj.Failure(id, ex.Code, ex.Message);
+        }
+        catch (FileNotFoundException ex)
+        {
+            result = ResultObj.Failure(id, ErrorCodes.NotFound, ex.Message);
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            result = ResultObj.Failure(id, ErrorCodes.NotFound, ex.Message);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            result = ResultObj.Failure(id, ErrorCodes.OsError, ex.Message);
+        }
+        catch (OperationCanceledException)
+        {
+            result = ResultObj.Failure(id, ErrorCodes.Timeout, "Command timed out.");
+        }
+        catch (Exception ex)
+        {
+            result = ResultObj.Failure(id, ErrorCodes.Internal, ex.Message);
+        }
+        sw.Stop();
+        result.DurationMs = sw.ElapsedMilliseconds;
+        _opt.Log?.Append(id, type, result.Ok, result.Error?.Code,
+            result.DurationMs, category,
+            CommandOrigins.Name(CommandOrigins.Parse(command?.Origin)));
+        return result;
+    }
+
+    private async Task<ResultObj> DispatchInnerAsync(CommandObj command, string id,
+        string type, bool local, Action<string> setCategory, CancellationToken ct)
+    {
+        if (command is null || string.IsNullOrWhiteSpace(command.Type))
+            return ResultObj.Failure(id, ErrorCodes.InvalidCommand, "Command type missing.");
+        if (command.Params.ValueKind is not (JsonValueKind.Object or JsonValueKind.Undefined))
+            return ResultObj.Failure(id, ErrorCodes.InvalidCommand, "params must be a JSON object.");
+
+        var origin = CommandOrigins.Parse(command.Origin);
+        if (origin == CommandOrigin.Local && !local)
+        {
+            setCategory("local_origin_spoof");
+            return ResultObj.Failure(id, ErrorCodes.LocalOnly,
+                "Remote command 'local' origin ka dawa nahi kar sakta. " +
+                "(A remote command cannot claim local origin.)");
+        }
+
+        // Emergency stop: everything except ping is refused; only local
+        // re-enable. Active tasks are safely paused at the current step.
+        if (_opt.Stop.IsStopped)
+            _opt.Tasks.PauseActive("emergency_stop");
+        if (_opt.Stop.IsStopped && type != CommandTypes.StatusPing &&
+            type != CommandTypes.HealthStatus &&
+            type != CommandTypes.HealthAlertAck)
+            return ResultObj.Failure(id, ErrorCodes.Stopped,
+                "Agent STOP mode mein hai. PC par app se dobara ON karein. (Emergency stop is active; re-enable locally on the PC.)");
+
+        // Pairing/settings/OTP-email/OTP-verify are local-only; OTP material
+        // in remote params is refused (OTP never travels through chat).
+        var localOnlyError = OriginGate.LocalOnlyViolation(command, out var localOnlyMessage);
+        if (localOnlyError is not null)
+        {
+            setCategory(localOnlyError);
+            return ResultObj.Failure(id, localOnlyError, localOnlyMessage);
+        }
+
+        if (!CommandTypes.All.Contains(type))
+            return ResultObj.Failure(id, ErrorCodes.UnknownType, "Unknown command type: " + type);
+
+        var policy = PolicyGuard.Evaluate(command);
+        if (!policy.Allowed)
+        {
+            setCategory(policy.Category ?? "policy");
+            return ResultObj.Failure(id, ErrorCodes.PolicyRefused, policy.Message!);
+        }
+
+        // Voice rule: normal work only, even with approved=true.
+        if (origin == CommandOrigin.Voice)
+        {
+            var voiceCategory = OriginGate.VoiceRefusalCategory(command);
+            if (voiceCategory is null && type == CommandTypes.TaskResume)
+            {
+                var resumeTaskId = OptString(command.Params, "taskId");
+                var resumeTask = resumeTaskId is null ? null : _opt.Tasks.Get(resumeTaskId);
+                if (resumeTask is not null && resumeTask.HasSensitiveRemaining)
+                    voiceCategory = "voice_sensitive:task.resume";
+            }
+            if (voiceCategory is not null)
+            {
+                setCategory(voiceCategory);
+                return ResultObj.Failure(id, ErrorCodes.VoiceRefused,
+                    OriginGate.VoiceRefusalMessage(voiceCategory));
+            }
+        }
+
+        // Chat rule: work starts only inside an email-OTP verified session
+        // (OTP entered in this app, never in chat). Ping stays allowed so
+        // the controller can report session state. Voice normal work and
+        // local UI work do not need the OTP session.
+        if (origin == CommandOrigin.Chat && type != CommandTypes.StatusPing &&
+            type != CommandTypes.HealthStatus &&
+            !_opt.Session.IsVerified() && !IsInScopeRunningTaskWork(command))
+        {
+            // Session expired: NEW tasks/commands and NEW sensitive
+            // approvals are blocked, but an already-started approved task
+            // (e.g. a CapCut video edit) keeps running to completion inside
+            // its recorded scope — it is NOT paused by expiry. Out-of-scope
+            // work on a running task pauses that task for fresh OTP.
+            PauseOutOfScopeTask(command);
+            setCategory("otp_required");
+            return ResultObj.Failure(id, ErrorCodes.OtpRequired,
+                "Chat ka kaam shuru karne se pehle email OTP verify karein: " +
+                "OTP aap ki email par bheja jayega, code PC par app ki OTP screen " +
+                "mein likhein — chat mein kabhi nahi. (Chat work needs an email-OTP " +
+                "verified session; enter the code only in the app.)");
+        }
+
+        // Resume after absence needs a FRESH OTP verification (new code),
+        // not just any still-valid session.
+        if (origin == CommandOrigin.Chat && type == CommandTypes.TaskResume &&
+            !_opt.Session.IsFresh())
+        {
+            setCategory("otp_fresh_required:task.resume");
+            return ResultObj.Failure(id, ErrorCodes.OtpFreshRequired,
+                "Ruka hua kaam dobara shuru karne ke liye naya email OTP verify " +
+                "karein: OTP email par mangwa kar app ki OTP screen mein likhein " +
+                "— chat mein kabhi nahi. Verify hote hi kaam wahin se shuru hoga " +
+                "jahan ruka tha. (Resuming needs a fresh OTP verification.)");
+        }
+
+        // Boot/health gate: never resume into danger. If boot health is
+        // still critical or a serious incident flow is running, resume
+        // is refused until the problem is fixed / alert answered.
+        if (type == CommandTypes.TaskResume &&
+            Health.ResumeBlocked(out var healthBlock))
+        {
+            setCategory("health_critical:task.resume");
+            return ResultObj.Failure(id, ErrorCodes.HealthCritical, healthBlock);
+        }
+
+        if (origin == CommandOrigin.Chat &&
+            type == CommandTypes.HealthRepairApprove &&
+            !_opt.Session.IsFresh())
+        {
+            setCategory("otp_fresh_required:health.repairApprove");
+            return ResultObj.Failure(id, ErrorCodes.OtpFreshRequired,
+                "Destructive repair ke liye naya email OTP verify karein " +
+                "(code app mein likhein, chat mein kabhi nahi).");
+        }
+
+        // "Abhi band karo" via chat is a power action: explicit approval.
+        if (type == CommandTypes.HealthAlertAck)
+        {
+            var response = (OptString(command.Params, "response") ?? "")
+                .ToLowerInvariant().Replace('-', '_').Replace(' ', '_');
+            if (response is "shutdown_now" or "abhi_band_karo" or "band_karo"
+                && !command.Approved && origin != CommandOrigin.Local)
+            {
+                setCategory("approval_required:health.alertAck");
+                return ResultObj.Failure(id, ErrorCodes.ApprovalRequired,
+                    "PC abhi band karne ke liye user ki wazeh approval chahiye.");
+            }
+        }
+
+        // Connector use that spends credits needs cost approval first.
+        if (type == CommandTypes.ConnectorUse)
+        {
+            var cost = OptDouble(command.Params, "estimatedCredits") ?? 0;
+            var rotation = ConnectorPolicyGuard.RotationRefusal(
+                OptString(command.Params, "purpose") ?? "");
+            if (rotation is not null)
+            {
+                setCategory("account_rotation_evasion");
+                return ResultObj.Failure(id, ErrorCodes.PolicyRefused, rotation);
+            }
+            var purchase = ZeroCostPolicy.PurchaseRefusal(
+                OptString(command.Params, "purpose") ?? "");
+            if (purchase is not null)
+            {
+                setCategory("zero_cost_purchase_refused");
+                return ResultObj.Failure(id, ErrorCodes.PolicyRefused, purchase);
+            }
+            var useConnectorId = OptString(command.Params, "connectorId");
+            var useConnector = useConnectorId is null ? null
+                : _opt.Connectors.Get(useConnectorId);
+            bool paidTier = useConnector is not null &&
+                            ZeroCostPolicy.CostsMoney(useConnector.CostTier);
+            if ((cost > 0 || paidTier) && !command.Approved &&
+                !IsInScopeRunningTaskWork(command))
+            {
+                setCategory("connector_cost_approval");
+                var warning = useConnector is null
+                    ? $"Is connector step par takreeban {cost} credits kharch honge."
+                    : ZeroCostPolicy.CostWarning(useConnector, cost,
+                        OptString(command.Params, "taskKind") ?? "");
+                return ResultObj.Failure(id, ErrorCodes.ApprovalRequired,
+                    warning + " Kharch se pehle user ki approval chahiye. " +
+                    "Kharcha: 0 wala free/local tareeqa pehle try karein. " +
+                    "(Paid/credit use needs explicit approval first.)");
+            }
+        }
+
+        if (SensitiveGate.IsSensitive(command, out var sensitiveReason))
+        {
+            setCategory(sensitiveReason);
+            // Sensitive chat work additionally needs a FRESH OTP
+            // verification — unless it is inside a running task's
+            // already-approved scope (that task must complete).
+            if (origin == CommandOrigin.Chat && !_opt.Session.IsFresh() &&
+                !IsInScopeRunningTaskWork(command))
+                return ResultObj.Failure(id, ErrorCodes.OtpFreshRequired,
+                    "Yeh sensitive kaam hai (" + sensitiveReason + "). Is ke liye fresh " +
+                    "email OTP verification chahiye: naya OTP email par mangwa kar app " +
+                    "mein verify karein. (Sensitive actions need a fresh OTP verification.)");
+            if (!command.Approved && !IsInScopeRunningTaskWork(command))
+                return ResultObj.Failure(id, ErrorCodes.ApprovalRequired,
+                    "Yeh sensitive kaam hai (" + sensitiveReason + "), pehle user ki approval chahiye. " +
+                    "Sensitive action requires user approval first.");
+        }
+
+        if (!_opt.RateLimiter.TryAcquire(type))
+            return ResultObj.Failure(id, ErrorCodes.RateLimited,
+                "Bohat zyada commands aa gaye, thodi dair ruk kar try karein. (Rate limit exceeded.)");
+
+        int timeoutMs = Math.Clamp(command.TimeoutMs <= 0 ? 30000 : command.TimeoutMs, 1000, 300000);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(timeoutMs);
+        var token = timeoutCts.Token;
+
+        // Optional task binding: params.taskId + params.stepIndex records
+        // begin BEFORE executing and complete AFTER success, so a later
+        // resume never repeats a finished step. Timeout/failure leaves the
+        // step 'uncertain' (verify, do not blindly repeat).
+        var boundTaskId = type.StartsWith("task.", StringComparison.OrdinalIgnoreCase)
+            ? null : OptString(command.Params, "taskId");
+        var boundStep = boundTaskId is null ? null : OptInt(command.Params, "stepIndex");
+        if (boundTaskId is not null && boundStep is not null)
+        {
+            try
+            {
+                _opt.Tasks.Checkpoint(boundTaskId, boundStep, "begin",
+                    null, null, null, null, null, null, null, null, null);
+            }
+            catch (AgentException ex)
+            {
+                return ResultObj.Failure(id, ex.Code, ex.Message);
+            }
+        }
+        object? data;
+        try
+        {
+            var executeTask = ExecuteAsync(command, timeoutMs, token);
+            var finished = await Task.WhenAny(executeTask,
+                Task.Delay(timeoutMs, CancellationToken.None)).ConfigureAwait(false);
+            if (finished != executeTask)
+            {
+                if (boundTaskId is not null && boundStep is not null)
+                    SafeCheckpoint(boundTaskId, boundStep.Value, "uncertain");
+                return ResultObj.Failure(id, ErrorCodes.Timeout,
+                    $"Command {timeoutMs} ms mein complete nahi hua.");
+            }
+            data = await executeTask.ConfigureAwait(false); // propagates AgentException etc.
+        }
+        catch
+        {
+            if (boundTaskId is not null && boundStep is not null)
+                SafeCheckpoint(boundTaskId, boundStep.Value, "uncertain");
+            throw;
+        }
+        if (boundTaskId is not null && boundStep is not null)
+            SafeCheckpoint(boundTaskId, boundStep.Value, "complete");
+
+        if (type == CommandTypes.Screenshot && data is ScreenshotResult shot &&
+            shot.ImageBase64.Length > EnvelopeCrypto.MaxScreenshotPlaintextBytes)
+            return ResultObj.Failure(id, ErrorCodes.TooLarge,
+                "Screenshot 8 MiB cap se bara hai; chhota region ya maxWidth use karein.");
+
+        return ResultObj.Success(id, data);
+    }
+
+    private async Task<object?> ExecuteAsync(CommandObj cmd, int timeoutMs, CancellationToken ct)
+    {
+        var p = cmd.Params;
+        var os = _opt.Os;
+        switch (cmd.Type)
+        {
+            case CommandTypes.StatusPing:
+            {
+                var screen = os.GetScreenSize();
+                return new
+                {
+                    appVersion = _opt.AppVersion,
+                    deviceName = _opt.DeviceName,
+                    paired = _opt.IsPaired(),
+                    stopped = _opt.Stop.IsStopped,
+                    permissionMode = _opt.Settings().NormalizedPermissionMode,
+                    otpEmailConfigured = EmailUtil.IsValid(_opt.Settings().OtpEmail),
+                    otpEmailMasked = EmailUtil.Mask(_opt.Settings().OtpEmail),
+                    session = _opt.Session.Snapshot(),
+                    pausedTasks = _opt.Tasks.Paused().Select(t => new
+                    {
+                        taskId = t.TaskId,
+                        workspaceId = t.WorkspaceId,
+                        title = t.Title,
+                        currentStepIndex = t.CurrentStepIndex,
+                        pausedReason = t.PausedReason,
+                        pausedAtUtc = t.PausedAtUtc,
+                        pausedAtPkt = t.PausedAtUtc is null ? null
+                            : PktTime.Format(DateTimeOffset.Parse(t.PausedAtUtc)),
+                        pendingApproval = t.PendingApproval,
+                    }).ToList(),
+                    activeWorkspaceId = _opt.Workspaces.ActiveWorkspaceId,
+                    queuedReports = _opt.Tasks.List()
+                        .Where(t => t.ReportQueued)
+                        .Select(t => new
+                        {
+                            taskId = t.TaskId,
+                            title = t.Title,
+                            completionReport = t.CompletionReport,
+                            updatedAtUtc = t.UpdatedAtUtc,
+                        }).ToList(),
+                    health = Health.PingSummary(),
+                    kharcha = "Kharcha: 0",
+                    zeroCost = ZeroCostPolicy.StatusPayload(
+                        _opt.Connectors.List()),
+                    uptimeSec = _opt.UptimeSec,
+                    screen = new { width = screen.Width, height = screen.Height },
+                };
+            }
+            case CommandTypes.HealthStatus:
+                // Fresh sensor read + evaluation (voice may ask status).
+                return await Health.CheckOnceAsync(ct).ConfigureAwait(false);
+            case CommandTypes.HealthAlertAck:
+            {
+                var origin = CommandOrigins.Parse(cmd.Origin);
+                var result = await Health.RespondAsync(
+                    ReqString(p, "response"), origin,
+                    _opt.Session.IsVerified(),
+                    local: origin == CommandOrigin.Local, ct)
+                    .ConfigureAwait(false);
+                return new
+                {
+                    accepted = result.Accepted,
+                    cancelled = result.Cancelled,
+                    shutdownStarted = result.ShutdownStarted,
+                    message = result.Message,
+                    health = Health.StatusPayload(),
+                };
+            }
+            case CommandTypes.HealthRepairApprove:
+            {
+                var origin = CommandOrigins.Parse(cmd.Origin);
+                var result = await Health.ApprovePendingRepairsAsync(
+                    origin, _opt.Session.IsFresh(), cmd.Approved,
+                    local: origin == CommandOrigin.Local, ct)
+                    .ConfigureAwait(false);
+                return new
+                {
+                    accepted = result.Accepted,
+                    message = result.Message,
+                    health = Health.StatusPayload(),
+                };
+            }
+            case CommandTypes.HealthSettings:
+                // Reached only locally (remote refused by OriginGate).
+                return new
+                {
+                    message = "Health settings sirf PC par app se badalti hain.",
+                    health = Health.StatusPayload(),
+                };
+            // ---------- Muse-like shell ----------
+            case CommandTypes.ShellChatCreate:
+                return ShellPayload(_opt.Shell.CreateChat(
+                    ReqString(p, "name"), OptString(p, "workspaceId") ?? ""));
+            case CommandTypes.ShellChatList:
+                return new
+                {
+                    chats = _opt.Shell.ListChats(
+                        OptBool(p, "includeArchived") ?? false)
+                        .Select(c => ShellPayload(c)).ToList(),
+                };
+            case CommandTypes.ShellChatRename:
+                return ShellPayload(_opt.Shell.RenameChat(
+                    ReqString(p, "chatId"), ReqString(p, "name")));
+            case CommandTypes.ShellChatArchive:
+                return ShellPayload(_opt.Shell.ArchiveChat(
+                    ReqString(p, "chatId")));
+            case CommandTypes.ShellChatPost:
+            {
+                var message = _opt.Shell.PostChatMessage(
+                    ReqString(p, "chatId"),
+                    OptString(p, "role") ?? "user",
+                    ReqString(p, "text"));
+                return new { role = message.Role, text = message.Text,
+                             timeUtc = message.TimeUtc };
+            }
+            case CommandTypes.ShellChatHistory:
+                return new
+                {
+                    chatId = ReqString(p, "chatId"),
+                    messages = _opt.Shell.ChatHistory(
+                        ReqString(p, "chatId"), OptInt(p, "limit") ?? 100)
+                        .Select(m => new { role = m.Role, text = m.Text,
+                                           timeUtc = m.TimeUtc }).ToList(),
+                };
+            case CommandTypes.ShellMemoryList:
+                return new
+                {
+                    memory = _opt.Shell.ListMemory().Select(m => new
+                    {
+                        key = m.Key, value = m.Value,
+                        updatedAtUtc = m.UpdatedAtUtc,
+                    }).ToList(),
+                    note = "Memory sirf PC par app se badalti hai; " +
+                           "password/OTP/secret kabhi save nahi hota.",
+                };
+            case CommandTypes.ShellMemorySet:
+            {
+                // Local-only (remote refused by OriginGate).
+                var entry = _opt.Shell.SetMemoryLocal(
+                    ReqString(p, "key"), ReqString(p, "value"));
+                return new { key = entry.Key, value = entry.Value };
+            }
+            case CommandTypes.ShellGoalCreate:
+                return ShellPayload(_opt.Shell.CreateGoal(
+                    ReqString(p, "title"),
+                    OptInt(p, "totalCount") ?? 0,
+                    OptString(p, "nextStep") ?? ""));
+            case CommandTypes.ShellGoalList:
+                return new
+                {
+                    goals = _opt.Shell.ListGoals()
+                        .Select(g => ShellPayload(g)).ToList(),
+                };
+            case CommandTypes.ShellGoalUpdate:
+                return ShellPayload(_opt.Shell.UpdateGoal(
+                    ReqString(p, "goalId"),
+                    OptInt(p, "completedCount"),
+                    OptInt(p, "totalCount"),
+                    OptString(p, "nextStep"),
+                    OptString(p, "blockedOn"),
+                    OptString(p, "state")));
+            case CommandTypes.ShellScheduleCreate:
+                return ShellPayload(_opt.Shell.CreateSchedule(
+                    ReqString(p, "title"),
+                    OptString(p, "kind") ?? "once",
+                    OptString(p, "timePkt") ?? "09:00",
+                    OptInt(p, "dayOfWeek") ?? 1,
+                    OptInt(p, "intervalMinutes") ?? 60,
+                    OptString(p, "commandType") ?? "",
+                    OptBool(p, "approvedScope") ?? false,
+                    OptBool(p, "sensitive") ?? false));
+            case CommandTypes.ShellScheduleList:
+                return new
+                {
+                    schedules = _opt.Shell.ListSchedules()
+                        .Select(s => ShellPayload(s)).ToList(),
+                };
+            case CommandTypes.ShellScheduleCancel:
+                return ShellPayload(_opt.Shell.CancelSchedule(
+                    ReqString(p, "scheduleId")));
+            case CommandTypes.ShellProactiveStatus:
+            {
+                var proactive = _opt.Shell.Proactive;
+                var summary = _opt.Shell.BuildProactiveSummary(
+                    Health.SummaryText(), _opt.Tasks.Paused().Count,
+                    _opt.Tasks.List().Count(t => t.ReportQueued));
+                return new
+                {
+                    enabled = proactive.Enabled,
+                    quietStartPkt = proactive.QuietStartPkt,
+                    quietEndPkt = proactive.QuietEndPkt,
+                    summary,
+                };
+            }
+            case CommandTypes.ShellProactiveConfigure:
+            {
+                // Local-only (remote refused by OriginGate).
+                var proactive = _opt.Shell.ConfigureProactiveLocal(
+                    OptBool(p, "enabled") ?? true,
+                    OptString(p, "quietStartPkt") ?? "23:00",
+                    OptString(p, "quietEndPkt") ?? "07:00");
+                return new
+                {
+                    enabled = proactive.Enabled,
+                    quietStartPkt = proactive.QuietStartPkt,
+                    quietEndPkt = proactive.QuietEndPkt,
+                };
+            }
+            case CommandTypes.ShellApprovalCreate:
+                return ShellPayload(_opt.Shell.CreateApproval(
+                    ReqString(p, "action"),
+                    OptString(p, "detail") ?? "",
+                    OptBool(p, "sensitive") ?? false,
+                    OptInt(p, "expiresMinutes") ?? 30));
+            case CommandTypes.ShellApprovalList:
+                return new
+                {
+                    approvals = _opt.Shell.ListApprovals(
+                        OptBool(p, "pendingOnly") ?? true)
+                        .Select(a => ShellPayload(a)).ToList(),
+                };
+            case CommandTypes.ShellApprovalApprove:
+            case CommandTypes.ShellApprovalDeny:
+            {
+                var origin = CommandOrigins.Parse(cmd.Origin);
+                return ShellPayload(_opt.Shell.DecideApproval(
+                    ReqString(p, "approvalId"),
+                    approve: cmd.Type == CommandTypes.ShellApprovalApprove,
+                    freshSession: _opt.Session.IsFresh(),
+                    local: origin == CommandOrigin.Local));
+            }
+            case CommandTypes.ShellProgress:
+                return new
+                {
+                    tasks = _opt.Tasks.List().Select(t => new
+                    {
+                        taskId = t.TaskId,
+                        title = t.Title,
+                        status = t.Status,
+                        stepsDone = t.Steps.Count(
+                            s => s.Status == StepStatuses.Done),
+                        stepsTotal = t.Steps.Count,
+                        currentStepIndex = t.CurrentStepIndex,
+                        pausedReason = t.PausedReason,
+                    }).ToList(),
+                    goals = _opt.Shell.ListGoals()
+                        .Select(g => ShellPayload(g)).ToList(),
+                    queuedReports = _opt.Tasks.List()
+                        .Where(t => t.ReportQueued)
+                        .Select(t => new
+                        {
+                            taskId = t.TaskId, title = t.Title,
+                            completionReport = t.CompletionReport,
+                        }).ToList(),
+                    health = Health.PingSummary(),
+                    kharcha = "Kharcha: 0",
+                    zeroCost = ZeroCostPolicy.StatusPayload(
+                        _opt.Connectors.List()),
+                };
+            case CommandTypes.Screenshot:
+                return await os.ScreenshotAsync(
+                    OptInt(p, "x"), OptInt(p, "y"), OptInt(p, "width"),
+                    OptInt(p, "height"), OptInt(p, "maxWidth"), ct).ConfigureAwait(false);
+            case CommandTypes.MouseMove:
+                await os.MouseMoveAsync(ReqInt(p, "x"), ReqInt(p, "y"), ct).ConfigureAwait(false);
+                return new { moved = true };
+            case CommandTypes.MouseClick:
+            {
+                var button = OptString(p, "button") ?? "left";
+                if (button is not ("left" or "right" or "middle"))
+                    throw Invalid("button must be left|right|middle");
+                int count = OptInt(p, "count") ?? 1;
+                if (count is not (1 or 2)) throw Invalid("count must be 1 or 2");
+                await os.MouseClickAsync(OptInt(p, "x"), OptInt(p, "y"), button, count, ct)
+                    .ConfigureAwait(false);
+                return new { clicked = true };
+            }
+            case CommandTypes.MouseDrag:
+                await os.MouseDragAsync(ReqInt(p, "fromX"), ReqInt(p, "fromY"),
+                    ReqInt(p, "toX"), ReqInt(p, "toY"),
+                    Math.Clamp(OptInt(p, "durationMs") ?? 300, 0, 10000), ct).ConfigureAwait(false);
+                return new { dragged = true };
+            case CommandTypes.MouseScroll:
+                await os.MouseScrollAsync(OptInt(p, "x"), OptInt(p, "y"),
+                    ReqInt(p, "deltaY"), OptInt(p, "deltaX") ?? 0, ct).ConfigureAwait(false);
+                return new { scrolled = true };
+            case CommandTypes.KeyboardType:
+            {
+                var text = ReqString(p, "text", allowEmpty: true);
+                if (text.Length > 10000) throw Invalid("text exceeds 10000 chars cap");
+                await os.KeyboardTypeAsync(text, ct).ConfigureAwait(false);
+                return new { typed = text.Length };
+            }
+            case CommandTypes.KeyboardKey:
+                await os.KeyboardKeyAsync(ReqString(p, "key"), ct).ConfigureAwait(false);
+                return new { pressed = true };
+            case CommandTypes.KeyboardHotkey:
+            {
+                var keys = ReqStringArray(p, "keys");
+                if (keys.Count is 0 or > 6) throw Invalid("keys must have 1-6 entries");
+                await os.KeyboardHotkeyAsync(keys, ct).ConfigureAwait(false);
+                return new { pressed = true };
+            }
+            case CommandTypes.ClipboardGet:
+                return new { text = await os.ClipboardGetAsync(ct).ConfigureAwait(false) };
+            case CommandTypes.ClipboardSet:
+            {
+                var text = ReqString(p, "text", allowEmpty: true);
+                if (text.Length > 100000) throw Invalid("clipboard text too large");
+                await os.ClipboardSetAsync(text, ct).ConfigureAwait(false);
+                return new { set = true };
+            }
+            case CommandTypes.AppOpen:
+                await os.AppOpenAsync(ReqString(p, "target"), OptString(p, "args"), ct)
+                    .ConfigureAwait(false);
+                return new { opened = true };
+            case CommandTypes.WindowList:
+                return await os.WindowListAsync(ct).ConfigureAwait(false);
+            case CommandTypes.WindowFocus:
+            {
+                long? handle = OptLong(p, "handle");
+                var title = OptString(p, "titleContains");
+                if (handle is null && string.IsNullOrWhiteSpace(title))
+                    throw Invalid("window.focus needs handle or titleContains");
+                await os.WindowFocusAsync(handle, title, ct).ConfigureAwait(false);
+                return new { focused = true };
+            }
+            case CommandTypes.ProcessList:
+                return await os.ProcessListAsync(ct).ConfigureAwait(false);
+            case CommandTypes.ProcessKill:
+            {
+                int pid = ReqInt(p, "pid");
+                if (pid <= 0) throw Invalid("pid must be positive");
+                await os.ProcessKillAsync(pid, ct).ConfigureAwait(false);
+                return new { killed = pid };
+            }
+            case CommandTypes.ShellRun:
+            {
+                var shell = ReqString(p, "shell").ToLowerInvariant();
+                if (shell is not ("powershell" or "cmd"))
+                    throw Invalid("shell must be powershell|cmd");
+                var script = ReqString(p, "script");
+                if (script.Length > 50000) throw Invalid("script too large");
+                return await os.ShellRunAsync(shell, script, OptString(p, "cwd"),
+                    timeoutMs, ct).ConfigureAwait(false);
+            }
+            case CommandTypes.FileList:
+                return await os.FileListAsync(ReqString(p, "path"), ct).ConfigureAwait(false);
+            case CommandTypes.FileRead:
+            {
+                int maxBytes = OptInt(p, "maxBytes") ?? FileOps.MaxReadBytes;
+                if (maxBytes <= 0) throw Invalid("maxBytes must be positive");
+                return await os.FileReadAsync(ReqString(p, "path"),
+                    Math.Min(maxBytes, FileOps.MaxReadBytes), ct).ConfigureAwait(false);
+            }
+            case CommandTypes.FileWrite:
+            {
+                var b64 = ReqString(p, "contentBase64", allowEmpty: true);
+                byte[] content;
+                try { content = Convert.FromBase64String(b64); }
+                catch (FormatException) { throw Invalid("contentBase64 is not valid base64"); }
+                if (content.Length > FileOps.MaxReadBytes)
+                    throw new AgentException(ErrorCodes.TooLarge, "file.write exceeds 4 MiB cap.");
+                await os.FileWriteAsync(ReqString(p, "path"), content,
+                    OptBool(p, "overwrite") ?? false, ct).ConfigureAwait(false);
+                return new { written = content.Length };
+            }
+            case CommandTypes.FileCopy:
+                await os.FileCopyAsync(ReqString(p, "from"), ReqString(p, "to"),
+                    OptBool(p, "overwrite") ?? false, ct).ConfigureAwait(false);
+                return new { copied = true };
+            case CommandTypes.FileMove:
+                await os.FileMoveAsync(ReqString(p, "from"), ReqString(p, "to"),
+                    OptBool(p, "overwrite") ?? false, ct).ConfigureAwait(false);
+                return new { moved = true };
+            case CommandTypes.FileMkdir:
+                await os.FileMkdirAsync(ReqString(p, "path"), ct).ConfigureAwait(false);
+                return new { created = true };
+            case CommandTypes.FileDelete:
+                await os.FileDeleteAsync(ReqString(p, "path"),
+                    OptBool(p, "recursive") ?? false, ct).ConfigureAwait(false);
+                return new { deleted = true };
+            case CommandTypes.FileZip:
+            {
+                var sources = ReqStringArray(p, "sources");
+                if (sources.Count == 0) throw Invalid("sources must not be empty");
+                await os.FileZipAsync(sources, ReqString(p, "zipPath"), ct).ConfigureAwait(false);
+                return new { zipped = true };
+            }
+            case CommandTypes.FileUnzip:
+                await os.FileUnzipAsync(ReqString(p, "zipPath"), ReqString(p, "destDir"), ct)
+                    .ConfigureAwait(false);
+                return new { unzipped = true };
+            case CommandTypes.FileSearch:
+                return await os.FileSearchAsync(ReqString(p, "root"),
+                    ReqString(p, "nameContains"),
+                    Math.Clamp(OptInt(p, "maxResults") ?? 100, 1, FileOps.MaxSearchResultsCap),
+                    ct).ConfigureAwait(false);
+            case CommandTypes.SystemInfo:
+                return await os.SystemInfoAsync(ct).ConfigureAwait(false);
+            case CommandTypes.SystemStartup:
+                return await os.SystemStartupAsync(ct).ConfigureAwait(false);
+            case CommandTypes.SystemServices:
+                return await os.SystemServicesAsync(ct).ConfigureAwait(false);
+            case CommandTypes.SystemEvents:
+                return await os.SystemEventsAsync(
+                    Math.Clamp(OptInt(p, "count") ?? 50, 1, 500), ct).ConfigureAwait(false);
+            case CommandTypes.PowerLock:
+                await os.PowerAsync("lock", ct).ConfigureAwait(false);
+                return new { action = "lock" };
+            case CommandTypes.PowerSleep:
+                await os.PowerAsync("sleep", ct).ConfigureAwait(false);
+                return new { action = "sleep" };
+            case CommandTypes.PowerRestart:
+                await os.PowerAsync("restart", ct).ConfigureAwait(false);
+                return new { action = "restart" };
+            case CommandTypes.PowerShutdown:
+                await os.PowerAsync("shutdown", ct).ConfigureAwait(false);
+                return new { action = "shutdown" };
+            case CommandTypes.SecurityStatus:
+            {
+                var snapshot = await os.SecurityStatusAsync(ct).ConfigureAwait(false);
+                var recent = _opt.Security.Recent(100);
+                return new
+                {
+                    firewallEnabled = snapshot.FirewallEnabled,
+                    defenderEnabled = snapshot.DefenderEnabled,
+                    defenderRealTimeProtection = snapshot.DefenderRealTimeProtection,
+                    detail = snapshot.Detail,
+                    recentEventCount = recent.Count,
+                    highSeverityCount = recent.Count(e => e.Severity == "high"),
+                    lastEventPkt = recent.FirstOrDefault()?.TimePkt,
+                    recoveryChecklist = RecoveryChecklist.Items,
+                    note = "IP ke peeche asal shakhs sirf police/court ISP se maloom kar sakti hai. " +
+                           "Hack-back ghair-qanooni hai.",
+                };
+            }
+            case CommandTypes.SecurityEvents:
+            {
+                int limit = Math.Clamp(OptInt(p, "limit") ?? 50, 1, 200);
+                return _opt.Security.Recent(limit);
+            }
+            case CommandTypes.SecurityIpLookup:
+                return await _opt.IpLookup.LookupAsync(ReqString(p, "ip"), ct)
+                    .ConfigureAwait(false);
+            case CommandTypes.SecurityBlockIp:
+            {
+                var ip = ReqString(p, "ip");
+                if (!System.Net.IPAddress.TryParse(ip, out _))
+                    throw Invalid("Valid IP address nahi hai: " + ip);
+                await os.BlockIpAsync(ip, ct).ConfigureAwait(false);
+                _opt.Security.Record("ip_blocked", "info", ip, null,
+                    "User approval ke baad IP local firewall mein block kiya gaya.");
+                return new { blocked = ip };
+            }
+            case CommandTypes.SecurityEvidenceExport:
+            {
+                byte[]? screenshot = null;
+                if (OptBool(p, "includeScreenshot") ?? false)
+                {
+                    try
+                    {
+                        var shot = await os.ScreenshotAsync(null, null, null, null, 1280, ct)
+                            .ConfigureAwait(false);
+                        screenshot = Convert.FromBase64String(shot.ImageBase64);
+                    }
+                    catch { screenshot = null; } // evidence still exports without it
+                }
+                Directory.CreateDirectory(_opt.EvidenceDirectory);
+                var zipPath = Path.Combine(_opt.EvidenceDirectory,
+                    "evidence-" + DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss") + ".zip");
+                var exported = EvidenceExporter.Export(
+                    _opt.Security.Log.FilePath, _opt.Log?.FilePath, zipPath,
+                    screenshot, _opt.DeviceName);
+                // {path, sha256, sizeBytes}; small zips also inline as
+                // contentBase64 so the controller can save directly.
+                string? contentBase64 = exported.SizeBytes <= 4 * 1024 * 1024
+                    ? Convert.ToBase64String(File.ReadAllBytes(exported.ZipPath))
+                    : null;
+                return new
+                {
+                    path = exported.ZipPath,
+                    sha256 = exported.Sha256,
+                    sizeBytes = exported.SizeBytes,
+                    contentBase64,
+                };
+            }
+
+            // ---------- task checkpoints (resume rule) ----------
+            case CommandTypes.TaskCreate:
+            {
+                var workspaceId = ResolveWorkspaceId(p);
+                var paths = ParsePaths(p);
+                ValidateOutputPaths(workspaceId, paths, null);
+                var task = _opt.Tasks.Create(
+                    ReqString(p, "title"),
+                    OptString(p, "goalSummary") ?? "",
+                    CommandOrigins.Name(CommandOrigins.Parse(cmd.Origin)),
+                    workspaceId, ParseSteps(p), paths,
+                    approvedSensitive: cmd.Approved,
+                    approvedCostCredits: OptDouble(p, "approvedCostCredits") ?? 0,
+                    scopeNote: OptString(p, "scopeNote") ?? "");
+                AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
+                return TaskPayload(task);
+            }
+            case CommandTypes.TaskCheckpoint:
+            {
+                var taskId = ReqString(p, "taskId");
+                var existing = _opt.Tasks.Get(taskId)
+                    ?? throw new AgentException(ErrorCodes.NotFound,
+                        "Task checkpoint nahi mila: " + taskId);
+                var paths = Prop(p, "paths") is null ? null : ParsePaths(p);
+                ValidateOutputPaths(existing.WorkspaceId, paths,
+                    OptString(p, "outputPath"));
+                var task = _opt.Tasks.Checkpoint(taskId,
+                    OptInt(p, "stepIndex"), OptString(p, "stepAction"),
+                    OptString(p, "detail"), OptString(p, "pendingApproval"),
+                    OptString(p, "stateSummary"), paths,
+                    OptString(p, "source"), OptDouble(p, "costCredits"),
+                    OptString(p, "outputPath"), OptStringArray(p, "policyChecklist"),
+                    OptString(p, "note"));
+                AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
+                return TaskPayload(task);
+            }
+            case CommandTypes.TaskGet:
+            {
+                var task = _opt.Tasks.Get(ReqString(p, "taskId"))
+                    ?? throw new AgentException(ErrorCodes.NotFound,
+                        "Task checkpoint nahi mila.");
+                return TaskPayload(task);
+            }
+            case CommandTypes.TaskList:
+            {
+                var workspaceId = OptString(p, "workspaceId");
+                return _opt.Tasks.List(workspaceId, OptString(p, "status"))
+                    .Select(t => TaskSummary(t)).ToList();
+            }
+            case CommandTypes.TaskPause:
+            {
+                var task = _opt.Tasks.Pause(ReqString(p, "taskId"),
+                    OptString(p, "reason") ?? "user_pause");
+                AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
+                return TaskPayload(task);
+            }
+            case CommandTypes.TaskResume:
+            {
+                // Fresh-OTP (chat) / voice-sensitive gates already ran.
+                var task = _opt.Tasks.MarkResumed(ReqString(p, "taskId"));
+                AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
+                return await ResumePayloadAsync(task, ct).ConfigureAwait(false);
+            }
+            case CommandTypes.TaskComplete:
+            {
+                var task = _opt.Tasks.Complete(ReqString(p, "taskId"),
+                    OptString(p, "completionReport") ?? "",
+                    queueReport: !_opt.Session.IsVerified());
+                AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
+                return TaskPayload(task);
+            }
+            case CommandTypes.TaskCancel:
+            {
+                // Cancel requires a verified session (chat gate above).
+                var task = _opt.Tasks.Cancel(ReqString(p, "taskId"));
+                AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
+                return TaskPayload(task);
+            }
+            // ---------- workspaces (isolation) ----------
+            case CommandTypes.WorkspaceCreate:
+            {
+                var workspace = _opt.Workspaces.Create(
+                    ReqString(p, "name"), OptString(p, "contextSummary") ?? "");
+                return WorkspacePayload(workspace);
+            }
+            case CommandTypes.WorkspaceList:
+                return _opt.Workspaces.List(OptBool(p, "includeArchived") ?? false)
+                    .Select(w => WorkspacePayload(w)).ToList();
+            case CommandTypes.WorkspaceSwitch:
+                return WorkspacePayload(_opt.Workspaces.Switch(ReqString(p, "workspaceId")));
+            case CommandTypes.WorkspaceArchive:
+                return WorkspacePayload(_opt.Workspaces.Archive(
+                    ReqString(p, "workspaceId"), OptBool(p, "archived") ?? true));
+            case CommandTypes.WorkspaceGet:
+            {
+                var workspace = _opt.Workspaces.Get(ReqString(p, "workspaceId"))
+                    ?? throw new AgentException(ErrorCodes.NotFound,
+                        "Workspace nahi mila.");
+                return WorkspacePayload(workspace);
+            }
+            // ---------- connector registry ----------
+            case CommandTypes.ConnectorRegister:
+            {
+                var connector = _opt.Connectors.Register(
+                    ReqString(p, "label"), ReqString(p, "platform"),
+                    OptString(p, "accountLabel") ?? "",
+                    ReqString(p, "loginRoute"),
+                    OptStringArray(p, "allowedTasks"),
+                    OptString(p, "creditCostNotes") ?? "",
+                    OptStringArray(p, "policyFlags"),
+                    OptBool(p, "policyAttestation") ?? false,
+                    OptString(p, "costTier"));
+                var workspaceId = OptString(p, "workspaceId");
+                if (!string.IsNullOrWhiteSpace(workspaceId))
+                    _opt.Workspaces.SetConnectorAllowed(workspaceId,
+                        connector.ConnectorId, true);
+                return connector;
+            }
+            case CommandTypes.ConnectorList:
+                return _opt.Connectors.List(OptString(p, "platform"));
+            case CommandTypes.ConnectorGet:
+                return _opt.Connectors.Get(ReqString(p, "connectorId"))
+                    ?? throw new AgentException(ErrorCodes.NotFound,
+                        "Connector nahi mila.");
+            case CommandTypes.ConnectorRemove:
+                return new { removed = _opt.Connectors.Remove(ReqString(p, "connectorId")) };
+            case CommandTypes.ConnectorUse:
+            {
+                // Gate/record only: the actual platform work happens through
+                // browser/app commands. Cost approval + rotation gates ran
+                // earlier; workspace permission + allowed-task checks here.
+                var requestedId = OptString(p, "connectorId");
+                var connector = (string.IsNullOrWhiteSpace(requestedId)
+                    ? ZeroCostPolicy.SelectDefault(_opt.Connectors.List(),
+                        OptString(p, "taskKind") ?? "")
+                    : _opt.Connectors.Get(requestedId))
+                    ?? throw new AgentException(ErrorCodes.NotFound,
+                        "Connector nahi mila.");
+                var workspaceId = ResolveWorkspaceId(p);
+                var workspace = string.IsNullOrWhiteSpace(workspaceId)
+                    ? null : _opt.Workspaces.Get(workspaceId);
+                if (workspace is null ||
+                    !workspace.AllowedConnectorIds.Contains(connector.ConnectorId))
+                    throw new AgentException(ErrorCodes.PolicyRefused,
+                        "Yeh connector is workspace mein allowed nahi hai. " +
+                        "Pehle workspace mein connector allow karein.");
+                var taskKind = OptString(p, "taskKind") ?? "";
+                if (connector.AllowedTasks.Count > 0 &&
+                    !connector.AllowedTasks.Contains(taskKind,
+                        StringComparer.OrdinalIgnoreCase))
+                    throw new AgentException(ErrorCodes.PolicyRefused,
+                        "Yeh kaam (" + taskKind + ") is connector ke allowed " +
+                        "tasks mein nahi hai.");
+                var cost = OptDouble(p, "estimatedCredits") ?? 0;
+                if (OptString(p, "taskId") is { } spendTaskId)
+                    _opt.Tasks.RecordSpend(spendTaskId, cost);
+                _opt.Workspaces.AppendActivity(workspace,
+                    OptString(p, "taskId") ?? "", cmd.Type, true, null, cmd.Origin);
+                return new
+                {
+                    authorized = true,
+                    connectorId = connector.ConnectorId,
+                    platform = connector.Platform,
+                    label = connector.Label,
+                    accountLabelMasked = connector.AccountLabelMasked,
+                    loginRoute = connector.LoginRoute,
+                    workspaceId = workspace.WorkspaceId,
+                    taskKind,
+                    estimatedCredits = cost,
+                    costTier = connector.CostTier,
+                    kharcha = ZeroCostPolicy.CostsMoney(connector.CostTier)
+                        ? "paid/credits (approval ke saath)" : "Kharcha: 0",
+                    freeAlternative = ZeroCostPolicy.FreeAlternative(
+                        connector.Platform, taskKind),
+                    note = "Credits kharch record checkpoint mein likhein. " +
+                           "Password/API key kabhi chat/command mein nahi.",
+                };
+            }
+            // ---------- video pipeline ----------
+            case CommandTypes.PipelineCreate:
+            {
+                var workspaceId = ResolveWorkspaceId(p);
+                if (string.IsNullOrWhiteSpace(workspaceId))
+                    throw Invalid("pipeline.create ke liye workspaceId lazmi hai " +
+                                  "(ya pehle workspace switch karein).");
+                var workspace = _opt.Workspaces.Get(workspaceId)
+                    ?? throw new AgentException(ErrorCodes.NotFound,
+                        "Workspace nahi mila: " + workspaceId);
+                var steps = VideoPipelineTemplate.Steps(
+                    OptString(p, "materialSource") ?? "",
+                    OptString(p, "competitorOrNiche") ?? "",
+                    OptString(p, "clipSource") ?? "");
+                var task = _opt.Tasks.Create(
+                    OptString(p, "title") ?? "Video pipeline",
+                    OptString(p, "goalSummary") ??
+                        "Checkpointed video pipeline (original content).",
+                    CommandOrigins.Name(CommandOrigins.Parse(cmd.Origin)),
+                    workspaceId, steps,
+                    approvedSensitive: cmd.Approved,
+                    approvedCostCredits: OptDouble(p, "approvedCostCredits") ?? 0,
+                    scopeNote: OptString(p, "scopeNote") ??
+                        "Video pipeline: export + verify tak complete hoga.",
+                    paths: new List<TaskPath>
+                    {
+                        new() { Kind = "output",
+                                Path = _opt.Workspaces.FolderPath(workspace) },
+                    });
+                AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
+                return new
+                {
+                    task = TaskPayload(task),
+                    policyChecklistRequired =
+                        VideoPipelineTemplate.PolicyChecklistItems,
+                    workspaceFolder = _opt.Workspaces.FolderPath(workspace),
+                    rules = new[]
+                    {
+                        "Thumbnail sirf ChatGPT se.",
+                        "Script policy checklist lazmi (reused/repetitious, AI disclosure, copyright, advertiser-friendly).",
+                        "ElevenLabs account rotation/limit evasion mana hai.",
+                        "Har external step ka source + cost + output path checkpoint mein likhein.",
+                    },
+                };
+            }
+            default:
+                throw new AgentException(ErrorCodes.UnknownType, "Unknown command type: " + cmd.Type);
+        }
+    }
+
+
+    // ---- task / workspace / connector helpers ----
+
+    /// <summary>
+    /// User correction 2026-12-24: an already-started, already-approved
+    /// task (especially a CapCut video edit) must COMPLETE even if the OTP
+    /// session expires while the user is away. Commands bound to an active
+    /// task and inside its recorded scope are allowed unverified;
+    /// checkpoint/complete bookkeeping for that task too. Everything else
+    /// (new tasks, unbound commands, out-of-scope steps) stays blocked.
+    /// </summary>
+    private bool IsInScopeRunningTaskWork(CommandObj command)
+    {
+        var taskId = OptString(command.Params, "taskId");
+        if (string.IsNullOrWhiteSpace(taskId)) return false;
+        var task = _opt.Tasks.Get(taskId);
+        if (task is null || task.Status != TaskStatuses.Active) return false;
+        if (command.Type is CommandTypes.TaskCheckpoint
+            or CommandTypes.TaskComplete or CommandTypes.TaskGet)
+            return true;
+        return TaskCheckpointManager.ScopeViolation(task, command) is null;
+    }
+
+    /// <summary>Out-of-scope work on a running task pauses it at the
+    /// current step, waiting for fresh OTP + approval (decision needed).</summary>
+    private void PauseOutOfScopeTask(CommandObj command)
+    {
+        var taskId = OptString(command.Params, "taskId");
+        if (string.IsNullOrWhiteSpace(taskId)) return;
+        var task = _opt.Tasks.Get(taskId);
+        if (task is null || task.Status != TaskStatuses.Active) return;
+        var violation = TaskCheckpointManager.ScopeViolation(task, command);
+        if (violation is null) return;
+        try
+        {
+            _opt.Tasks.Checkpoint(taskId, null, null, null,
+                "fresh OTP + approval chahiye: " + violation, null, null,
+                null, null, null, null, null);
+            _opt.Tasks.Pause(taskId, "awaiting_fresh_otp_approval");
+        }
+        catch { /* pausing must not mask the refusal */ }
+    }
+
+    private void SafeCheckpoint(string taskId, int stepIndex, string action)
+    {
+        try
+        {
+            _opt.Tasks.Checkpoint(taskId, stepIndex, action,
+                null, null, null, null, null, null, null, null, null);
+        }
+        catch { /* checkpoint bookkeeping must not mask the real result */ }
+    }
+
+    private string ResolveWorkspaceId(JsonElement p)
+    {
+        var workspaceId = OptString(p, "workspaceId");
+        return string.IsNullOrWhiteSpace(workspaceId)
+            ? _opt.Workspaces.ActiveWorkspaceId
+            : workspaceId.Trim();
+    }
+
+    private void ValidateOutputPaths(string workspaceId,
+        IReadOnlyList<TaskPath>? paths, string? outputPath)
+    {
+        if (string.IsNullOrWhiteSpace(workspaceId)) return;
+        var workspace = _opt.Workspaces.Get(workspaceId);
+        if (workspace is null) return;
+        var outputs = (paths ?? Array.Empty<TaskPath>())
+            .Where(x => x.Kind == "output").Select(x => x.Path).ToList();
+        if (!string.IsNullOrWhiteSpace(outputPath)) outputs.Add(outputPath);
+        foreach (var output in outputs)
+        {
+            if (!_opt.Workspaces.IsPathInsideWorkspace(workspace, output))
+                throw new AgentException(ErrorCodes.PolicyRefused,
+                    "Output path workspace folder ke andar hona chahiye " +
+                    "(isolation: ek workspace ka kaam doosre mein nahi jayega): " +
+                    output);
+        }
+    }
+
+    private void AppendWorkspaceActivity(TaskRecord task, string type, bool ok,
+        string? errorCode, string origin)
+    {
+        if (string.IsNullOrWhiteSpace(task.WorkspaceId)) return;
+        var workspace = _opt.Workspaces.Get(task.WorkspaceId);
+        if (workspace is not null)
+            _opt.Workspaces.AppendActivity(workspace, task.TaskId, type, ok,
+                errorCode, origin);
+    }
+
+    private static object TaskSummary(TaskRecord t) => new
+    {
+        taskId = t.TaskId,
+        workspaceId = t.WorkspaceId,
+        title = t.Title,
+        status = t.Status,
+        currentStepIndex = t.CurrentStepIndex,
+        stepCount = t.Steps.Count,
+        doneSteps = t.Steps.Count(s => s.Status == StepStatuses.Done),
+        pausedReason = t.PausedReason,
+        pendingApproval = t.PendingApproval,
+        updatedAtUtc = t.UpdatedAtUtc,
+    };
+
+    private static object TaskPayload(TaskRecord t) => new
+    {
+        taskId = t.TaskId,
+        workspaceId = t.WorkspaceId,
+        title = t.Title,
+        goalSummary = t.GoalSummary,
+        origin = t.Origin,
+        status = t.Status,
+        currentStepIndex = t.CurrentStepIndex,
+        steps = t.Steps,
+        paths = t.Paths,
+        pendingApproval = t.PendingApproval,
+        pausedReason = t.PausedReason,
+        lastVerifiedStateSummary = t.LastVerifiedStateSummary,
+        createdAtUtc = t.CreatedAtUtc,
+        updatedAtUtc = t.UpdatedAtUtc,
+        pausedAtUtc = t.PausedAtUtc,
+        pausedAtPkt = t.PausedAtUtc is null ? null
+            : PktTime.Format(DateTimeOffset.Parse(t.PausedAtUtc)),
+        resumedAtUtc = t.ResumedAtUtc,
+        approvedStepIndexes = t.ApprovedStepIndexes,
+        approvedSensitive = t.ApprovedSensitive,
+        approvedCostCredits = t.ApprovedCostCredits,
+        spentCostCredits = t.SpentCostCredits,
+        scopeNote = t.ScopeNote,
+        completionReport = t.CompletionReport,
+        reportQueued = t.ReportQueued,
+    };
+
+    private object WorkspacePayload(WorkspaceRecord w) => new
+    {
+        workspaceId = w.WorkspaceId,
+        name = w.Name,
+        contextSummary = w.ContextSummary,
+        folderPath = _opt.Workspaces.FolderPath(w),
+        allowedConnectorIds = w.AllowedConnectorIds,
+        archived = w.Archived,
+        active = string.Equals(_opt.Workspaces.ActiveWorkspaceId, w.WorkspaceId,
+            StringComparison.OrdinalIgnoreCase),
+        createdAtUtc = w.CreatedAtUtc,
+        updatedAtUtc = w.UpdatedAtUtc,
+    };
+
+    /// <summary>Resume payload: exact checkpoint + mandatory state re-check.
+    /// Completed steps are listed so Muse never repeats them; uncertain
+    /// steps must be verified first. Current PC state is compared with the
+    /// last verified summary and differences are surfaced.</summary>
+    private static object ShellPayload(ShellChat c) => new
+    {
+        chatId = c.ChatId, name = c.Name, workspaceId = c.WorkspaceId,
+        isMain = c.IsMain, archived = c.Archived,
+        createdAtUtc = c.CreatedAtUtc, updatedAtUtc = c.UpdatedAtUtc,
+    };
+    private static object ShellPayload(ShellGoal g) => new
+    {
+        goalId = g.GoalId, title = g.Title, state = g.State,
+        completedCount = g.CompletedCount, totalCount = g.TotalCount,
+        progress = g.TotalCount > 0
+            ? $"{g.CompletedCount}/{g.TotalCount}" : g.CompletedCount.ToString(),
+        nextStep = g.NextStep, blockedOn = g.BlockedOn,
+        updatedAtUtc = g.UpdatedAtUtc,
+    };
+    private static object ShellPayload(ShellSchedule s) => new
+    {
+        scheduleId = s.ScheduleId, title = s.Title, kind = s.Kind,
+        timePkt = s.TimePkt, dayOfWeek = s.DayOfWeek,
+        intervalMinutes = s.IntervalMinutes, nextRunUtc = s.NextRunUtc,
+        nextRunPkt = PktTime.Format(DateTimeOffset.Parse(s.NextRunUtc)),
+        commandType = s.CommandType, approvedScope = s.ApprovedScope,
+        sensitive = s.Sensitive, cancelled = s.Cancelled,
+        lastRunUtc = s.LastRunUtc, missedRuns = s.MissedRuns,
+    };
+    private static object ShellPayload(ShellApproval a) => new
+    {
+        approvalId = a.ApprovalId, action = a.Action, detail = a.Detail,
+        sensitive = a.Sensitive, status = a.Status,
+        createdAtUtc = a.CreatedAtUtc, expiresAtUtc = a.ExpiresAtUtc,
+        decidedAtUtc = a.DecidedAtUtc,
+    };
+
+    private async Task<object> ResumePayloadAsync(TaskRecord task, CancellationToken ct)
+    {
+        var screen = _opt.Os.GetScreenSize();
+        var windowTitles = new List<string>();
+        try
+        {
+            var windows = await _opt.Os.WindowListAsync(ct).ConfigureAwait(false);
+            windowTitles = windows.Select(w => w.Title)
+                .Where(t => !string.IsNullOrWhiteSpace(t)).Take(20).ToList();
+        }
+        catch { /* state re-check continues without window list */ }
+        var currentSummary =
+            $"screen {screen.Width}x{screen.Height}; windows: " +
+            (windowTitles.Count == 0 ? "(koi window maloom nahi)"
+                : string.Join(" | ", windowTitles));
+        var next = task.NextStep();
+        return new
+        {
+            task = TaskPayload(task),
+            resumeFromStepIndex = next?.Index ?? task.CurrentStepIndex,
+            nextStep = next,
+            completedStepIndexes = task.Steps
+                .Where(s => s.Status == StepStatuses.Done).Select(s => s.Index).ToList(),
+            uncertainStepIndexes = task.Steps
+                .Where(s => s.Status == StepStatuses.Uncertain)
+                .Select(s => s.Index).ToList(),
+            requiresStateRecheck = true,
+            recheckInstructions =
+                "Pehle status.ping + screenshot se PC ki mojooda halat check karein. " +
+                "Done steps dobara NA karein. Uncertain step pehle verify karein " +
+                "(file/shell/power dobara blindly na chalayein), phir aage barhein.",
+            lastVerifiedStateSummary = task.LastVerifiedStateSummary,
+            currentStateSummary = currentSummary,
+            stateMayHaveChanged =
+                !string.Equals(task.LastVerifiedStateSummary, currentSummary,
+                    StringComparison.OrdinalIgnoreCase),
+            pendingApproval = task.PendingApproval,
+        };
+    }
+
+    private static List<TaskStep> ParseSteps(JsonElement p)
+    {
+        var steps = new List<TaskStep>();
+        var v = Prop(p, "steps");
+        if (v is null) return steps;
+        if (v.Value.ValueKind != JsonValueKind.Array)
+            throw Invalid("steps must be an array");
+        foreach (var item in v.Value.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                steps.Add(new TaskStep { Title = item.GetString() ?? "" });
+                continue;
+            }
+            if (item.ValueKind != JsonValueKind.Object)
+                throw Invalid("steps entries must be strings or objects");
+            steps.Add(new TaskStep
+            {
+                Title = OptString(item, "title") ?? "",
+                Detail = OptString(item, "detail") ?? "",
+                CommandType = OptString(item, "commandType") ?? "",
+                Sensitive = OptBool(item, "sensitive") ?? false,
+                Source = OptString(item, "source") ?? "",
+                CostCredits = OptDouble(item, "costCredits") ?? 0,
+                OutputPath = OptString(item, "outputPath") ?? "",
+                PolicyChecklist = OptStringArray(item, "policyChecklist") ?? new(),
+            });
+        }
+        return steps;
+    }
+
+    private static List<TaskPath> ParsePaths(JsonElement p)
+    {
+        var paths = new List<TaskPath>();
+        var v = Prop(p, "paths");
+        if (v is null) return paths;
+        if (v.Value.ValueKind != JsonValueKind.Array)
+            throw Invalid("paths must be an array");
+        foreach (var item in v.Value.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                paths.Add(new TaskPath { Kind = "source", Path = item.GetString() ?? "" });
+                continue;
+            }
+            if (item.ValueKind != JsonValueKind.Object)
+                throw Invalid("paths entries must be strings or objects");
+            paths.Add(new TaskPath
+            {
+                Kind = OptString(item, "kind") ?? "source",
+                Path = OptString(item, "path") ?? "",
+            });
+        }
+        return paths;
+    }
+
+    // ---- param helpers (validation) ----
+
+    private static AgentException Invalid(string msg) =>
+        new(ErrorCodes.InvalidCommand, msg);
+
+    private static JsonElement? Prop(JsonElement p, string name) =>
+        p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v) &&
+        v.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
+            ? v : null;
+
+    private static string ReqString(JsonElement p, string name, bool allowEmpty = false)
+    {
+        var v = Prop(p, name) ?? throw Invalid($"Missing param: {name}");
+        if (v.ValueKind != JsonValueKind.String) throw Invalid($"Param {name} must be a string");
+        var s = v.GetString() ?? "";
+        if (!allowEmpty && string.IsNullOrWhiteSpace(s)) throw Invalid($"Param {name} must not be empty");
+        return s;
+    }
+
+    private static string? OptString(JsonElement p, string name)
+    {
+        var v = Prop(p, name);
+        if (v is null) return null;
+        if (v.Value.ValueKind != JsonValueKind.String) throw Invalid($"Param {name} must be a string");
+        return v.Value.GetString();
+    }
+
+    private static int ReqInt(JsonElement p, string name)
+    {
+        var v = Prop(p, name) ?? throw Invalid($"Missing param: {name}");
+        if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var n))
+            throw Invalid($"Param {name} must be an integer");
+        return n;
+    }
+
+    private static int? OptInt(JsonElement p, string name)
+    {
+        var v = Prop(p, name);
+        if (v is null) return null;
+        if (v.Value.ValueKind != JsonValueKind.Number || !v.Value.TryGetInt32(out var n))
+            throw Invalid($"Param {name} must be an integer");
+        return n;
+    }
+
+    private static long? OptLong(JsonElement p, string name)
+    {
+        var v = Prop(p, name);
+        if (v is null) return null;
+        if (v.Value.ValueKind != JsonValueKind.Number || !v.Value.TryGetInt64(out var n))
+            throw Invalid($"Param {name} must be an integer");
+        return n;
+    }
+
+    private static bool? OptBool(JsonElement p, string name)
+    {
+        var v = Prop(p, name);
+        if (v is null) return null;
+        if (v.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw Invalid($"Param {name} must be a boolean");
+        return v.Value.GetBoolean();
+    }
+
+    private static double? OptDouble(JsonElement p, string name)
+    {
+        var v = Prop(p, name);
+        if (v is null) return null;
+        if (v.Value.ValueKind != JsonValueKind.Number || !v.Value.TryGetDouble(out var n))
+            throw Invalid($"Param {name} must be a number");
+        return n;
+    }
+
+    private static List<string>? OptStringArray(JsonElement p, string name)
+    {
+        var v = Prop(p, name);
+        if (v is null) return null;
+        if (v.Value.ValueKind != JsonValueKind.Array)
+            throw Invalid($"Param {name} must be an array");
+        var list = new List<string>();
+        foreach (var item in v.Value.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+                throw Invalid($"Param {name} must contain only strings");
+            list.Add(item.GetString() ?? "");
+        }
+        return list;
+    }
+
+    private static List<string> ReqStringArray(JsonElement p, string name)
+    {
+        var v = Prop(p, name) ?? throw Invalid($"Missing param: {name}");
+        if (v.ValueKind != JsonValueKind.Array) throw Invalid($"Param {name} must be an array");
+        var list = new List<string>();
+        foreach (var item in v.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+                throw Invalid($"Param {name} must contain only strings");
+            list.Add(item.GetString() ?? "");
+        }
+        return list;
+    }
+}
+
+/// <summary>
+/// Envelope-level handling shared by relay + loopback transports:
+/// size cap, replay check, MAC/decrypt, dispatch, encrypt result.
+/// Returns null result-envelope + error code when the envelope itself is
+/// unacceptable (tamper/replay/stale/wrong device) — nothing is executed.
+/// </summary>
+public sealed class EnvelopeProcessor
+{
+    private readonly CommandDispatcher _dispatcher;
+    private readonly ReplayCache _replay;
+    private readonly Func<byte[]?> _sharedSecret;
+    private readonly string _deviceId;
+
+    public EnvelopeProcessor(CommandDispatcher dispatcher, Func<byte[]?> sharedSecret,
+        string deviceId, ReplayCache? replay = null)
+    {
+        _dispatcher = dispatcher;
+        _sharedSecret = sharedSecret;
+        _deviceId = deviceId;
+        _replay = replay ?? new ReplayCache();
+    }
+
+    public async Task<(string? ResultEnvelopeJson, string? ErrorCode)> HandleAsync(
+        string envelopeJson, CancellationToken ct = default)
+    {
+        var secret = _sharedSecret();
+        if (secret is null) return (null, "not_paired");
+        Envelope env;
+        try { env = EnvelopeCrypto.Deserialize(envelopeJson); }
+        catch (AgentException ex) { return (null, ex.Code); }
+        catch { return (null, ErrorCodes.InvalidCommand); }
+
+        if (env.Kind != "command") return (null, ErrorCodes.InvalidCommand);
+        if (!string.Equals(env.DeviceId, _deviceId, StringComparison.OrdinalIgnoreCase))
+            return (null, "wrong_device");
+
+        var replayError = _replay.TryAccept(env.Id, env.Ts);
+        if (replayError is not null) return (null, replayError);
+
+        string plaintext;
+        try { plaintext = EnvelopeCrypto.Decrypt(env, secret); }
+        catch { return (null, "decrypt_failed"); }
+
+        CommandObj? command;
+        try
+        {
+            command = JsonSerializer.Deserialize<CommandObj>(plaintext, JsonUtil.Options);
+        }
+        catch { return (null, ErrorCodes.InvalidCommand); }
+        if (command is null) return (null, ErrorCodes.InvalidCommand);
+        if (!string.Equals(command.Id, env.Id, StringComparison.OrdinalIgnoreCase))
+            return (null, ErrorCodes.InvalidCommand);
+        // Origin must match between envelope metadata and encrypted command;
+        // both are MAC/AAD-authenticated, so a mismatch means tampering.
+        // Remote envelopes may never claim "local" origin.
+        var envelopeOrigin = CommandOrigins.Parse(env.Origin);
+        if (envelopeOrigin == CommandOrigin.Local ||
+            envelopeOrigin != CommandOrigins.Parse(command.Origin))
+            return (null, "origin_mismatch");
+
+        var result = await _dispatcher.DispatchAsync(command, ct).ConfigureAwait(false);
+        var resultJson = JsonSerializer.Serialize(result, JsonUtil.Options);
+        var resultEnv = EnvelopeCrypto.Encrypt("result", env.Id, _deviceId, resultJson,
+            secret, origin: CommandOrigins.Name(envelopeOrigin));
+        return (EnvelopeCrypto.Serialize(resultEnv), null);
+    }
+}

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>PcAgent.Core</RootNamespace>
+    <!-- Zero external NuGet packages: BCL only, builds offline. -->
+  </PropertyGroup>
+</Project>

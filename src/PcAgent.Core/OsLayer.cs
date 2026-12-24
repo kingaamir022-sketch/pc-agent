@@ -1,0 +1,78 @@
+namespace PcAgent.Core;
+
+// DTOs returned by the OS layer; serialized camelCase into result.data.
+
+public sealed record ScreenSize(int Width, int Height);
+public sealed record ScreenshotResult(string Format, int Width, int Height, string ImageBase64);
+public sealed record WindowInfo(long Handle, string Title, string ProcessName, int Pid);
+public sealed record ProcessInfo(int Pid, string Name, long WorkingSetBytes);
+public sealed record ShellResult(int ExitCode, string Stdout, string Stderr, bool Truncated);
+public sealed record FileEntry(string Name, string Path, bool IsDir, long SizeBytes, string ModifiedUtc);
+public sealed record FileReadResult(string ContentBase64, long SizeBytes, bool Truncated);
+public sealed record DiskInfo(string Name, long TotalBytes, long FreeBytes);
+public sealed record SystemInfoResult(string Os, string MachineName, double CpuPercent,
+    long RamTotalBytes, long RamFreeBytes, List<DiskInfo> Disks, long UptimeSec);
+public sealed record StartupEntry(string Name, string Command, string Location);
+public sealed record ServiceEntry(string Name, string DisplayName, string Status, string StartType);
+public sealed record EventEntry(string TimeUtc, string Level, string Source, string Message);
+public sealed record SecurityStatusSnapshot(bool? FirewallEnabled, bool? DefenderEnabled,
+    bool? DefenderRealTimeProtection, string Detail);
+
+/// <summary>
+/// Everything that touches the real OS. PcAgent.App implements this for
+/// Windows; tests use a fake. File/shell helpers in Core are cross-platform
+/// and shared by both.
+/// </summary>
+public interface IOsLayer
+{
+    ScreenSize GetScreenSize();
+    Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? width, int? height, int? maxWidth, CancellationToken ct);
+    Task MouseMoveAsync(int x, int y, CancellationToken ct);
+    Task MouseClickAsync(int? x, int? y, string button, int count, CancellationToken ct);
+    Task MouseDragAsync(int fromX, int fromY, int toX, int toY, int durationMs, CancellationToken ct);
+    Task MouseScrollAsync(int? x, int? y, int deltaY, int deltaX, CancellationToken ct);
+    Task KeyboardTypeAsync(string text, CancellationToken ct);
+    Task KeyboardKeyAsync(string key, CancellationToken ct);
+    Task KeyboardHotkeyAsync(IReadOnlyList<string> keys, CancellationToken ct);
+    Task<string> ClipboardGetAsync(CancellationToken ct);
+    Task ClipboardSetAsync(string text, CancellationToken ct);
+    Task AppOpenAsync(string target, string? args, CancellationToken ct);
+    Task<List<WindowInfo>> WindowListAsync(CancellationToken ct);
+    Task WindowFocusAsync(long? handle, string? titleContains, CancellationToken ct);
+    Task<List<ProcessInfo>> ProcessListAsync(CancellationToken ct);
+    Task ProcessKillAsync(int pid, CancellationToken ct);
+    Task<ShellResult> ShellRunAsync(string shell, string script, string? cwd, int timeoutMs, CancellationToken ct);
+    Task<List<FileEntry>> FileListAsync(string path, CancellationToken ct);
+    Task<FileReadResult> FileReadAsync(string path, int maxBytes, CancellationToken ct);
+    Task FileWriteAsync(string path, byte[] content, bool overwrite, CancellationToken ct);
+    Task FileCopyAsync(string from, string to, bool overwrite, CancellationToken ct);
+    Task FileMoveAsync(string from, string to, bool overwrite, CancellationToken ct);
+    Task FileMkdirAsync(string path, CancellationToken ct);
+    Task FileDeleteAsync(string path, bool recursive, CancellationToken ct);
+    Task FileZipAsync(IReadOnlyList<string> sources, string zipPath, CancellationToken ct);
+    Task FileUnzipAsync(string zipPath, string destDir, CancellationToken ct);
+    Task<List<FileEntry>> FileSearchAsync(string root, string nameContains, int maxResults, CancellationToken ct);
+    Task<SystemInfoResult> SystemInfoAsync(CancellationToken ct);
+    Task<List<StartupEntry>> SystemStartupAsync(CancellationToken ct);
+    Task<List<ServiceEntry>> SystemServicesAsync(CancellationToken ct);
+    Task<List<EventEntry>> SystemEventsAsync(int count, CancellationToken ct);
+    /// <param name="action">lock | sleep | restart | shutdown</param>
+    Task PowerAsync(string action, CancellationToken ct);
+    Task<SecurityStatusSnapshot> SecurityStatusAsync(CancellationToken ct);
+    /// <summary>Local firewall block (netsh). May fail without admin — report honestly.</summary>
+    Task BlockIpAsync(string ip, CancellationToken ct);
+    /// <summary>Health sensor snapshot (temp/load/RAM/disk SMART/battery/
+    /// protection/malware/events). Unknown sensors stay null.</summary>
+    Task<HealthSignalSnapshot> HealthSignalsAsync(CancellationToken ct);
+    /// <summary>Emergency network isolation. Returns adapter names
+    /// disabled (so boot restores exactly those). Best effort/admin.</summary>
+    Task<List<string>> IsolateNetworkAsync(CancellationToken ct);
+    Task RestoreNetworkAsync(IReadOnlyList<string> adapters, CancellationToken ct);
+    /// <summary>Best-effort graceful app close before shutdown (never
+    /// force-kill). Returns how many apps were asked to close.</summary>
+    Task<int> GracefulCloseAppsAsync(CancellationToken ct);
+    /// <summary>One documented health-repair action by code (fixed OS
+    /// scripts only; see HealthRepairPlanner safe/approval lists).</summary>
+    Task<HealthRepairActionResult> RunHealthRepairAsync(
+        string actionCode, CancellationToken ct);
+}

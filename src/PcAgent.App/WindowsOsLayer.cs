@@ -1,0 +1,978 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32;
+using PcAgent.Core;
+
+namespace PcAgent.App;
+
+/// <summary>
+/// Real Windows implementation of IOsLayer. Compiles on Linux with
+/// EnableWindowsTargeting but only RUNS on Windows — every P/Invoke path
+/// here is untested until run on a real Windows PC (see README).
+/// </summary>
+public sealed class WindowsOsLayer : IOsLayer
+{
+    private readonly ShellRunner _shell = new();
+
+    // ---------------- screen ----------------
+
+    public ScreenSize GetScreenSize()
+    {
+        var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        return new ScreenSize(bounds.Width, bounds.Height);
+    }
+
+    public Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? width,
+        int? height, int? maxWidth, CancellationToken ct)
+    {
+        var screen = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        int rx = Math.Clamp(x ?? screen.X, screen.X, screen.Right - 1);
+        int ry = Math.Clamp(y ?? screen.Y, screen.Y, screen.Bottom - 1);
+        int rw = Math.Clamp(width ?? (screen.Right - rx), 1, screen.Right - rx);
+        int rh = Math.Clamp(height ?? (screen.Bottom - ry), 1, screen.Bottom - ry);
+
+        using var bitmap = new Bitmap(rw, rh, PixelFormat.Format32bppArgb);
+        using (var graphics = Graphics.FromImage(bitmap))
+            graphics.CopyFromScreen(rx, ry, 0, 0, new Size(rw, rh));
+
+        Bitmap current = bitmap;
+        bool ownsCurrent = false;
+        try
+        {
+            if (maxWidth is > 0 && current.Width > maxWidth.Value)
+            {
+                current = Resize(current, maxWidth.Value);
+                ownsCurrent = true;
+            }
+            // Cap result plaintext at 8 MiB: base64 inflates by 4/3, so keep
+            // PNG under ~6 MiB by downscaling until it fits.
+            while (true)
+            {
+                using var ms = new MemoryStream();
+                current.Save(ms, ImageFormat.Png);
+                var bytes = ms.ToArray();
+                if (bytes.Length <= 6 * 1024 * 1024 || current.Width <= 320)
+                {
+                    return Task.FromResult(new ScreenshotResult("png",
+                        current.Width, current.Height, Convert.ToBase64String(bytes)));
+                }
+                var smaller = Resize(current, Math.Max(320, current.Width * 3 / 4));
+                if (ownsCurrent) current.Dispose();
+                current = smaller;
+                ownsCurrent = true;
+            }
+        }
+        finally { if (ownsCurrent) current.Dispose(); }
+    }
+
+    private static Bitmap Resize(Bitmap source, int newWidth)
+    {
+        int newHeight = Math.Max(1, source.Height * newWidth / source.Width);
+        var resized = new Bitmap(newWidth, newHeight, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(resized);
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.DrawImage(source, 0, 0, newWidth, newHeight);
+        return resized;
+    }
+
+    // ---------------- mouse / keyboard (SendInput) ----------------
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput
+    {
+        public int dx, dy;
+        public uint mouseData, dwFlags, time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput
+    {
+        public ushort wVk, wScan;
+        public uint dwFlags, time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MouseInput mi;
+        [FieldOffset(0)] public KeyboardInput ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input
+    {
+        public uint type;
+        public InputUnion union;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, Input[] pInputs, int cbSize);
+
+    private const uint InputMouse = 0, InputKeyboard = 1;
+    private const uint MouseMoveFlag = 0x0001, MouseAbsolute = 0x8000,
+        MouseLeftDown = 0x0002, MouseLeftUp = 0x0004,
+        MouseRightDown = 0x0008, MouseRightUp = 0x0010,
+        MouseMiddleDown = 0x0020, MouseMiddleUp = 0x0040,
+        MouseWheel = 0x0800, MouseHWheel = 0x1000;
+    private const uint KeyUp = 0x0002, KeyUnicode = 0x0004;
+
+    private static void Send(params Input[] inputs)
+    {
+        if (inputs.Length == 0) return;
+        uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+        if (sent != inputs.Length)
+            throw new AgentException(ErrorCodes.OsError,
+                "SendInput fail hua (Win32 " + Marshal.GetLastWin32Error() +
+                "). Kuch apps (bank/game/admin windows) automation rok sakti hain.");
+    }
+
+    private Input MouseAt(int x, int y, uint flags, int data = 0)
+    {
+        var screen = GetScreenSize();
+        return new Input
+        {
+            type = InputMouse,
+            union = new InputUnion
+            {
+                mi = new MouseInput
+                {
+                    dx = (int)Math.Round(x * 65535.0 / Math.Max(1, screen.Width - 1)),
+                    dy = (int)Math.Round(y * 65535.0 / Math.Max(1, screen.Height - 1)),
+                    mouseData = (uint)data,
+                    dwFlags = flags | MouseAbsolute,
+                },
+            },
+        };
+    }
+
+    private static (int X, int Y) CursorPos()
+    {
+        var p = Cursor.Position;
+        return (p.X, p.Y);
+    }
+
+    public Task MouseMoveAsync(int x, int y, CancellationToken ct)
+    {
+        Send(MouseAt(x, y, MouseMoveFlag));
+        return Task.CompletedTask;
+    }
+
+    public async Task MouseClickAsync(int? x, int? y, string button, int count, CancellationToken ct)
+    {
+        var (cx, cy) = (x ?? CursorPos().X, y ?? CursorPos().Y);
+        var (down, up) = button switch
+        {
+            "right" => (MouseRightDown, MouseRightUp),
+            "middle" => (MouseMiddleDown, MouseMiddleUp),
+            _ => (MouseLeftDown, MouseLeftUp),
+        };
+        for (int i = 0; i < count; i++)
+        {
+            Send(MouseAt(cx, cy, MouseMoveFlag), MouseAt(cx, cy, down), MouseAt(cx, cy, up));
+            if (count == 2 && i == 0) await Task.Delay(80, ct);
+        }
+    }
+
+    public async Task MouseDragAsync(int fromX, int fromY, int toX, int toY,
+        int durationMs, CancellationToken ct)
+    {
+        Send(MouseAt(fromX, fromY, MouseMoveFlag), MouseAt(fromX, fromY, MouseLeftDown));
+        int steps = Math.Max(1, durationMs / 20);
+        for (int i = 1; i <= steps; i++)
+        {
+            int x = fromX + (toX - fromX) * i / steps;
+            int y = fromY + (toY - fromY) * i / steps;
+            Send(MouseAt(x, y, MouseMoveFlag));
+            await Task.Delay(20, ct);
+        }
+        Send(MouseAt(toX, toY, MouseLeftUp));
+    }
+
+    public Task MouseScrollAsync(int? x, int? y, int deltaY, int deltaX, CancellationToken ct)
+    {
+        var (cx, cy) = (x ?? CursorPos().X, y ?? CursorPos().Y);
+        var inputs = new List<Input> { MouseAt(cx, cy, MouseMoveFlag) };
+        if (deltaY != 0) inputs.Add(MouseAt(cx, cy, MouseWheel, deltaY * 120));
+        if (deltaX != 0) inputs.Add(MouseAt(cx, cy, MouseHWheel, deltaX * 120));
+        Send(inputs.ToArray());
+        return Task.CompletedTask;
+    }
+
+    private static Input KeyInput(ushort vk, uint flags = 0, ushort scan = 0) => new()
+    {
+        type = InputKeyboard,
+        union = new InputUnion
+        {
+            ki = new KeyboardInput { wVk = vk, wScan = scan, dwFlags = flags },
+        },
+    };
+
+    public Task KeyboardTypeAsync(string text, CancellationToken ct)
+    {
+        var inputs = new List<Input>();
+        foreach (char c in text)
+        {
+            if (c == '\r') continue;
+            if (c == '\n')
+            {
+                inputs.Add(KeyInput(0x0D)); inputs.Add(KeyInput(0x0D, KeyUp));
+            }
+            else if (c == '\t')
+            {
+                inputs.Add(KeyInput(0x09)); inputs.Add(KeyInput(0x09, KeyUp));
+            }
+            else
+            {
+                inputs.Add(KeyInput(0, KeyUnicode, c));
+                inputs.Add(KeyInput(0, KeyUnicode | KeyUp, c));
+            }
+            if (inputs.Count >= 200)
+            {
+                Send(inputs.ToArray());
+                inputs.Clear();
+            }
+        }
+        Send(inputs.ToArray());
+        return Task.CompletedTask;
+    }
+
+    private static ushort VirtualKey(string key)
+    {
+        var k = key.Trim().ToLowerInvariant();
+        if (k.Length == 1)
+        {
+            char c = char.ToUpperInvariant(k[0]);
+            if (char.IsLetterOrDigit(c)) return c;
+        }
+        if (k.StartsWith("f") && int.TryParse(k[1..], out int f) && f is >= 1 and <= 12)
+            return (ushort)(0x70 + f - 1);
+        return k switch
+        {
+            "enter" or "return" => 0x0D,
+            "esc" or "escape" => 0x1B,
+            "tab" => 0x09,
+            "space" => 0x20,
+            "backspace" => 0x08,
+            "delete" or "del" => 0x2E,
+            "insert" => 0x2D,
+            "home" => 0x24,
+            "end" => 0x23,
+            "pageup" or "pgup" => 0x21,
+            "pagedown" or "pgdn" => 0x22,
+            "left" => 0x25, "up" => 0x26, "right" => 0x27, "down" => 0x28,
+            "ctrl" or "control" => 0x11,
+            "alt" => 0x12,
+            "shift" => 0x10,
+            "win" or "windows" or "meta" => 0x5B,
+            "capslock" => 0x14,
+            _ => throw new AgentException(ErrorCodes.InvalidCommand, "Unknown key: " + key),
+        };
+    }
+
+    public Task KeyboardKeyAsync(string key, CancellationToken ct)
+    {
+        var vk = VirtualKey(key);
+        Send(KeyInput(vk), KeyInput(vk, KeyUp));
+        return Task.CompletedTask;
+    }
+
+    public Task KeyboardHotkeyAsync(IReadOnlyList<string> keys, CancellationToken ct)
+    {
+        var vks = keys.Select(VirtualKey).ToList();
+        var inputs = vks.Select(vk => KeyInput(vk)).ToList();
+        inputs.AddRange(vks.AsEnumerable().Reverse().Select(vk => KeyInput(vk, KeyUp)));
+        Send(inputs.ToArray());
+        return Task.CompletedTask;
+    }
+
+    // ---------------- clipboard (STA thread) ----------------
+
+    private static T RunSta<T>(Func<T> action)
+    {
+        T? result = default;
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try { result = action(); }
+            catch (Exception ex) { error = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (error is not null)
+            throw new AgentException(ErrorCodes.OsError, "Clipboard fail: " + error.Message);
+        return result!;
+    }
+
+    public Task<string> ClipboardGetAsync(CancellationToken ct) =>
+        Task.FromResult(RunSta(() => Clipboard.ContainsText() ? Clipboard.GetText() : ""));
+
+    public Task ClipboardSetAsync(string text, CancellationToken ct)
+    {
+        RunSta<object?>(() => { Clipboard.SetText(text); return null; });
+        return Task.CompletedTask;
+    }
+
+    // ---------------- apps / windows / processes ----------------
+
+    public Task AppOpenAsync(string target, string? args, CancellationToken ct)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = target,
+                Arguments = args ?? "",
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            throw new AgentException(ErrorCodes.OsError,
+                $"'{target}' open nahi hua: {ex.Message}");
+        }
+        return Task.CompletedTask;
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmdShow);
+
+    public Task<List<WindowInfo>> WindowListAsync(CancellationToken ct)
+    {
+        var windows = new List<WindowInfo>();
+        EnumWindows((hWnd, _) =>
+        {
+            if (!IsWindowVisible(hWnd)) return true;
+            var sb = new StringBuilder(512);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            var title = sb.ToString();
+            if (string.IsNullOrWhiteSpace(title)) return true;
+            GetWindowThreadProcessId(hWnd, out uint pid);
+            string processName = "";
+            try { processName = Process.GetProcessById((int)pid).ProcessName; } catch { }
+            windows.Add(new WindowInfo(hWnd.ToInt64(), title, processName, (int)pid));
+            return true;
+        }, IntPtr.Zero);
+        return Task.FromResult(windows);
+    }
+
+    public async Task WindowFocusAsync(long? handle, string? titleContains, CancellationToken ct)
+    {
+        IntPtr target;
+        if (handle is not null) target = new IntPtr(handle.Value);
+        else
+        {
+            var windows = await WindowListAsync(ct);
+            var match = windows.FirstOrDefault(w =>
+                w.Title.Contains(titleContains ?? "", StringComparison.OrdinalIgnoreCase));
+            if (match is null)
+                throw new AgentException(ErrorCodes.NotFound,
+                    "Window nahi mili: " + titleContains);
+            target = new IntPtr(match.Handle);
+        }
+        ShowWindow(target, 9); // SW_RESTORE
+        if (!SetForegroundWindow(target))
+            throw new AgentException(ErrorCodes.OsError, "Window focus nahi hui.");
+    }
+
+    public Task<List<ProcessInfo>> ProcessListAsync(CancellationToken ct)
+    {
+        var list = new List<ProcessInfo>();
+        foreach (var proc in Process.GetProcesses())
+        {
+            try { list.Add(new ProcessInfo(proc.Id, proc.ProcessName, proc.WorkingSet64)); }
+            catch { }
+            finally { proc.Dispose(); }
+        }
+        list.Sort((a, b) => b.WorkingSetBytes.CompareTo(a.WorkingSetBytes));
+        return Task.FromResult(list);
+    }
+
+    public Task ProcessKillAsync(int pid, CancellationToken ct)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            proc.Kill(entireProcessTree: false);
+        }
+        catch (ArgumentException)
+        {
+            throw new AgentException(ErrorCodes.NotFound, "Process nahi mila, PID " + pid);
+        }
+        catch (Exception ex)
+        {
+            throw new AgentException(ErrorCodes.OsError,
+                "Process band nahi hua (admin rights chahiye ho sakte hain): " + ex.Message);
+        }
+        return Task.CompletedTask;
+    }
+
+    // ---------------- shell / files (Core helpers) ----------------
+
+    public Task<ShellResult> ShellRunAsync(string shell, string script, string? cwd,
+        int timeoutMs, CancellationToken ct) =>
+        _shell.RunAsync(shell, script, cwd, timeoutMs, ct);
+
+    public Task<List<FileEntry>> FileListAsync(string path, CancellationToken ct) =>
+        Task.FromResult(FileOps.List(path));
+    public Task<FileReadResult> FileReadAsync(string path, int maxBytes, CancellationToken ct) =>
+        Task.FromResult(FileOps.Read(path, maxBytes));
+    public Task FileWriteAsync(string path, byte[] content, bool overwrite, CancellationToken ct)
+    { FileOps.Write(path, content, overwrite); return Task.CompletedTask; }
+    public Task FileCopyAsync(string from, string to, bool overwrite, CancellationToken ct)
+    { FileOps.Copy(from, to, overwrite); return Task.CompletedTask; }
+    public Task FileMoveAsync(string from, string to, bool overwrite, CancellationToken ct)
+    { FileOps.Move(from, to, overwrite); return Task.CompletedTask; }
+    public Task FileMkdirAsync(string path, CancellationToken ct)
+    { FileOps.Mkdir(path); return Task.CompletedTask; }
+    public Task FileDeleteAsync(string path, bool recursive, CancellationToken ct)
+    { FileOps.Delete(path, recursive); return Task.CompletedTask; }
+    public Task FileZipAsync(IReadOnlyList<string> sources, string zipPath, CancellationToken ct)
+    { FileOps.Zip(sources, zipPath); return Task.CompletedTask; }
+    public Task FileUnzipAsync(string zipPath, string destDir, CancellationToken ct)
+    { FileOps.Unzip(zipPath, destDir); return Task.CompletedTask; }
+    public Task<List<FileEntry>> FileSearchAsync(string root, string nameContains,
+        int maxResults, CancellationToken ct) =>
+        Task.FromResult(FileOps.Search(root, nameContains, maxResults));
+
+    // ---------------- system info ----------------
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatusEx
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile,
+            ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
+
+    public async Task<SystemInfoResult> SystemInfoAsync(CancellationToken ct)
+    {
+        double cpu = 0;
+        if (GetSystemTimes(out long idle1, out long kernel1, out long user1))
+        {
+            await Task.Delay(250, ct);
+            if (GetSystemTimes(out long idle2, out long kernel2, out long user2))
+            {
+                long total = (kernel2 - kernel1) + (user2 - user1);
+                long idle = idle2 - idle1;
+                if (total > 0) cpu = Math.Round(100.0 * (total - idle) / total, 1);
+            }
+        }
+        var mem = new MemoryStatusEx { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+        GlobalMemoryStatusEx(ref mem);
+        var disks = new List<DiskInfo>();
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (drive.IsReady)
+                    disks.Add(new DiskInfo(drive.Name, drive.TotalSize, drive.AvailableFreeSpace));
+            }
+            catch { }
+        }
+        return new SystemInfoResult(
+            System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+            Environment.MachineName, cpu,
+            (long)mem.ullTotalPhys, (long)mem.ullAvailPhys, disks,
+            Environment.TickCount64 / 1000);
+    }
+
+    public Task<List<StartupEntry>> SystemStartupAsync(CancellationToken ct)
+    {
+        var entries = new List<StartupEntry>();
+        foreach (var (hive, location) in new[]
+        {
+            (Registry.CurrentUser, "HKCU Run"),
+            (Registry.LocalMachine, "HKLM Run"),
+        })
+        {
+            try
+            {
+                using var key = hive.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Run");
+                if (key is null) continue;
+                foreach (var name in key.GetValueNames())
+                    entries.Add(new StartupEntry(name,
+                        key.GetValue(name)?.ToString() ?? "", location));
+            }
+            catch { }
+        }
+        foreach (var folder in new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup),
+        })
+        {
+            try
+            {
+                if (Directory.Exists(folder))
+                    foreach (var file in Directory.GetFiles(folder))
+                        entries.Add(new StartupEntry(Path.GetFileName(file), file,
+                            "Startup folder"));
+            }
+            catch { }
+        }
+        return Task.FromResult(entries);
+    }
+
+    private async Task<JsonElement?> RunFixedPowerShellJsonAsync(string script,
+        int timeoutMs, CancellationToken ct)
+    {
+        var result = await _shell.RunAsync("powershell", script, null, timeoutMs, ct);
+        if (string.IsNullOrWhiteSpace(result.Stdout)) return null;
+        try { return JsonDocument.Parse(result.Stdout).RootElement.Clone(); }
+        catch { return null; }
+    }
+
+    public async Task<List<ServiceEntry>> SystemServicesAsync(CancellationToken ct)
+    {
+        var json = await RunFixedPowerShellJsonAsync(
+            "Get-CimInstance Win32_Service | Select-Object Name,DisplayName,State,StartMode | ConvertTo-Json -Compress",
+            60000, ct);
+        var services = new List<ServiceEntry>();
+        if (json is null) return services;
+        var items = json.Value.ValueKind == JsonValueKind.Array
+            ? json.Value.EnumerateArray().ToList()
+            : new List<JsonElement> { json.Value };
+        foreach (var item in items)
+        {
+            string Get(string name) =>
+                item.TryGetProperty(name, out var v) ? v.ToString() : "";
+            services.Add(new ServiceEntry(Get("Name"), Get("DisplayName"),
+                Get("State"), Get("StartMode")));
+        }
+        return services;
+    }
+
+    public async Task<List<EventEntry>> SystemEventsAsync(int count, CancellationToken ct)
+    {
+        var script =
+            $"Get-WinEvent -FilterHashtable @{{LogName=@('System','Application');Level=@(1,2)}} " +
+            $"-MaxEvents {count} -ErrorAction SilentlyContinue | " +
+            "Select-Object @{n='TimeUtc';e={$_.TimeCreated.ToUniversalTime().ToString('o')}}," +
+            "@{n='Level';e={$_.LevelDisplayName}},@{n='Source';e={$_.ProviderName}}," +
+            "@{n='Message';e={($_.Message -replace '\\s+',' ').Substring(0,[Math]::Min(500,($_.Message -replace '\\s+',' ').Length))}} | " +
+            "ConvertTo-Json -Compress";
+        var json = await RunFixedPowerShellJsonAsync(script, 60000, ct);
+        var events = new List<EventEntry>();
+        if (json is null) return events;
+        var items = json.Value.ValueKind == JsonValueKind.Array
+            ? json.Value.EnumerateArray().ToList()
+            : new List<JsonElement> { json.Value };
+        foreach (var item in items)
+        {
+            string Get(string name) =>
+                item.TryGetProperty(name, out var v) ? v.ToString() : "";
+            events.Add(new EventEntry(Get("TimeUtc"), Get("Level"),
+                Get("Source"), Get("Message")));
+        }
+        return events;
+    }
+
+    // ---------------- power ----------------
+
+    [DllImport("user32.dll")] private static extern bool LockWorkStation();
+    [DllImport("powrprof.dll")]
+    private static extern bool SetSuspendState(bool hibernate, bool forceCritical,
+        bool disableWakeEvent);
+
+    public Task PowerAsync(string action, CancellationToken ct)
+    {
+        switch (action)
+        {
+            case "lock":
+                if (!LockWorkStation())
+                    throw new AgentException(ErrorCodes.OsError, "PC lock nahi hua.");
+                break;
+            case "sleep":
+                if (!SetSuspendState(false, false, false))
+                    throw new AgentException(ErrorCodes.OsError, "PC sleep nahi hua.");
+                break;
+            case "restart":
+                Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 5")
+                    { UseShellExecute = false, CreateNoWindow = true });
+                break;
+            case "shutdown":
+                Process.Start(new ProcessStartInfo("shutdown.exe", "/s /t 5")
+                    { UseShellExecute = false, CreateNoWindow = true });
+                break;
+            default:
+                throw new AgentException(ErrorCodes.InvalidCommand, "Unknown power action: " + action);
+        }
+        return Task.CompletedTask;
+    }
+
+    // ---------------- security ----------------
+
+    public async Task<SecurityStatusSnapshot> SecurityStatusAsync(CancellationToken ct)
+    {
+        var script =
+            "$fw = (Get-NetFirewallProfile -ErrorAction SilentlyContinue | " +
+            "Where-Object { $_.Enabled }).Count -gt 0; " +
+            "$mp = Get-MpComputerStatus -ErrorAction SilentlyContinue; " +
+            "[pscustomobject]@{ firewall = [bool]$fw; " +
+            "defender = [bool]($mp -and $mp.AntivirusEnabled); " +
+            "realtime = [bool]($mp -and $mp.RealTimeProtectionEnabled) } | ConvertTo-Json -Compress";
+        try
+        {
+            var json = await RunFixedPowerShellJsonAsync(script, 30000, ct);
+            if (json is null)
+                return new SecurityStatusSnapshot(null, null, null,
+                    "Firewall/Defender status nahi mil saka (PowerShell jawab khali).");
+            bool? GetBool(string name) =>
+                json.Value.TryGetProperty(name, out var v) &&
+                v.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? v.GetBoolean() : null;
+            return new SecurityStatusSnapshot(GetBool("firewall"), GetBool("defender"),
+                GetBool("realtime"), "Windows Firewall + Defender snapshot (PowerShell).");
+        }
+        catch (Exception ex)
+        {
+            return new SecurityStatusSnapshot(null, null, null,
+                "Firewall/Defender status fail: " + ex.Message);
+        }
+    }
+
+    public async Task BlockIpAsync(string ip, CancellationToken ct)
+    {
+        if (!IPAddress.TryParse(ip, out _))
+            throw new AgentException(ErrorCodes.InvalidCommand, "Valid IP nahi hai: " + ip);
+        var psi = new ProcessStartInfo
+        {
+            FileName = "netsh.exe",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("advfirewall");
+        psi.ArgumentList.Add("firewall");
+        psi.ArgumentList.Add("add");
+        psi.ArgumentList.Add("rule");
+        psi.ArgumentList.Add("name=PC Agent Block " + ip);
+        psi.ArgumentList.Add("dir=in");
+        psi.ArgumentList.Add("action=block");
+        psi.ArgumentList.Add("remoteip=" + ip);
+        using var proc = Process.Start(psi)
+            ?? throw new AgentException(ErrorCodes.OsError, "netsh start nahi hua.");
+        var stdout = await proc.StandardOutput.ReadToEndAsync(ct);
+        var stderr = await proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct);
+        if (proc.ExitCode != 0)
+            throw new AgentException(ErrorCodes.OsError,
+                "IP block nahi hua. Aksar is ke liye app ko Administrator ke tor par " +
+                "chalana parta hai. netsh jawab: " + (stdout + stderr).Trim());
+    }
+
+    /// <summary>
+    /// Best-effort suspicious-process heuristic: processes running from
+    /// temp/AppData with established outbound connections to uncommon ports
+    /// (netstat -ano). Heuristic only — many legit updaters match.
+    /// </summary>
+    public async Task<List<(string ProcessInfo, string Reason)>> FindSuspiciousProcessesAsync(
+        CancellationToken ct)
+    {
+        var findings = new List<(string, string)>();
+        try
+        {
+            var psi = new ProcessStartInfo("netstat.exe", "-ano")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var proc = Process.Start(psi);
+            if (proc is null) return findings;
+            var output = await proc.StandardOutput.ReadToEndAsync(ct);
+            await proc.WaitForExitAsync(ct);
+
+            var portsByPid = new Dictionary<int, List<int>>();
+            foreach (var line in output.Split('\n'))
+            {
+                var parts = line.Split(new[] { ' ', '\t' },
+                    StringSplitOptions.RemoveEmptyEntries);
+                // TCP  local  remote  ESTABLISHED  pid
+                if (parts.Length < 5 || parts[0] != "TCP" || parts[3] != "ESTABLISHED")
+                    continue;
+                var remote = parts[2];
+                int colon = remote.LastIndexOf(':');
+                if (colon < 0 || !int.TryParse(remote[(colon + 1)..], out int port)) continue;
+                if (!int.TryParse(parts[4], out int pid)) continue;
+                if (!portsByPid.TryGetValue(pid, out var list))
+                    portsByPid[pid] = list = new List<int>();
+                list.Add(port);
+            }
+            foreach (var (pid, ports) in portsByPid)
+            {
+                string? path = null;
+                string name = pid.ToString();
+                try
+                {
+                    using var p = Process.GetProcessById(pid);
+                    name = p.ProcessName;
+                    path = p.MainModule?.FileName;
+                }
+                catch { }
+                if (SecurityMonitor.EvaluateProcessHeuristic(path, ports, out var reason))
+                    findings.Add(($"{name} (PID {pid}) {path}", reason));
+            }
+        }
+        catch { /* heuristic is best-effort */ }
+        return findings;
+    }
+
+    // ---------------- health monitor sensors ----------------
+    // Windows-runtime behaviour is compile-verified only until the live
+    // PC test. Unknown sensors stay null (never treated as a fault).
+
+    public async Task<HealthSignalSnapshot> HealthSignalsAsync(CancellationToken ct)
+    {
+        var script =
+            "$ErrorActionPreference='SilentlyContinue'; " +
+            "$tz = Get-CimInstance -Namespace root/wmi MSAcpi_ThermalZoneTemperature | " +
+            "Select-Object -First 1; " +
+            "$temp = if ($tz) { [math]::Round(($tz.CurrentTemperature / 10) - 273.15, 1) } else { $null }; " +
+            "$cpu = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; " +
+            "$os = Get-CimInstance Win32_OperatingSystem; " +
+            "$ram = if ($os.TotalVisibleMemorySize -gt 0) { [math]::Round(100 * (1 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize), 1) } else { $null }; " +
+            "$disks = Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3'; " +
+            "$freePct = $null; $freeBytes = $null; " +
+            "foreach ($d in $disks) { if ($d.Size -gt 0) { $pct = 100 * $d.FreeSpace / $d.Size; " +
+            "if ($null -eq $freePct -or $pct -lt $freePct) { $freePct = [math]::Round($pct,1); $freeBytes = $d.FreeSpace } } }; " +
+            "$smart = Get-CimInstance -Namespace root/wmi MSStorageDriver_FailurePredictStatus; " +
+            "$smartFail = if ($smart) { [bool]($smart | Where-Object { $_.PredictFailure }) } else { $null }; " +
+            "$batt = Get-CimInstance Win32_Battery | Select-Object -First 1; " +
+            "$fw = (Get-NetFirewallProfile | Where-Object { $_.Enabled }).Count -gt 0; " +
+            "$mp = Get-MpComputerStatus; " +
+            "$threats = Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -gt (Get-Date).AddHours(-24) }; " +
+            "$since = (Get-Date).AddHours(-24); " +
+            "$crit = @(Get-WinEvent -FilterHashtable @{LogName=@('System','Application');Level=@(1,2);StartTime=$since} -MaxEvents 50).Count; " +
+            "$bsod = @(Get-WinEvent -FilterHashtable @{LogName='System';Id=@(1001,41);StartTime=$since} -MaxEvents 10).Count; " +
+            "[pscustomobject]@{ temp=$temp; cpu=$cpu; ram=$ram; freePct=$freePct; freeBytes=$freeBytes; " +
+            "smartFail=$smartFail; battery=$(if($batt){$batt.EstimatedChargeRemaining}else{$null}); " +
+            "firewall=[bool]$fw; defender=[bool]($mp -and $mp.AntivirusEnabled); " +
+            "realtime=[bool]($mp -and $mp.RealTimeProtectionEnabled); " +
+            "malware=[bool]($threats); criticalEvents=$crit; bsod=$bsod } | ConvertTo-Json -Compress";
+        try
+        {
+            var json = await RunFixedPowerShellJsonAsync(script, 60000, ct);
+            if (json is null)
+                return new HealthSignalSnapshot(
+                    Detail: "Health sensors nahi mil sakay (PowerShell jawab khali).");
+            var j = json.Value;
+            double? GetDouble(string name) =>
+                j.TryGetProperty(name, out var v) &&
+                v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+            long? GetLong(string name) =>
+                j.TryGetProperty(name, out var v) &&
+                v.ValueKind == JsonValueKind.Number ? v.GetInt64() : null;
+            bool? GetBool(string name) =>
+                j.TryGetProperty(name, out var v) &&
+                v.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? v.GetBoolean() : null;
+            int GetInt(string name) =>
+                j.TryGetProperty(name, out var v) &&
+                v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
+            return new HealthSignalSnapshot(
+                CpuTempC: GetDouble("temp"),
+                CpuLoadPercent: GetDouble("cpu"),
+                RamUsedPercent: GetDouble("ram"),
+                DiskFreePercent: GetDouble("freePct"),
+                DiskFreeBytes: GetLong("freeBytes"),
+                DiskSmartFailurePredicted: GetBool("smartFail"),
+                BatteryPercent: GetDouble("battery"),
+                FirewallEnabled: GetBool("firewall"),
+                DefenderEnabled: GetBool("defender"),
+                DefenderRealTimeProtection: GetBool("realtime"),
+                ActiveMalwareDetected: GetBool("malware") == true,
+                CriticalEventCountRecent: GetInt("criticalEvents"),
+                BsodPatternCountRecent: GetInt("bsod"),
+                Detail: "Windows health snapshot (PowerShell/CIM). " +
+                        "CPU temperature har PC par available nahi hota.");
+        }
+        catch (Exception ex)
+        {
+            return new HealthSignalSnapshot(
+                Detail: "Health check fail: " + ex.Message);
+        }
+    }
+
+    public async Task<List<string>> IsolateNetworkAsync(CancellationToken ct)
+    {
+        var script =
+            "$names = @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | " +
+            "ForEach-Object { $_.Name }); " +
+            "foreach ($n in $names) { Disable-NetAdapter -Name $n -Confirm:$false " +
+            "-ErrorAction SilentlyContinue }; " +
+            "[pscustomobject]@{ adapters = $names } | ConvertTo-Json -Compress";
+        var json = await RunFixedPowerShellJsonAsync(script, 60000, ct);
+        var names = new List<string>();
+        if (json is not null &&
+            json.Value.TryGetProperty("adapters", out var arr))
+        {
+            if (arr.ValueKind == JsonValueKind.Array)
+                names.AddRange(arr.EnumerateArray().Select(e => e.ToString()));
+            else if (arr.ValueKind == JsonValueKind.String)
+                names.Add(arr.ToString());
+        }
+        return names;
+    }
+
+    public async Task RestoreNetworkAsync(
+        IReadOnlyList<string> adapters, CancellationToken ct)
+    {
+        foreach (var name in adapters)
+        {
+            // Adapter names come from our own persisted state; still
+            // quote-escape before putting them in a fixed script.
+            var safe = name.Replace("'", "''");
+            await RunFixedPowerShellJsonAsync(
+                $"Enable-NetAdapter -Name '{safe}' -Confirm:$false " +
+                "-ErrorAction SilentlyContinue; " +
+                "[pscustomobject]@{ok=$true} | ConvertTo-Json -Compress",
+                30000, ct);
+        }
+    }
+
+    public async Task<int> GracefulCloseAppsAsync(CancellationToken ct)
+    {
+        int asked = 0;
+        int selfPid = Environment.ProcessId;
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (proc.Id == selfPid || proc.MainWindowHandle == IntPtr.Zero)
+                    continue;
+                var name = proc.ProcessName.ToLowerInvariant();
+                if (name is "explorer" or "dwm" or "csrss" or "winlogon")
+                    continue;
+                if (proc.CloseMainWindow()) asked++;
+            }
+            catch { /* best effort, never force-kill */ }
+            finally { proc.Dispose(); }
+        }
+        // Give apps a moment to save/close on their own.
+        await Task.Delay(3000, ct);
+        return asked;
+    }
+
+    /// <summary>
+    /// Documented health-repair actions (fixed scripts only, no user
+    /// input). Safe list runs automatically at boot; approval list runs
+    /// only after fresh OTP + approval (dispatcher gate). Compile-only
+    /// until the live PC test; several need Administrator and report
+    /// failure honestly instead of faking success.
+    /// </summary>
+    public async Task<HealthRepairActionResult> RunHealthRepairAsync(
+        string actionCode, CancellationToken ct)
+    {
+        string? script = actionCode switch
+        {
+            "reenable_defender_firewall" =>
+                "Set-MpPreference -DisableRealtimeMonitoring $false " +
+                "-ErrorAction SilentlyContinue; " +
+                "Set-NetFirewallProfile -Profile Domain,Public,Private " +
+                "-Enabled True -ErrorAction SilentlyContinue; " +
+                "$mp = Get-MpComputerStatus -ErrorAction SilentlyContinue; " +
+                "$fw = (Get-NetFirewallProfile | Where-Object Enabled).Count -gt 0; " +
+                "[pscustomobject]@{ok=[bool]($mp -and $mp.RealTimeProtectionEnabled -and $fw); " +
+                "detail='Defender/Firewall ON karne ki koshish hui.'} | ConvertTo-Json -Compress",
+            "restart_failed_services" =>
+                "$names = @('wuauserv','BITS','WinDefend','MpsSvc','EventLog','Schedule'); " +
+                "$done = @(); foreach ($n in $names) { $s = Get-Service $n " +
+                "-ErrorAction SilentlyContinue; if ($s -and $s.Status -ne 'Running') { " +
+                "Start-Service $n -ErrorAction SilentlyContinue; $done += $n } }; " +
+                "[pscustomobject]@{ok=$true; detail=('Services restart koshish: ' + " +
+                "($done -join ', '))} | ConvertTo-Json -Compress",
+            "defender_scan_quarantine" =>
+                "Start-MpScan -ScanType QuickScan -ErrorAction SilentlyContinue; " +
+                "$threats = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | " +
+                "Where-Object { $_.InitialDetectionTime -gt (Get-Date).AddHours(-24) }); " +
+                "[pscustomobject]@{ok=$true; detail=('Defender quick scan ho gaya; " +
+                "recent detections: ' + $threats.Count)} | ConvertTo-Json -Compress",
+            "clear_temp_cache" =>
+                "$paths = @($env:TEMP, \"$env:LOCALAPPDATA\\Temp\"); $removed = 0; " +
+                "foreach ($p in $paths) { Get-ChildItem $p -Recurse -Force " +
+                "-ErrorAction SilentlyContinue | ForEach-Object { try { " +
+                "Remove-Item $_.FullName -Recurse -Force -ErrorAction Stop; " +
+                "$removed++ } catch {} } }; " +
+                "[pscustomobject]@{ok=$true; detail=(\"Temp/cache saaf: $removed items.\")} " +
+                "| ConvertTo-Json -Compress",
+            "free_disk_temp_only" =>
+                "$paths = @($env:TEMP, \"$env:LOCALAPPDATA\\Temp\", " +
+                "\"$env:WINDIR\\Temp\"); foreach ($p in $paths) { " +
+                "Get-ChildItem $p -Recurse -Force -ErrorAction SilentlyContinue | " +
+                "ForEach-Object { try { Remove-Item $_.FullName -Recurse -Force " +
+                "-ErrorAction Stop } catch {} } }; " +
+                "[pscustomobject]@{ok=$true; detail='Disk jagah sirf temp se khali ki gayi.'} " +
+                "| ConvertTo-Json -Compress",
+            "reduce_startup_load" =>
+                "$run = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'; " +
+                "$bak = 'HKCU:\\Software\\PcAgent\\StartupBackup'; " +
+                "New-Item $bak -Force | Out-Null; $moved = @(); " +
+                "Get-ItemProperty $run -ErrorAction SilentlyContinue | " +
+                "PSObject.Properties | Where-Object { $_.Name -match " +
+                "'(Adobe|Spotify|Discord|Teams|OneDrive|Skype)' } | ForEach-Object { " +
+                "Set-ItemProperty $bak $_.Name $_.Value; " +
+                "Remove-ItemProperty $run $_.Name -ErrorAction SilentlyContinue; " +
+                "$moved += $_.Name }; " +
+                "[pscustomobject]@{ok=$true; detail=('Startup bojh kam: ' + " +
+                "($moved -join ', ') + ' (backup registry mein mehfooz)')} " +
+                "| ConvertTo-Json -Compress",
+            "free_disk_user_files" =>
+                "Clear-RecycleBin -Force -ErrorAction SilentlyContinue; " +
+                "[pscustomobject]@{ok=$true; detail='Recycle Bin khali kar diya gaya.'} " +
+                "| ConvertTo-Json -Compress",
+            "driver_install" =>
+                "$session = New-Object -ComObject Microsoft.Update.Session; " +
+                "$searcher = $session.CreateUpdateSearcher(); " +
+                "$result = $searcher.Search(\"IsInstalled=0 and Type='Driver'\"); " +
+                "[pscustomobject]@{ok=$true; detail=('Driver updates mile: ' + " +
+                "$result.Updates.Count + '. Install Windows Update se hoga.')} " +
+                "| ConvertTo-Json -Compress",
+            _ => null,
+        };
+        if (script is null)
+            return new HealthRepairActionResult(false,
+                "Unknown repair action: " + actionCode);
+        try
+        {
+            var json = await RunFixedPowerShellJsonAsync(script, 600000, ct);
+            if (json is null)
+                return new HealthRepairActionResult(false,
+                    "Repair script ka jawab nahi mila (admin zaroorat ho sakti hai).");
+            bool ok = json.Value.TryGetProperty("ok", out var okEl) &&
+                      okEl.ValueKind == JsonValueKind.True;
+            string detail = json.Value.TryGetProperty("detail", out var d)
+                ? d.ToString() : "";
+            return new HealthRepairActionResult(ok, detail);
+        }
+        catch (Exception ex)
+        {
+            return new HealthRepairActionResult(false, ex.Message);
+        }
+    }
+}

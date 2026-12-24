@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>PcAgent.Tests</RootNamespace>
+    <!-- No xUnit/NuGet: hand-rolled console test runner, builds offline. -->
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PcAgent.Core\PcAgent.Core.csproj" />
+  </ItemGroup>
+</Project>

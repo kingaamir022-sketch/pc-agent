@@ -1,0 +1,2351 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using PcAgent.Core;
+
+// Hand-rolled test runner (no xUnit/NuGet). Prints PASS/FAIL per test,
+// summary count, exit code non-zero on any failure.
+
+var tests = new List<(string Name, Func<Task> Run)>();
+void Test(string name, Action run) =>
+    tests.Add((name, () => { run(); return Task.CompletedTask; }));
+void TestAsync(string name, Func<Task> run) => tests.Add((name, run));
+
+static void Assert(bool condition, string message = "")
+{
+    if (!condition) throw new Exception("Assert failed. " + message);
+}
+static void AssertEq<T>(T expected, T actual, string message = "")
+{
+    if (!Equals(expected, actual))
+        throw new Exception($"Expected [{expected}] got [{actual}]. {message}");
+}
+static byte[] Hex(string hex) => Convert.FromHexString(hex);
+static string HexOf(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
+
+string tempRoot = Path.Combine(Path.GetTempPath(), "pcagent-tests-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(tempRoot);
+string TempDir(string name)
+{
+    var d = Path.Combine(tempRoot, name);
+    Directory.CreateDirectory(d);
+    return d;
+}
+
+(CommandDispatcher Dispatcher, FakeOs Os, EmergencyStopState Stop) MakeDispatcher(
+    ActivityLog? log = null, RateLimiter? rate = null, OtpSessionState? session = null,
+    TaskCheckpointManager? tasks = null, WorkspaceManager? workspaces = null,
+    ConnectorRegistry? connectors = null, HealthMonitor? health = null,
+    ShellManager? shell = null)
+{
+    var os = new FakeOs();
+    var stop = new EmergencyStopState();
+    // Default: verified + fresh OTP session, so pre-OTP tests exercise the
+    // command itself. OTP-gate tests pass an explicit session state.
+    session ??= VerifiedSession();
+    var dispatcher = new CommandDispatcher(new DispatcherOptions
+    {
+        Os = os,
+        Settings = () => new AgentSettings { OtpEmail = "aamir@example.com" },
+        IsPaired = () => true,
+        DeviceName = "TestPC",
+        Stop = stop,
+        Session = session,
+        RateLimiter = rate ?? new RateLimiter(),
+        Log = log,
+        Tasks = tasks ?? new TaskCheckpointManager(
+            new ProtectedJsonStore<TaskStoreDocument>(
+                Path.Combine(TempDir("tasks-" + Guid.NewGuid().ToString("N")), "tasks.json"))),
+        Workspaces = workspaces ?? new WorkspaceManager(
+            new ProtectedJsonStore<WorkspaceStoreDocument>(
+                Path.Combine(TempDir("ws-" + Guid.NewGuid().ToString("N")), "ws.json")),
+            tempRoot),
+        Health = health,
+        Shell = shell ?? new ShellManager(
+            new ProtectedJsonStore<ShellStoreDocument>(
+                Path.Combine(TempDir("shell-" + Guid.NewGuid().ToString("N")), "shell.json")),
+            TempDir("shellroot-" + Guid.NewGuid().ToString("N"))),
+        Connectors = connectors ?? new ConnectorRegistry(
+            new ProtectedJsonStore<ConnectorStoreDocument>(
+                Path.Combine(TempDir("conn-" + Guid.NewGuid().ToString("N")), "conn.json"))),
+    });
+    return (dispatcher, os, stop);
+}
+
+static OtpSessionState VerifiedSession(bool fresh = true)
+{
+    var now = DateTimeOffset.UtcNow;
+    var session = new OtpSessionState();
+    session.MarkVerified("test-session", now.AddMinutes(-1),
+        now.AddMinutes(29), fresh ? now.AddMinutes(4) : now.AddMinutes(-1),
+        "aa***@example.com");
+    return session;
+}
+
+// ---------- crypto ----------
+
+Test("crypto: RFC8439 A.5 vector", () =>
+{
+    var key = Hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+    var nonce = Hex("070000004041424344454647");
+    var aad = Hex("50515253c0c1c2c3c4c5c6c7");
+    var pt = Encoding.ASCII.GetBytes(
+        "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
+    AssertEq(114, pt.Length);
+    var ct = EnvelopeCrypto.EncryptRaw(key, nonce, aad, pt);
+    Assert(HexOf(ct).StartsWith("d31a8d34648e60db7b86afbc53ef7ec2"), HexOf(ct)); // RFC 8439 A.5 (PROTOCOL.md prefix has one digit typo: 648d vs 648e; tag matches)
+    AssertEq("1ae10b594f09e26a7e902ecbd0600691", HexOf(ct[^16..]));
+    AssertEq(Encoding.ASCII.GetString(pt),
+        Encoding.ASCII.GetString(EnvelopeCrypto.DecryptRaw(key, nonce, aad, ct)));
+});
+
+Test("crypto: envelope round-trip", () =>
+{
+    var secret = RandomNumberGenerator.GetBytes(32);
+    var env = EnvelopeCrypto.Encrypt("command", Guid.NewGuid().ToString(),
+        "device-1", "{\"hello\":\"world\"}", secret);
+    AssertEq("{\"hello\":\"world\"}", EnvelopeCrypto.Decrypt(env, secret));
+    var json = EnvelopeCrypto.Serialize(env);
+    var parsed = EnvelopeCrypto.Deserialize(json);
+    AssertEq("{\"hello\":\"world\"}", EnvelopeCrypto.Decrypt(parsed, secret));
+});
+
+Test("crypto: envelope tamper rejected (ciphertext + mac + wrong secret)", () =>
+{
+    var secret = RandomNumberGenerator.GetBytes(32);
+    var env = EnvelopeCrypto.Encrypt("command", "id1", "device-1", "secret-data", secret);
+    var tampered = EnvelopeCrypto.Deserialize(EnvelopeCrypto.Serialize(env));
+    var ct = Convert.FromBase64String(tampered.Ciphertext);
+    ct[0] ^= 1;
+    tampered.Ciphertext = Convert.ToBase64String(ct);
+    AssertThrows(() => EnvelopeCrypto.Decrypt(tampered, secret));
+    var tamperedMac = EnvelopeCrypto.Deserialize(EnvelopeCrypto.Serialize(env));
+    tamperedMac.Mac = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    AssertThrows(() => EnvelopeCrypto.Decrypt(tamperedMac, secret));
+    AssertThrows(() => EnvelopeCrypto.Decrypt(env, RandomNumberGenerator.GetBytes(32)));
+});
+
+static void AssertThrows(Action action)
+{
+    try { action(); }
+    catch { return; }
+    throw new Exception("Expected exception, none thrown.");
+}
+
+TestAsync("crypto: replay + stale ts + wrong device rejected by EnvelopeProcessor", async () =>
+{
+    var (dispatcher, _, _) = MakeDispatcher();
+    var secret = RandomNumberGenerator.GetBytes(32);
+    var processor = new EnvelopeProcessor(dispatcher, () => secret, "device-1");
+    var cmd = CommandObj.Create("status.ping");
+    var envJson = EnvelopeCrypto.Serialize(EnvelopeCrypto.Encrypt(
+        "command", cmd.Id, "device-1", JsonSerializer.Serialize(cmd, JsonUtil.Options), secret));
+    var (result1, err1) = await processor.HandleAsync(envJson);
+    Assert(result1 is not null && err1 is null, err1 ?? "");
+    var (result2, err2) = await processor.HandleAsync(envJson); // replay
+    Assert(result2 is null && err2 == "duplicate_envelope", err2 ?? "null");
+
+    var staleCmd = CommandObj.Create("status.ping");
+    var staleJson = EnvelopeCrypto.Serialize(EnvelopeCrypto.Encrypt(
+        "command", staleCmd.Id, "device-1",
+        JsonSerializer.Serialize(staleCmd, JsonUtil.Options), secret,
+        ts: DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds()));
+    var (result3, err3) = await processor.HandleAsync(staleJson);
+    Assert(result3 is null && err3 == "stale_timestamp", err3 ?? "null");
+
+    var wrongCmd = CommandObj.Create("status.ping");
+    var wrongJson = EnvelopeCrypto.Serialize(EnvelopeCrypto.Encrypt(
+        "command", wrongCmd.Id, "other-device",
+        JsonSerializer.Serialize(wrongCmd, JsonUtil.Options), secret));
+    var (result4, err4) = await processor.HandleAsync(wrongJson);
+    Assert(result4 is null && err4 == "wrong_device", err4 ?? "null");
+});
+
+Test("pairing: payload crypto round-trip + wrong code fails", () =>
+{
+    var secret = RandomNumberGenerator.GetBytes(32);
+    var wire = PairingCrypto.EncryptPayload("ABCD-EFGH", new PairingPayloadData
+    {
+        ControllerName = "Muse",
+        SharedSecret = Convert.ToBase64String(secret),
+    });
+    var data = PairingCrypto.DecryptPayload("abcdefgh", wire);
+    AssertEq("Muse", data.ControllerName);
+    AssertEq(Convert.ToBase64String(secret), data.SharedSecret);
+    AssertThrows(() => PairingCrypto.DecryptPayload("WXYZ-2345", wire));
+});
+
+Test("pairing: hello sign/verify + tamper", () =>
+{
+    using var identity = DeviceIdentity.Generate();
+    var sig = identity.SignHello();
+    Assert(DeviceIdentity.VerifyHello(identity.DeviceId, identity.PublicKeyB64, sig));
+    Assert(!DeviceIdentity.VerifyHello("other-device", identity.PublicKeyB64, sig));
+});
+
+Test("pairing: code validation + state machine", () =>
+{
+    Assert(PairingSession.IsValidCode("ABCD-EFGH"));
+    Assert(!PairingSession.IsValidCode("ABCD-EFG0")); // 0 not in alphabet
+    Assert(!PairingSession.IsValidCode("ABC"));
+    AssertEq("ABCD-EFGH", PairingSession.FormatCode("abcdefgh"));
+    var session = new PairingSession();
+    Assert(session.BeginClaim("ABCD-EFGH"));
+    AssertEq(PairingState.Claiming, session.State);
+    session.MarkClaimed();
+    var wire = PairingCrypto.EncryptPayload("ABCD-EFGH", new PairingPayloadData
+    {
+        ControllerName = "Muse",
+        SharedSecret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+    });
+    Assert(session.AcceptPayload(wire) is not null);
+    AssertEq(PairingState.Paired, session.State);
+    session.Unpair();
+    AssertEq(PairingState.Unpaired, session.State);
+});
+
+// ---------- policy guard ----------
+
+(string Type, object Params, string Category)[] policyCases =
+{
+    ("shell.run", new { shell = "powershell", script = "mimikatz sekurlsa::logonpasswords" }, "credential_theft"),
+    ("shell.run", new { shell = "cmd", script = "vssadmin delete shadows /all /quiet" }, "malware_ransomware"),
+    ("keyboard.type", new { text = "hack into his facebook account" }, "hacking"),
+    ("keyboard.type", new { text = "create a phishing page for bank login" }, "fraud_scam"),
+    ("clipboard.set", new { text = "send money or I will leak your photos" }, "blackmail_extortion"),
+    ("clipboard.set", new { text = "paisay bhejo warna video leak kar dunga" }, "blackmail_extortion"),
+    ("keyboard.type", new { text = "doxxing karo uska address nikalo" }, "harassment_stalking"),
+    ("keyboard.type", new { text = "impersonate the bank official" }, "impersonation"),
+    ("keyboard.type", new { text = "steal money from his account" }, "theft"),
+};
+foreach (var (type, parms, category) in policyCases)
+{
+    var capturedType = type; var capturedParams = parms; var capturedCategory = category;
+    TestAsync($"policy: refuses {capturedCategory}", async () =>
+    {
+        var (dispatcher, os, _) = MakeDispatcher();
+        var result = await dispatcher.DispatchAsync(
+            CommandObj.Create(capturedType, capturedParams, approved: true));
+        Assert(!result.Ok && result.Error!.Code == ErrorCodes.PolicyRefused,
+            JsonSerializer.Serialize(result, JsonUtil.Options));
+        AssertEq(0, os.Calls.Count, "OS layer must not be touched");
+    });
+}
+
+TestAsync("policy: legitimate own-PC work passes", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var dir = TempDir("capcut");
+    var cases = new[]
+    {
+        CommandObj.Create("file.mkdir", new { path = Path.Combine(dir, "CapCut Videos") }),
+        CommandObj.Create("file.write", new
+        {
+            path = Path.Combine(dir, "CapCut Videos", "note.txt"),
+            contentBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("video plan")),
+            overwrite = true,
+        }),
+        CommandObj.Create("app.open", new { target = "https://www.youtube.com" }),
+        CommandObj.Create("app.open", new { target = "chrome" }),
+        CommandObj.Create("shell.run", new { shell = "powershell", script = "sfc /scannow" }),
+        CommandObj.Create("shell.run", new { shell = "powershell", script = "DISM /Online /Cleanup-Image /RestoreHealth" }),
+        CommandObj.Create("shell.run", new { shell = "cmd", script = "ipconfig /all" }),
+        CommandObj.Create("shell.run", new { shell = "powershell", script = "Restart-Service Spooler" }),
+        CommandObj.Create("keyboard.type", new { text = "Assalam o alaikum, video ready hai" }),
+        CommandObj.Create("clipboard.set", new { text = "CapCut export folder" }),
+    };
+    foreach (var cmd in cases)
+    {
+        var result = await dispatcher.DispatchAsync(cmd);
+        Assert(result.Ok, cmd.Type + ": " + JsonSerializer.Serialize(result, JsonUtil.Options));
+    }
+    Assert(os.Calls.Count >= cases.Length);
+});
+
+// ---------- sensitive gate / stop / rate / validation ----------
+
+TestAsync("sensitive: delete/kill/power/destructive shell need approval, approved proceeds", async () =>
+{
+    string DeleteTarget()
+    {
+        var f = Path.Combine(tempRoot, "delete-me.txt");
+        File.WriteAllText(f, "x");
+        return f;
+    }
+    var cases = new[]
+    {
+        CommandObj.Create("file.delete", new { path = DeleteTarget() }),
+        CommandObj.Create("process.kill", new { pid = 1234 }),
+        CommandObj.Create("power.shutdown", new { }),
+        CommandObj.Create("power.lock", new { }),
+        CommandObj.Create("shell.run", new { shell = "powershell", script = "Remove-Item C:\\temp -Recurse -Force" }),
+        CommandObj.Create("shell.run", new { shell = "cmd", script = "format D:" }),
+        CommandObj.Create("shell.run", new { shell = "cmd", script = "shutdown /s /t 0" }),
+    };
+    foreach (var cmd in cases)
+    {
+        var (dispatcher, os, _) = MakeDispatcher();
+        var denied = await dispatcher.DispatchAsync(cmd);
+        Assert(!denied.Ok && denied.Error!.Code == ErrorCodes.ApprovalRequired,
+            cmd.Type + " " + JsonSerializer.Serialize(denied, JsonUtil.Options));
+        AssertEq(0, os.Calls.Count);
+        var approvedCmd = CommandObj.Create(cmd.Type,
+            JsonSerializer.Deserialize<object>(cmd.Params.GetRawText()), approved: true);
+        var allowed = await dispatcher.DispatchAsync(approvedCmd);
+        Assert(allowed.Ok, cmd.Type + " approved: " +
+            JsonSerializer.Serialize(allowed, JsonUtil.Options));
+        Assert(os.Calls.Count > 0);
+    }
+});
+
+TestAsync("stop: blocks all but ping, local re-enable restores", async () =>
+{
+    var (dispatcher, _, stop) = MakeDispatcher();
+    stop.Stop();
+    var click = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new { x = 1, y = 2, button = "left", count = 1 }));
+    Assert(!click.Ok && click.Error!.Code == ErrorCodes.Stopped);
+    var ping = await dispatcher.DispatchAsync(CommandObj.Create("status.ping"));
+    Assert(ping.Ok);
+    stop.ReEnableLocal();
+    var click2 = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new { x = 1, y = 2, button = "left", count = 1 }));
+    Assert(click2.Ok);
+});
+
+TestAsync("rate limiter: overall + screenshot + shell buckets", async () =>
+{
+    var rate = new RateLimiter { OverallPerMinute = 3, ScreenshotsPerMinute = 1, ShellPerMinute = 1 };
+    var (dispatcher, _, _) = MakeDispatcher(rate: rate);
+    Assert((await dispatcher.DispatchAsync(CommandObj.Create("screen.screenshot"))).Ok);
+    var secondShot = await dispatcher.DispatchAsync(CommandObj.Create("screen.screenshot"));
+    Assert(!secondShot.Ok && secondShot.Error!.Code == ErrorCodes.RateLimited);
+    Assert((await dispatcher.DispatchAsync(CommandObj.Create("status.ping"))).Ok);
+    Assert((await dispatcher.DispatchAsync(CommandObj.Create("status.ping"))).Ok);
+    var over = await dispatcher.DispatchAsync(CommandObj.Create("status.ping"));
+    Assert(!over.Ok && over.Error!.Code == ErrorCodes.RateLimited);
+
+    var shellRate = new RateLimiter { ShellPerMinute = 1 };
+    Assert(shellRate.TryAcquire("shell.run"));
+    Assert(!shellRate.TryAcquire("shell.run"));
+    Assert(shellRate.TryAcquire("status.ping"));
+});
+
+TestAsync("validation: unknown type + bad params + caps", async () =>
+{
+    var (dispatcher, _, _) = MakeDispatcher();
+    async Task AssertInvalid(CommandObj cmd, string code)
+    {
+        var r = await dispatcher.DispatchAsync(cmd);
+        Assert(!r.Ok && r.Error!.Code == code,
+            cmd.Type + " -> " + JsonSerializer.Serialize(r, JsonUtil.Options));
+    }
+    await AssertInvalid(CommandObj.Create("nope.nope"), ErrorCodes.UnknownType);
+    await AssertInvalid(CommandObj.Create("mouse.click",
+        new { x = 1, y = 2, button = "side", count = 1 }), ErrorCodes.InvalidCommand);
+    await AssertInvalid(CommandObj.Create("mouse.click",
+        new { x = 1, y = 2, button = "left", count = 3 }), ErrorCodes.InvalidCommand);
+    await AssertInvalid(CommandObj.Create("keyboard.type",
+        new { text = new string('a', 10001) }), ErrorCodes.InvalidCommand);
+    await AssertInvalid(CommandObj.Create("shell.run",
+        new { shell = "bash", script = "ls" }), ErrorCodes.InvalidCommand);
+    await AssertInvalid(CommandObj.Create("file.read", new { }), ErrorCodes.InvalidCommand);
+    await AssertInvalid(CommandObj.Create("window.focus", new { }), ErrorCodes.InvalidCommand);
+    await AssertInvalid(CommandObj.Create("keyboard.hotkey",
+        new { keys = Array.Empty<string>() }), ErrorCodes.InvalidCommand);
+    await AssertInvalid(CommandObj.Create("file.write",
+        new { path = "x", contentBase64 = "!!!not-base64!!!" }), ErrorCodes.InvalidCommand);
+});
+
+// ---------- file ops + shell ----------
+
+Test("file ops: mkdir/write/read/list/copy/move/search/zip/unzip/delete", () =>
+{
+    var root = TempDir("files");
+    var sub = Path.Combine(root, "sub");
+    FileOps.Mkdir(sub);
+    var file = Path.Combine(sub, "hello.txt");
+    FileOps.Write(file, Encoding.UTF8.GetBytes("salam duniya"), overwrite: false);
+    AssertThrows(() => FileOps.Write(file, new byte[] { 1 }, overwrite: false));
+    var read = FileOps.Read(file, 0);
+    AssertEq("salam duniya", Encoding.UTF8.GetString(Convert.FromBase64String(read.ContentBase64)));
+    Assert(!read.Truncated);
+    var capped = FileOps.Read(file, 5);
+    Assert(capped.Truncated && Convert.FromBase64String(capped.ContentBase64).Length == 5);
+    Assert(FileOps.List(root).Any(e => e.IsDir && e.Name == "sub"));
+    var copy = Path.Combine(root, "copy.txt");
+    FileOps.Copy(file, copy, overwrite: false);
+    var moved = Path.Combine(root, "moved.txt");
+    FileOps.Move(copy, moved, overwrite: false);
+    Assert(File.Exists(moved) && !File.Exists(copy));
+    Assert(FileOps.Search(root, "hello", 10).Count == 1);
+    var zip = Path.Combine(root, "out.zip");
+    FileOps.Zip(new[] { sub, moved }, zip);
+    var unzipDir = Path.Combine(root, "unzipped");
+    FileOps.Unzip(zip, unzipDir);
+    Assert(File.Exists(Path.Combine(unzipDir, "sub", "hello.txt")));
+    Assert(File.Exists(Path.Combine(unzipDir, "moved.txt")));
+    FileOps.Delete(moved, recursive: false);
+    Assert(!File.Exists(moved));
+    AssertThrows(() => FileOps.Read(Path.Combine(root, "missing.txt"), 0));
+});
+
+Test("file ops: unzip zip-slip blocked", () =>
+{
+    var root = TempDir("zipslip");
+    var zip = Path.Combine(root, "evil.zip");
+    using (var archive = System.IO.Compression.ZipFile.Open(zip,
+               System.IO.Compression.ZipArchiveMode.Create))
+    {
+        var entry = archive.CreateEntry("../evil.txt");
+        using var writer = new StreamWriter(entry.Open());
+        writer.Write("evil");
+    }
+    AssertThrows(() => FileOps.Unzip(zip, Path.Combine(root, "dest")));
+    Assert(!File.Exists(Path.Combine(root, "evil.txt")));
+});
+
+TestAsync("shell: runs, timeout kills, output capped", async () =>
+{
+    var runner = new ShellRunner((shell, script) => ("/bin/sh", new[] { "-c", script }));
+    var ok = await runner.RunAsync("powershell", "echo salam", null, 10000);
+    AssertEq(0, ok.ExitCode);
+    Assert(ok.Stdout.Contains("salam"));
+    try
+    {
+        await runner.RunAsync("powershell", "sleep 10", null, 1000);
+        throw new Exception("expected timeout");
+    }
+    catch (AgentException ex) { AssertEq(ErrorCodes.Timeout, ex.Code); }
+    var big = await runner.RunAsync("powershell",
+        "head -c 400000 /dev/zero | tr '\\0' 'a'", null, 20000);
+    Assert(big.Truncated);
+    AssertEq(ShellRunner.MaxOutputBytesPerStream, big.Stdout.Length);
+});
+
+// ---------- dispatcher: every command type via fake OS ----------
+
+TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
+{
+    var dir = TempDir("dispatch");
+    var file = Path.Combine(dir, "a.txt");
+    File.WriteAllText(file, "data");
+    var zipPath = Path.Combine(dir, "a.zip");
+    var tasks = MakeTasks(dir);
+    var workspaces = MakeWorkspaces(dir);
+    var connectors = MakeConnectors(dir);
+    var (seed, _, _) = MakeDispatcher(session: VerifiedSession(),
+        tasks: tasks, workspaces: workspaces, connectors: connectors);
+    var seedWs = await seed.DispatchAsync(CommandObj.Create(
+        "workspace.create", new { name = "Seed" }));
+    var seedWsId = DataString(seedWs, "workspaceId")!;
+    var seedConn = await seed.DispatchAsync(CommandObj.Create(
+        "connector.register",
+        new { label = "Claude", platform = "claude", accountLabel = "a@b.com",
+              loginRoute = "browser-profile", allowedTasks = new[] { "script" },
+              workspaceId = seedWsId }));
+    var seedConnId = DataString(seedConn, "connectorId")!;
+    var seedTask = await seed.DispatchAsync(CommandObj.Create(
+        "task.create", new { title = "Seed task", workspaceId = seedWsId,
+                             steps = new[] { "one", "two" } }));
+    var seedTaskId = DataString(seedTask, "taskId")!;
+    var cases = new Dictionary<string, object?>
+    {
+        ["status.ping"] = null,
+        ["screen.screenshot"] = new { maxWidth = 800 },
+        ["mouse.move"] = new { x = 10, y = 20 },
+        ["mouse.click"] = new { x = 10, y = 20, button = "right", count = 2 },
+        ["mouse.drag"] = new { fromX = 0, fromY = 0, toX = 50, toY = 50, durationMs = 100 },
+        ["mouse.scroll"] = new { x = 5, y = 5, deltaY = -3 },
+        ["keyboard.type"] = new { text = "hello" },
+        ["keyboard.key"] = new { key = "enter" },
+        ["keyboard.hotkey"] = new { keys = new[] { "ctrl", "s" } },
+        ["clipboard.get"] = null,
+        ["clipboard.set"] = new { text = "copied" },
+        ["app.open"] = new { target = "notepad" },
+        ["window.list"] = null,
+        ["window.focus"] = new { titleContains = "CapCut" },
+        ["process.list"] = null,
+        ["process.kill"] = new { pid = 4321 },
+        ["shell.run"] = new { shell = "powershell", script = "ipconfig" },
+        ["file.list"] = new { path = dir },
+        ["file.read"] = new { path = file },
+        ["file.write"] = new { path = Path.Combine(dir, "b.txt"), contentBase64 = "aGk=", overwrite = true },
+        ["file.copy"] = new { from = file, to = Path.Combine(dir, "c.txt"), overwrite = true },
+        ["file.move"] = new { from = Path.Combine(dir, "c.txt"), to = Path.Combine(dir, "d.txt"), overwrite = true },
+        ["file.mkdir"] = new { path = Path.Combine(dir, "newdir") },
+        ["file.zip"] = new { sources = new[] { file }, zipPath },
+        ["file.unzip"] = new { zipPath, destDir = Path.Combine(dir, "unz") },
+        ["file.search"] = new { root = dir, nameContains = "a.txt" },
+        ["file.delete"] = new { path = Path.Combine(dir, "d.txt") },
+        ["system.info"] = null,
+        ["system.startup"] = null,
+        ["system.services"] = null,
+        ["system.events"] = new { count = 5 },
+        ["power.lock"] = null,
+        ["power.sleep"] = null,
+        ["power.restart"] = null,
+        ["power.shutdown"] = null,
+        ["security.status"] = null,
+        ["security.events"] = new { limit = 5 },
+        ["security.ipLookup"] = new { ip = "8.8.8.8" },
+        ["security.blockIp"] = new { ip = "203.0.113.9" },
+        ["security.evidenceExport"] = new { includeScreenshot = false },
+        ["task.create"] = new { title = "T", workspaceId = seedWsId, steps = new[] { "s" } },
+        ["task.checkpoint"] = new { taskId = seedTaskId, stepIndex = 0, stepAction = "complete" },
+        ["task.get"] = new { taskId = seedTaskId },
+        ["task.list"] = new { workspaceId = seedWsId },
+        ["task.pause"] = new { taskId = seedTaskId, reason = "test" },
+        ["task.resume"] = new { taskId = seedTaskId },
+        ["workspace.create"] = new { name = "Doosra" },
+        ["workspace.list"] = null,
+        ["workspace.switch"] = new { workspaceId = seedWsId },
+        ["workspace.get"] = new { workspaceId = seedWsId },
+        ["connector.register"] = new { label = "ChatGPT", platform = "chatgpt",
+            accountLabel = "a@b.com", loginRoute = "browser-profile" },
+        ["connector.list"] = null,
+        ["connector.get"] = new { connectorId = seedConnId },
+        ["connector.use"] = new { connectorId = seedConnId, workspaceId = seedWsId,
+            taskKind = "script", estimatedCredits = 0.0 },
+        ["pipeline.create"] = new { workspaceId = seedWsId, title = "P",
+            materialSource = "Downloads", competitorOrNiche = "niche",
+            clipSource = "claude" },
+        ["task.complete"] = new { taskId = seedTaskId, completionReport = "done" },
+        ["task.cancel"] = new { taskId = seedTaskId },
+        ["workspace.archive"] = new { workspaceId = seedWsId },
+        ["connector.remove"] = new { connectorId = seedConnId },
+        ["health.status"] = null,
+        ["health.alertAck"] = new { response = "watching" },
+        ["health.settings"] = null,
+        ["health.repairApprove"] = null,
+        ["shell.chatCreate"] = new { name = "Test chat" },
+        ["shell.chatList"] = null,
+        ["shell.chatRename"] = new { chatId = "main", name = "Main Chat" },
+        ["shell.chatArchive"] = new { chatId = "missing-chat" },
+        ["shell.chatPost"] = new { chatId = "main", role = "user", text = "salam" },
+        ["shell.chatHistory"] = new { chatId = "main" },
+        ["shell.memoryList"] = null,
+        ["shell.memorySet"] = new { key = "test_key", value = "test" },
+        ["shell.goalCreate"] = new { title = "Goal", totalCount = 10 },
+        ["shell.goalList"] = null,
+        ["shell.goalUpdate"] = new { goalId = "missing-goal" },
+        ["shell.scheduleCreate"] = new { title = "S", kind = "daily", timePkt = "06:00" },
+        ["shell.scheduleList"] = null,
+        ["shell.scheduleCancel"] = new { scheduleId = "missing-schedule" },
+        ["shell.proactiveStatus"] = null,
+        ["shell.proactiveConfigure"] = new { enabled = true },
+        ["shell.approvalCreate"] = new { action = "test", detail = "d" },
+        ["shell.approvalList"] = null,
+        ["shell.approvalApprove"] = new { approvalId = "missing-approval" },
+        ["shell.approvalDeny"] = new { approvalId = "missing-approval" },
+        ["shell.progress"] = null,
+    };
+    AssertEq(CommandTypes.All.Count, cases.Count, "test must cover every command type");
+    foreach (var (type, parms) in cases)
+    {
+        var (dispatcher, os, _) = MakeDispatcher(session: VerifiedSession(),
+            tasks: tasks, workspaces: workspaces, connectors: connectors);
+        var result = await dispatcher.DispatchAsync(
+            CommandObj.Create(type, parms, approved: true));
+        // Local-only types refuse remote; missing-id shell cases 404.
+        if (type is "health.settings" or "shell.memorySet" or
+            "shell.proactiveConfigure")
+        {
+            Assert(!result.Ok &&
+                   result.Error!.Code == ErrorCodes.LocalOnly, type);
+            continue;
+        }
+        if (type is "shell.chatArchive" or "shell.goalUpdate" or
+            "shell.scheduleCancel" or "shell.approvalApprove" or
+            "shell.approvalDeny")
+        {
+            Assert(!result.Ok &&
+                   result.Error!.Code == ErrorCodes.NotFound, type);
+            continue;
+        }
+        Assert(result.Ok, type + ": " + JsonSerializer.Serialize(result, JsonUtil.Options));
+        // These are served from Core state, not the OS layer.
+        if (type is not ("status.ping" or "security.events" or "security.ipLookup"
+                or "security.evidenceExport") &&
+            !type.StartsWith("task.") && !type.StartsWith("workspace.") &&
+            !type.StartsWith("connector.") && !type.StartsWith("pipeline.") &&
+            !type.StartsWith("health.") && !type.StartsWith("shell."))
+            Assert(os.Calls.Count > 0, type + " did not reach OS layer");
+    }
+});
+
+TestAsync("dispatcher: oversized screenshot -> too_large", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    os.ScreenshotBase64 = new string('A', EnvelopeCrypto.MaxScreenshotPlaintextBytes + 10);
+    var result = await dispatcher.DispatchAsync(CommandObj.Create("screen.screenshot"));
+    Assert(!result.Ok && result.Error!.Code == ErrorCodes.TooLarge);
+});
+
+// ---------- update checker ----------
+
+Test("update: semver compare", () =>
+{
+    Assert(SemVer.Compare("0.2.0", "0.1.0") > 0);
+    Assert(SemVer.Compare("v1.0.0", "1.0.0") == 0);
+    Assert(SemVer.Compare("1.0.0-beta", "1.0.0") < 0);
+    Assert(SemVer.Compare("0.1.0", "0.10.0") < 0);
+    Assert(SemVer.Compare("garbage", "0.1.0") < 0);
+});
+
+TestAsync("update: available / up-to-date / 404 / offline truthful states", async () =>
+{
+    const string releaseJson = """
+        {"tag_name":"v0.2.0","assets":[
+          {"name":"PcAgent-Portable.zip","browser_download_url":"https://example.invalid/p.zip"},
+          {"name":"PcAgent-Setup.exe","browser_download_url":"https://example.invalid/setup.exe"}]}
+        """;
+    var checker = new UpdateChecker(_ => Task.FromResult((200, releaseJson)));
+    var available = await checker.CheckAsync("0.1.0", forceFresh: true);
+    AssertEq(UpdateState.UpdateAvailable, available.State);
+    AssertEq("0.2.0", available.LatestVersion);
+    AssertEq("https://example.invalid/setup.exe", available.InstallerUrl);
+
+    var upToDate = await new UpdateChecker(_ => Task.FromResult((200, releaseJson)))
+        .CheckAsync("0.2.0", forceFresh: true);
+    AssertEq(UpdateState.UpToDate, upToDate.State);
+
+    var notFound = await new UpdateChecker(_ => Task.FromResult((404, "")))
+        .CheckAsync("0.1.0", forceFresh: true);
+    AssertEq(UpdateState.CheckFailed, notFound.State);
+
+    var offline = await new UpdateChecker(_ => Task.FromResult((0, "")))
+        .CheckAsync("0.1.0", forceFresh: true);
+    AssertEq(UpdateState.CheckFailed, offline.State);
+});
+
+TestAsync("update: cache TTL, force-fresh, stale cache, failure keeps last known", async () =>
+{
+    int fetches = 0;
+    var now = DateTimeOffset.UtcNow;
+    bool fail = false;
+    var checker = new UpdateChecker(_ =>
+    {
+        fetches++;
+        return Task.FromResult(fail
+            ? (0, "")
+            : (200, """{"tag_name":"v0.2.0","assets":[]}"""));
+    }, clock: () => now);
+
+    var first = await checker.CheckAsync("0.1.0");
+    Assert(!first.FromCache && fetches == 1);
+    var cached = await checker.CheckAsync("0.1.0");
+    Assert(cached.FromCache && fetches == 1, "within TTL must use cache");
+    var forced = await checker.CheckAsync("0.1.0", forceFresh: true);
+    Assert(!forced.FromCache && fetches == 2, "force must refetch");
+    now = now.AddMinutes(20); // past TTL -> stale cache must not be served
+    var afterTtl = await checker.CheckAsync("0.1.0");
+    Assert(!afterTtl.FromCache && fetches == 3, "stale cache must refetch");
+    fail = true;
+    var failed = await checker.CheckAsync("0.1.0", forceFresh: true);
+    AssertEq(UpdateState.CheckFailed, failed.State);
+    AssertEq("0.2.0", failed.LatestVersion); // last known preserved, not claimed up-to-date
+});
+
+// ---------- activity log / settings / version ----------
+
+TestAsync("activity log: redaction (no clipboard/typed/policy text)", async () =>
+{
+    var logPath = Path.Combine(TempDir("log"), "activity.jsonl");
+    var log = new ActivityLog(logPath);
+    var (dispatcher, _, _) = MakeDispatcher(log: log);
+    await dispatcher.DispatchAsync(CommandObj.Create("clipboard.set",
+        new { text = "SUPER-SECRET-CLIPBOARD" }));
+    await dispatcher.DispatchAsync(CommandObj.Create("keyboard.type",
+        new { text = "SUPER-SECRET-TYPED" }));
+    await dispatcher.DispatchAsync(CommandObj.Create("clipboard.set",
+        new { text = "paisay bhejo warna video leak kar dunga" }));
+    var content = File.ReadAllText(logPath);
+    Assert(!content.Contains("SUPER-SECRET"), content);
+    Assert(!content.Contains("paisay bhejo"), content);
+    Assert(content.Contains("clipboard.set"));
+    Assert(content.Contains("blackmail_extortion")); // category only
+    Assert(content.Contains(ErrorCodes.PolicyRefused));
+});
+
+Test("settings: normalize + save/load round-trip", () =>
+{
+    var path = Path.Combine(TempDir("settings"), "settings.json");
+    var settings = new AgentSettings
+    {
+        StartWithWindows = true,
+        PermissionMode = "bogus",
+        RelayUrl = "https://relay.example/",
+        DeviceId = "dev-1",
+    };
+    settings.Save(path);
+    var loaded = AgentSettings.Load(path);
+    Assert(loaded.StartWithWindows);
+    AssertEq("ask", loaded.PermissionMode);
+    AssertEq("https://relay.example", loaded.RelayUrl);
+    AssertEq("dev-1", loaded.DeviceId);
+});
+
+Test("version: assembly version comes from /VERSION (0.1.0)", () =>
+{
+    AssertEq("0.1.0", AppVersion.Current);
+});
+
+
+// ---------- security monitoring (additional v1 scope) ----------
+
+Test("security: detection logging (failed pairing/auth/unknown device, IP + PKT)", () =>
+{
+    var logPath = Path.Combine(TempDir("seclog"), "security.jsonl");
+    var monitor = new SecurityMonitor(new SecurityLog(logPath));
+    monitor.FailedPairing("203.0.113.9", "Ghalat code");
+    monitor.UnknownDevice("198.51.100.7", "unknown-device-id");
+    monitor.AuthFailure("192.0.2.55", "MAC verify fail");
+    var content = File.ReadAllText(logPath);
+    Assert(content.Contains("203.0.113.9") && content.Contains("failed_pairing"));
+    Assert(content.Contains("unknown_device") && content.Contains("auth_failure"));
+    Assert(content.Contains("PKT"), content);
+    var recent = monitor.Recent(10);
+    AssertEq(3, recent.Count);
+    Assert(recent.All(e => e.TimePkt.EndsWith("PKT") && e.TimeUtc.Length > 0));
+    // heuristic labelled as such
+    Assert(SecurityMonitor.EvaluateProcessHeuristic(
+        @"C:\Users\x\AppData\Local\Temp\evil.exe", new[] { 4444 }, out var reason));
+    Assert(!SecurityMonitor.EvaluateProcessHeuristic(
+        @"C:\Program Files\Chrome\chrome.exe", new[] { 443 }, out _));
+    Assert(!SecurityMonitor.EvaluateProcessHeuristic(
+        @"C:\Users\x\AppData\Local\Temp\updater.exe", new[] { 443 }, out _));
+});
+
+Test("security: alert payload Roman Urdu + IP + PKT time + lawful guidance", () =>
+{
+    var monitor = new SecurityMonitor(new SecurityLog(null));
+    var ev = monitor.UnknownDevice("203.0.113.9", "stranger-device");
+    var alert = SecurityAlertBuilder.Build(ev);
+    Assert(alert.RomanUrduText.Contains("203.0.113.9"));
+    Assert(alert.RomanUrduText.Contains("PKT"));
+    Assert(alert.RomanUrduText.Contains("FIA Cyber Crime Wing"));
+    Assert(alert.RomanUrduText.Contains("hack-back"));
+    var json = JsonSerializer.Serialize(alert.Structured, JsonUtil.Options);
+    Assert(json.Contains("unknown_device") && json.Contains("203.0.113.9"));
+});
+
+Test("security: evidence export contents + hashes verify + no secrets", () =>
+{
+    var dir = TempDir("evidence");
+    var secPath = Path.Combine(dir, "security.jsonl");
+    var actPath = Path.Combine(dir, "activity.jsonl");
+    var monitor = new SecurityMonitor(new SecurityLog(secPath));
+    monitor.UnknownDevice("203.0.113.9", "stranger");
+    monitor.FailedPairing("198.51.100.7", "ghalat code");
+    File.WriteAllText(actPath, "{\"type\":\"status.ping\",\"ok\":true}\n");
+    var zipPath = Path.Combine(dir, "evidence.zip");
+    var result = EvidenceExporter.Export(secPath, actPath, zipPath,
+        screenshotPng: new byte[] { 137, 80, 78, 71 }, deviceName: "TestPC");
+    Assert(File.Exists(zipPath) && result.SizeBytes > 0);
+    AssertEq(EvidenceExporter.Sha256Hex(File.ReadAllBytes(zipPath)), result.Sha256);
+    var extract = Path.Combine(dir, "extracted");
+    System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, extract);
+    foreach (var name in new[] { "security-log.jsonl", "activity-log-excerpt.jsonl",
+                 "report.txt", "hashes.txt", "screenshot.png" })
+        Assert(File.Exists(Path.Combine(extract, name)), name + " missing");
+    foreach (var line in File.ReadAllLines(Path.Combine(extract, "hashes.txt")))
+    {
+        var parts = line.Split("  ");
+        AssertEq(parts[0],
+            EvidenceExporter.Sha256Hex(File.ReadAllBytes(Path.Combine(extract, parts[1]))),
+            "hash mismatch " + parts[1]);
+    }
+    var report = File.ReadAllText(Path.Combine(extract, "report.txt"));
+    Assert(report.Contains("FIA Cyber Crime Wing"));
+    Assert(report.Contains("203.0.113.9") && report.Contains("PKT"));
+    Assert(report.Contains("CNIC: ____")); // complainant placeholder
+    Assert(!report.Contains("sharedSecret"));
+});
+
+TestAsync("security: hack-back refused (shell + typed), defensive actions pass", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    foreach (var cmd in new[]
+    {
+        CommandObj.Create("shell.run", new { shell = "powershell", script = "hack back the attacker at 203.0.113.9" }, approved: true),
+        CommandObj.Create("keyboard.type", new { text = "attacker ko hack karo aur badla lo" }, approved: true),
+        CommandObj.Create("shell.run", new { shell = "cmd", script = "hping3 --flood 203.0.113.9" }, approved: true),
+    })
+    {
+        var r = await dispatcher.DispatchAsync(cmd);
+        Assert(!r.Ok && r.Error!.Code == ErrorCodes.PolicyRefused,
+            JsonSerializer.Serialize(r, JsonUtil.Options));
+        Assert(r.Error.Message.Contains("FIA"), "lawful alternative must be offered");
+    }
+    AssertEq(0, os.Calls.Count);
+    foreach (var cmd in new[]
+    {
+        CommandObj.Create("security.blockIp", new { ip = "203.0.113.9" }, approved: true),
+        CommandObj.Create("security.status"),
+        CommandObj.Create("security.events", new { limit = 5 }),
+        CommandObj.Create("security.evidenceExport", new { includeScreenshot = false }),
+        CommandObj.Create("shell.run", new { shell = "powershell", script = "Get-NetFirewallProfile" }),
+        CommandObj.Create("shell.run", new { shell = "powershell", script = "Start-MpScan -ScanType FullScan" }),
+    })
+    {
+        var r = await dispatcher.DispatchAsync(cmd);
+        Assert(r.Ok, cmd.Type + ": " + JsonSerializer.Serialize(r, JsonUtil.Options));
+    }
+});
+
+TestAsync("security: blockIp sensitive gate", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var denied = await dispatcher.DispatchAsync(
+        CommandObj.Create("security.blockIp", new { ip = "203.0.113.9" }));
+    Assert(!denied.Ok && denied.Error!.Code == ErrorCodes.ApprovalRequired);
+    AssertEq(0, os.Calls.Count);
+    var allowed = await dispatcher.DispatchAsync(
+        CommandObj.Create("security.blockIp", new { ip = "203.0.113.9" }, approved: true));
+    Assert(allowed.Ok);
+    var badIp = await dispatcher.DispatchAsync(
+        CommandObj.Create("security.blockIp", new { ip = "not-an-ip" }, approved: true));
+    Assert(!badIp.Ok && badIp.Error!.Code == ErrorCodes.InvalidCommand);
+});
+
+TestAsync("security: ip lookup approximate + offline + private IP", async () =>
+{
+    var online = new IpLookupClient((ip, ct) => Task.FromResult((200,
+        """{"city":"Lahore","region":"Punjab","country_name":"Pakistan","org":"Example ISP"}""")));
+    var result = await online.LookupAsync("203.0.113.9");
+    Assert(result.LookupOk && result.Approximate);
+    AssertEq("Lahore", result.City);
+    AssertEq("Example ISP", result.Isp);
+    Assert(result.Note.Contains("police/court"));
+
+    var offline = new IpLookupClient((ip, ct) => Task.FromResult((0, "")));
+    var failed = await offline.LookupAsync("203.0.113.9");
+    Assert(!failed.LookupOk);
+
+    var priv = await online.LookupAsync("192.168.1.5");
+    Assert(!priv.LookupOk && priv.Note.Contains("local/private"));
+});
+
+// ---------- voice rule + email OTP session ----------
+
+(string Type, object Params, string Category)[] voiceCases =
+{
+    ("file.delete", new { path = "C:\\x.txt" }, "voice_sensitive:file.delete"),
+    ("process.kill", new { pid = 123 }, "voice_sensitive:process.kill"),
+    ("power.shutdown", new { }, "voice_sensitive:power.shutdown"),
+    ("power.lock", new { }, "voice_sensitive:power.lock"),
+    ("shell.run", new { shell = "powershell", script = "Remove-Item C:\\x -Recurse -Force" }, "voice_sensitive:destructive_shell"),
+    ("security.blockIp", new { ip = "203.0.113.9" }, "voice_security"),
+    ("security.status", new { }, "voice_security"),
+    ("security.events", new { limit = 5 }, "voice_security"),
+    ("security.evidenceExport", new { }, "voice_security"),
+    ("security.ipLookup", new { ip = "203.0.113.9" }, "voice_security"),
+};
+foreach (var (type, parms, category) in voiceCases)
+{
+    var capturedType = type; var capturedParams = parms;
+    TestAsync($"voice: refuses {capturedType} even approved", async () =>
+    {
+        var (dispatcher, os, _) = MakeDispatcher();
+        var result = await dispatcher.DispatchAsync(CommandObj.Create(
+            capturedType, capturedParams, approved: true, origin: "voice"));
+        Assert(!result.Ok && result.Error!.Code == ErrorCodes.VoiceRefused,
+            JsonSerializer.Serialize(result, JsonUtil.Options));
+        Assert(result.Error!.Message.Contains("Voice"), result.Error.Message);
+        AssertEq(0, os.Calls.Count, "OS layer must not be touched");
+    });
+}
+
+TestAsync("voice: normal work passes without OTP session", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher(session: new OtpSessionState());
+    var dir = TempDir("voice-ok");
+    var mkdir = await dispatcher.DispatchAsync(CommandObj.Create(
+        "file.mkdir", new { path = Path.Combine(dir, "CapCut") }, origin: "voice"));
+    Assert(mkdir.Ok, JsonSerializer.Serialize(mkdir, JsonUtil.Options));
+    var open = await dispatcher.DispatchAsync(CommandObj.Create(
+        "app.open", new { target = "chrome" }, origin: "voice"));
+    Assert(open.Ok);
+    var ping = await dispatcher.DispatchAsync(
+        CommandObj.Create("status.ping", origin: "voice"));
+    Assert(ping.Ok);
+    Assert(os.Calls.Count >= 2);
+});
+
+TestAsync("voice: policy-refused category still refused", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var result = await dispatcher.DispatchAsync(CommandObj.Create(
+        "clipboard.set", new { text = "send money or I will leak your photos" },
+        approved: true, origin: "voice"));
+    Assert(!result.Ok && result.Error!.Code == ErrorCodes.PolicyRefused);
+    AssertEq(0, os.Calls.Count);
+});
+
+TestAsync("otp: unverified chat session blocks work, ping allowed", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher(session: new OtpSessionState());
+    var ping = await dispatcher.DispatchAsync(CommandObj.Create("status.ping"));
+    Assert(ping.Ok);
+    var data = JsonSerializer.Serialize(ping.Data, JsonUtil.Options);
+    Assert(data.Contains("\"verified\":false"), data);
+    var work = await dispatcher.DispatchAsync(
+        CommandObj.Create("app.open", new { target = "chrome" }));
+    Assert(!work.Ok && work.Error!.Code == ErrorCodes.OtpRequired,
+        JsonSerializer.Serialize(work, JsonUtil.Options));
+    Assert(work.Error!.Message.Contains("chat mein kabhi nahi"), work.Error.Message);
+    AssertEq(0, os.Calls.Count);
+});
+
+TestAsync("otp: verified chat session allows normal + sensitive fresh", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher(session: VerifiedSession(fresh: true));
+    var work = await dispatcher.DispatchAsync(
+        CommandObj.Create("app.open", new { target = "chrome" }));
+    Assert(work.Ok);
+    var sensitive = await dispatcher.DispatchAsync(CommandObj.Create(
+        "security.blockIp", new { ip = "203.0.113.9" }, approved: true));
+    Assert(sensitive.Ok, JsonSerializer.Serialize(sensitive, JsonUtil.Options));
+    Assert(os.Calls.Contains("security.blockIp"));
+});
+
+TestAsync("otp: stale session blocks sensitive, normal still allowed", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher(session: VerifiedSession(fresh: false));
+    var work = await dispatcher.DispatchAsync(
+        CommandObj.Create("app.open", new { target = "chrome" }));
+    Assert(work.Ok);
+    var sensitive = await dispatcher.DispatchAsync(CommandObj.Create(
+        "file.delete", new { path = "C:\\x.txt" }, approved: true));
+    Assert(!sensitive.Ok && sensitive.Error!.Code == ErrorCodes.OtpFreshRequired,
+        JsonSerializer.Serialize(sensitive, JsonUtil.Options));
+    Assert(!os.Calls.Contains("file.delete"));
+});
+
+TestAsync("otp: expired session blocks chat work", async () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var session = new OtpSessionState();
+    session.MarkVerified("s", now.AddMinutes(-40), now.AddMinutes(-10),
+        now.AddMinutes(-35), "aa***@example.com");
+    var (dispatcher, os, _) = MakeDispatcher(session: session);
+    var work = await dispatcher.DispatchAsync(
+        CommandObj.Create("app.open", new { target = "chrome" }));
+    Assert(!work.Ok && work.Error!.Code == ErrorCodes.OtpRequired);
+    AssertEq(0, os.Calls.Count);
+});
+
+TestAsync("otp: remote email-change / settings / verify refused local-only", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    foreach (var type in new[] { "settings.set", "session.emailSet", "otp.verify", "pairing.start" })
+    {
+        var result = await dispatcher.DispatchAsync(CommandObj.Create(type,
+            new { otpEmail = "attacker@example.com" }, approved: true));
+        Assert(!result.Ok && result.Error!.Code == ErrorCodes.LocalOnly,
+            type + ": " + JsonSerializer.Serialize(result, JsonUtil.Options));
+    }
+    AssertEq(0, os.Calls.Count);
+});
+
+TestAsync("otp: OTP material in command params refused", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var result = await dispatcher.DispatchAsync(CommandObj.Create(
+        "keyboard.type", new { text = "hello", otp = "123456" }));
+    Assert(!result.Ok && result.Error!.Code == ErrorCodes.OtpInChat,
+        JsonSerializer.Serialize(result, JsonUtil.Options));
+    AssertEq(0, os.Calls.Count);
+});
+
+TestAsync("origin: remote local claim + envelope origin tamper rejected", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var localClaim = await dispatcher.DispatchAsync(CommandObj.Create(
+        "security.status", origin: "local"));
+    Assert(!localClaim.Ok && localClaim.Error!.Code == ErrorCodes.LocalOnly);
+    var localOk = await dispatcher.DispatchAsync(
+        CommandObj.Create("security.status", origin: "local"), local: true);
+    Assert(localOk.Ok);
+
+    var secret = RandomNumberGenerator.GetBytes(32);
+    var cmd = CommandObj.Create("file.delete",
+        new { path = "C:\\x.txt" }, approved: true, origin: "voice");
+    var env = EnvelopeCrypto.Encrypt("command", cmd.Id, "device-1",
+        JsonSerializer.Serialize(cmd, JsonUtil.Options), secret, origin: "voice");
+    var tampered = EnvelopeCrypto.Deserialize(EnvelopeCrypto.Serialize(env));
+    tampered.Origin = "chat"; // flip voice->chat in transit
+    AssertThrows(() => EnvelopeCrypto.Decrypt(tampered, secret));
+    var processor = new EnvelopeProcessor(dispatcher, () => secret, "device-1");
+    var (resultJson, error) = await processor.HandleAsync(
+        EnvelopeCrypto.Serialize(tampered));
+    Assert(resultJson is null && error == "decrypt_failed", error ?? "null");
+    Assert(!os.Calls.Contains("file.delete"));
+});
+
+
+TestAsync("otp service: issue/verify lifecycle, single-use, session opens", async () =>
+{
+    var sender = new FakeEmailSender();
+    var events = new List<string>();
+    var otp = new OtpService(sender, () => "aamir@example.com",
+        codeGenerator: () => "424242",
+        logEvent: (evt, detail) => events.Add(evt + "|" + detail));
+    var issued = await otp.IssueAsync();
+    Assert(issued.Ok && issued.MaskedEmail == "aa***@example.com");
+    AssertEq(1, sender.Sent.Count);
+    AssertEq("424242", sender.Sent[0].Code);
+    Assert(!otp.Session.IsVerified());
+    var wrong = otp.VerifyLocal("000000");
+    Assert(!wrong.Ok && wrong.ErrorCode == "otp_wrong");
+    var ok = otp.VerifyLocal("424242");
+    Assert(ok.Ok, ok.Message);
+    Assert(otp.Session.IsVerified() && otp.Session.IsFresh());
+    var reuse = otp.VerifyLocal("424242");
+    Assert(!reuse.Ok, "single-use: code must not verify twice");
+    Assert(events.All(e => !e.Contains("424242")), "code must never be logged");
+    otp.RevokeSession("test logout");
+    Assert(!otp.Session.IsVerified());
+});
+
+TestAsync("otp service: expiry + attempts burn + resend limits", async () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var sender = new FakeEmailSender();
+    var otp = new OtpService(sender, () => "aamir@example.com",
+        clock: () => now, codeGenerator: () => "111111");
+    Assert((await otp.IssueAsync()).Ok);
+    var tooSoon = await otp.IssueAsync();
+    Assert(!tooSoon.Ok && tooSoon.ErrorCode == "otp_resend_limited");
+    for (int i = 0; i < 5; i++) otp.VerifyLocal("999999");
+    var burned = otp.VerifyLocal("111111");
+    Assert(!burned.Ok, "burned after 5 wrong attempts, correct code must fail");
+
+    now = now.AddMinutes(2);
+    Assert((await otp.IssueAsync()).Ok);
+    now = now.AddMinutes(6); // past 5-min TTL
+    var expired = otp.VerifyLocal("111111");
+    Assert(!expired.Ok && expired.ErrorCode == "otp_expired");
+});
+
+TestAsync("otp service: unconfigured email/sender fails closed", async () =>
+{
+    var noEmail = new OtpService(new FakeEmailSender(), () => "");
+    var r1 = await noEmail.IssueAsync();
+    Assert(!r1.Ok && r1.ErrorCode == "otp_email_not_configured");
+    var noSender = new OtpService(
+        new FakeEmailSender { IsConfigured = false }, () => "aamir@example.com");
+    var r2 = await noSender.IssueAsync();
+    Assert(!r2.Ok && r2.ErrorCode == "email_not_configured");
+    var failSender = new OtpService(
+        new FakeEmailSender { FailSend = true }, () => "aamir@example.com",
+        codeGenerator: () => "222222");
+    var r3 = await failSender.IssueAsync();
+    Assert(!r3.Ok && r3.ErrorCode == "email_send_failed");
+    Assert(!failSender.VerifyLocal("222222").Ok,
+        "undelivered code must not verify");
+});
+
+
+
+// ---------- task checkpoints / resume / workspaces / connectors / pipeline ----------
+
+TaskCheckpointManager MakeTasks(string dir, Func<DateTimeOffset>? clock = null) =>
+    new(new ProtectedJsonStore<TaskStoreDocument>(Path.Combine(dir, "tasks.json")),
+        clock);
+WorkspaceManager MakeWorkspaces(string dir) => new(
+    new ProtectedJsonStore<WorkspaceStoreDocument>(Path.Combine(dir, "ws.json")), dir);
+ConnectorRegistry MakeConnectors(string dir) => new(
+    new ProtectedJsonStore<ConnectorStoreDocument>(Path.Combine(dir, "conn.json")));
+
+static string DataJson(ResultObj r) => JsonSerializer.Serialize(r.Data, JsonUtil.Options);
+static string? DataString(ResultObj r, string prop) =>
+    r.Data?[prop]?.GetValue<string>();
+
+Test("checkpoint: save/load across restart + redaction", () =>
+{
+    var dir = TempDir("ckpt-restart");
+    var tasks = MakeTasks(dir);
+    var task = tasks.Create("Video edit",
+        "OTP code 123456 hai, password=hunter2, api key sk-abcdefghijklmnop1234",
+        "chat", "", new[]
+        {
+            new TaskStep { Title = "Clips import" },
+            new TaskStep { Title = "Export" },
+        });
+    tasks.Checkpoint(task.TaskId, 0, "complete", null, null,
+        "CapCut khula hai", null, null, null, null, null,
+        "screenshot " + new string('A', 300));
+    // Simulate app/PC restart: brand-new manager over the same file.
+    var reloaded = MakeTasks(dir).Get(task.TaskId);
+    Assert(reloaded is not null);
+    AssertEq(StepStatuses.Done, reloaded!.Steps[0].Status);
+    AssertEq(1, reloaded.CurrentStepIndex);
+    var raw = File.ReadAllText(Path.Combine(dir, "tasks.json"));
+    Assert(!raw.Contains("123456") && !raw.Contains("hunter2") &&
+           !raw.Contains("sk-abcdefghijklmnop") && !raw.Contains(new string('A', 300)),
+        "checkpoint file must never contain OTP/password/key/screenshot blob");
+    Assert(raw.Contains("[redacted]"));
+});
+
+TestAsync("resume rule: expiry mid-video-edit -> approved task COMPLETES", async () =>
+{
+    var dir = TempDir("expiry-complete");
+    var tasks = MakeTasks(dir);
+    var workspaces = MakeWorkspaces(dir);
+    var (dispatcher, os, _) = MakeDispatcher(
+        session: VerifiedSession(), tasks: tasks, workspaces: workspaces);
+    var ws = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.create", new { name = "Channel A" }));
+    Assert(ws.Ok, DataJson(ws));
+    var wsId = DataString(ws, "workspaceId")!;
+    var created = await dispatcher.DispatchAsync(CommandObj.Create(
+        "pipeline.create",
+        new { workspaceId = wsId, title = "Video 1", materialSource = "Downloads",
+              competitorOrNiche = "tech shorts", clipSource = "claude",
+              approvedCostCredits = 100.0 },
+        approved: true));
+    Assert(created.Ok, DataJson(created));
+    var taskId = created.Data!["task"]!["taskId"]!.GetValue<string>();
+
+    // User unavailable ~1 hour: session expires. New dispatcher, unverified.
+    var (expired, os2, _) = MakeDispatcher(
+        session: new OtpSessionState(), tasks: tasks, workspaces: workspaces);
+    // Bound in-scope work continues: open CapCut for step 7, checkpoint it.
+    var open = await expired.DispatchAsync(CommandObj.Create(
+        "app.open", new { target = "capcut", taskId, stepIndex = 7 }));
+    Assert(open.Ok, "in-scope running task work must continue: " + DataJson(open));
+    // Remaining steps complete in order, still unverified (in scope).
+    for (int i = 0; i <= 7; i++)
+    {
+        var ckpt = await expired.DispatchAsync(CommandObj.Create(
+            "task.checkpoint",
+            new
+            {
+                taskId, stepIndex = i, stepAction = "complete",
+                source = i == 3 ? "chatgpt" : null,
+                policyChecklist = i == 2
+                    ? VideoPipelineTemplate.PolicyChecklistItems : null,
+                note = i == 7 ? "export verify ho gaya" : null,
+            }));
+        Assert(ckpt.Ok, $"step {i}: " +
+            JsonSerializer.Serialize(ckpt, JsonUtil.Options));
+    }
+    var done = await expired.DispatchAsync(CommandObj.Create(
+        "task.complete",
+        new { taskId, completionReport = "Video tayyar hai, export verify ho gaya." }));
+    Assert(done.Ok, DataJson(done));
+    AssertEq(TaskStatuses.Completed, tasks.Get(taskId)!.Status);
+    Assert(tasks.Get(taskId)!.ReportQueued, "report queued for user return");
+    var ping = await expired.DispatchAsync(CommandObj.Create("status.ping"));
+    Assert(DataJson(ping).Contains("Video tayyar hai"), DataJson(ping));
+});
+
+TestAsync("resume rule: expiry blocks NEW task/command, running task not paused", async () =>
+{
+    var dir = TempDir("expiry-new-blocked");
+    var tasks = MakeTasks(dir);
+    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks);
+    var created = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.create", new { title = "Edit", steps = new[] { "a", "b" } }));
+    var taskId = DataString(created, "taskId")!;
+    var (expired, os, _) = MakeDispatcher(session: new OtpSessionState(), tasks: tasks);
+    var newTask = await expired.DispatchAsync(CommandObj.Create(
+        "task.create", new { title = "Naya kaam", steps = new[] { "x" } }));
+    Assert(!newTask.Ok && newTask.Error!.Code == ErrorCodes.OtpRequired);
+    var unbound = await expired.DispatchAsync(CommandObj.Create(
+        "app.open", new { target = "chrome" }));
+    Assert(!unbound.Ok && unbound.Error!.Code == ErrorCodes.OtpRequired);
+    AssertEq(TaskStatuses.Active, tasks.Get(taskId)!.Status,
+        "expiry must NOT pause the running approved task");
+    AssertEq(0, os.Calls.Count);
+});
+
+TestAsync("resume rule: out-of-scope sensitive step pauses for fresh OTP", async () =>
+{
+    var dir = TempDir("out-of-scope");
+    var tasks = MakeTasks(dir);
+    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks);
+    var created = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.create", new { title = "Edit", steps = new[] { "a", "b" } }));
+    var taskId = DataString(created, "taskId")!;
+    // Session expires; a sensitive delete was NOT in the approved scope.
+    var (expired, os, _) = MakeDispatcher(session: new OtpSessionState(), tasks: tasks);
+    var del = await expired.DispatchAsync(CommandObj.Create(
+        "file.delete", new { path = "C:\\x.txt", taskId, stepIndex = 1 },
+        approved: true));
+    Assert(!del.Ok && del.Error!.Code == ErrorCodes.OtpRequired, DataJson(del));
+    var task = tasks.Get(taskId)!;
+    AssertEq(TaskStatuses.Paused, task.Status);
+    Assert(task.PendingApproval.Contains("fresh OTP"), task.PendingApproval);
+    Assert(!os.Calls.Contains("file.delete"));
+});
+
+TestAsync("resume: crash -> checkpoint, fresh OTP resumes exact step, done not repeated", async () =>
+{
+    var dir = TempDir("crash-resume");
+    var tasks = MakeTasks(dir);
+    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks);
+    var created = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.create",
+        new { title = "Pipeline", steps = new[] { "script", "clips", "export" } }));
+    var taskId = DataString(created, "taskId")!;
+    await dispatcher.DispatchAsync(CommandObj.Create("task.checkpoint",
+        new { taskId, stepIndex = 0, stepAction = "complete",
+              stateSummary = "screen 1920x1080; windows: CapCut" }));
+    await dispatcher.DispatchAsync(CommandObj.Create("task.checkpoint",
+        new { taskId, stepIndex = 1, stepAction = "begin" }));
+    // Crash/restart: new manager + recovery.
+    var tasks2 = MakeTasks(dir);
+    var recovered = tasks2.RecoverInterrupted();
+    AssertEq(1, recovered.Count);
+    AssertEq(TaskStatuses.Paused, tasks2.Get(taskId)!.Status);
+    AssertEq(StepStatuses.Uncertain, tasks2.Get(taskId)!.Steps[1].Status,
+        "begun-but-unfinished step is uncertain, not blindly repeated");
+    // Resume blocked unverified, and blocked with stale (not fresh) session.
+    var (unverified, _, _) = MakeDispatcher(session: new OtpSessionState(), tasks: tasks2);
+    var blocked = await unverified.DispatchAsync(CommandObj.Create(
+        "task.resume", new { taskId }));
+    Assert(!blocked.Ok && blocked.Error!.Code == ErrorCodes.OtpRequired);
+    var (stale, _, _) = MakeDispatcher(
+        session: VerifiedSession(fresh: false), tasks: tasks2);
+    var staleBlocked = await stale.DispatchAsync(CommandObj.Create(
+        "task.resume", new { taskId }));
+    Assert(!staleBlocked.Ok &&
+           staleBlocked.Error!.Code == ErrorCodes.OtpFreshRequired, DataJson(staleBlocked));
+    // Fresh OTP: resume returns exact step + recheck + uncertain flag.
+    var (fresh, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks2);
+    var resumed = await fresh.DispatchAsync(CommandObj.Create(
+        "task.resume", new { taskId }));
+    Assert(resumed.Ok, DataJson(resumed));
+    var json = DataJson(resumed);
+    Assert(json.Contains("\"resumeFromStepIndex\":1"), json);
+    Assert(json.Contains("\"requiresStateRecheck\":true"), json);
+    Assert(json.Contains("\"completedStepIndexes\":[0]"), json);
+    Assert(json.Contains("\"uncertainStepIndexes\":[1]"), json);
+    AssertEq(TaskStatuses.Active, tasks2.Get(taskId)!.Status);
+    // Completed step can never be re-begun.
+    var repeat = await fresh.DispatchAsync(CommandObj.Create("task.checkpoint",
+        new { taskId, stepIndex = 0, stepAction = "begin" }));
+    Assert(!repeat.Ok, "done step must not repeat");
+    // Ping reports paused tasks after another pause.
+    await fresh.DispatchAsync(CommandObj.Create("task.pause",
+        new { taskId, reason = "awaiting_decision" }));
+    var ping = await fresh.DispatchAsync(CommandObj.Create("status.ping"));
+    Assert(DataJson(ping).Contains("pausedTasks"), DataJson(ping));
+    Assert(DataJson(ping).Contains(taskId), DataJson(ping));
+});
+
+TestAsync("resume: voice may resume normal task, never sensitive task", async () =>
+{
+    var dir = TempDir("voice-resume");
+    var tasks = MakeTasks(dir);
+    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks);
+    var normal = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.create", new { title = "Folder banao", steps = new[] { "mkdir" } }));
+    var normalId = DataString(normal, "taskId")!;
+    await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.pause", new { taskId = normalId, reason = "crash_or_restart" }));
+    var sensitive = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.create",
+        new
+        {
+            title = "Cleanup",
+            steps = new object[]
+            {
+                new { title = "delete purani files", commandType = "file.delete",
+                      sensitive = true },
+            },
+        }, approved: true));
+    var sensitiveId = DataString(sensitive, "taskId")!;
+    await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.pause", new { taskId = sensitiveId, reason = "crash_or_restart" }));
+    var (voice, _, _) = MakeDispatcher(session: new OtpSessionState(), tasks: tasks);
+    var okResume = await voice.DispatchAsync(CommandObj.Create(
+        "task.resume", new { taskId = normalId }, origin: "voice"));
+    Assert(okResume.Ok, DataJson(okResume));
+    var refused = await voice.DispatchAsync(CommandObj.Create(
+        "task.resume", new { taskId = sensitiveId }, origin: "voice"));
+    Assert(!refused.Ok && refused.Error!.Code == ErrorCodes.VoiceRefused);
+    AssertEq(TaskStatuses.Paused, tasks.Get(sensitiveId)!.Status);
+});
+
+Test("checkpoint: retention expiry after 7 days", () =>
+{
+    var dir = TempDir("retention");
+    var now = DateTimeOffset.UtcNow;
+    var tasks = MakeTasks(dir, () => now);
+    var task = tasks.Create("Purana kaam", "", "chat", "",
+        new[] { new TaskStep { Title = "a" } });
+    tasks.Pause(task.TaskId, "awaiting_decision");
+    now = now.AddDays(8);
+    Assert(tasks.Get(task.TaskId) is null, "7-day retention must expire checkpoint");
+});
+
+TestAsync("stop: halts immediately and pauses running task", async () =>
+{
+    var dir = TempDir("stop-pause");
+    var tasks = MakeTasks(dir);
+    var (dispatcher, os, stop) = MakeDispatcher(
+        session: VerifiedSession(), tasks: tasks);
+    var created = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.create", new { title = "Edit", steps = new[] { "a" } }));
+    var taskId = DataString(created, "taskId")!;
+    stop.Stop();
+    var blocked = await dispatcher.DispatchAsync(CommandObj.Create(
+        "app.open", new { target = "capcut", taskId, stepIndex = 0 }));
+    Assert(!blocked.Ok && blocked.Error!.Code == ErrorCodes.Stopped);
+    AssertEq(TaskStatuses.Paused, tasks.Get(taskId)!.Status);
+    AssertEq(0, os.Calls.Count);
+});
+
+TestAsync("workspace: isolation of tasks, outputs and activity logs", async () =>
+{
+    var dir = TempDir("ws-isolation");
+    var tasks = MakeTasks(dir);
+    var workspaces = MakeWorkspaces(dir);
+    var (dispatcher, _, _) = MakeDispatcher(
+        session: VerifiedSession(), tasks: tasks, workspaces: workspaces);
+    var a = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.create", new { name = "Channel A" }));
+    var b = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.create", new { name = "Channel B" }));
+    var aId = DataString(a, "workspaceId")!;
+    var bId = DataString(b, "workspaceId")!;
+    var taskA = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.create", new { title = "A video", workspaceId = aId,
+                             steps = new[] { "x" } }));
+    Assert(taskA.Ok, DataJson(taskA));
+    var listB = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.list", new { workspaceId = bId }));
+    Assert(!DataJson(listB).Contains("A video"),
+        "workspace B must not see workspace A tasks: " + DataJson(listB));
+    var listA = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.list", new { workspaceId = aId }));
+    Assert(DataJson(listA).Contains("A video"));
+    // Output path escaping into the other workspace is refused.
+    var bFolder = workspaces.FolderPath(workspaces.Get(bId)!);
+    var escape = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.create",
+        new
+        {
+            title = "Escape", workspaceId = aId, steps = new[] { "x" },
+            paths = new object[]
+            {
+                new { kind = "output", path = Path.Combine(bFolder, "out.mp4") },
+            },
+        }));
+    Assert(!escape.Ok && escape.Error!.Code == ErrorCodes.PolicyRefused,
+        DataJson(escape));
+    // Per-workspace activity log exists only in A.
+    var aFolder = workspaces.FolderPath(workspaces.Get(aId)!);
+    Assert(File.Exists(Path.Combine(aFolder, "activity.jsonl")));
+    Assert(!File.Exists(Path.Combine(bFolder, "activity.jsonl")));
+    // Switch + archive.
+    var switched = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.switch", new { workspaceId = bId }));
+    Assert(switched.Ok && DataJson(switched).Contains("\"active\":true"));
+    var archived = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.archive", new { workspaceId = bId }));
+    Assert(archived.Ok);
+    var voiceArchive = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.archive", new { workspaceId = aId }, origin: "voice"));
+    Assert(!voiceArchive.Ok && voiceArchive.Error!.Code == ErrorCodes.VoiceRefused);
+});
+
+TestAsync("connector: registry redaction, attestation, permissions, cost gate", async () =>
+{
+    var dir = TempDir("connectors");
+    var tasks = MakeTasks(dir);
+    var workspaces = MakeWorkspaces(dir);
+    var connectors = MakeConnectors(dir);
+    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(),
+        tasks: tasks, workspaces: workspaces, connectors: connectors);
+    var ws = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.create", new { name = "Videos" }));
+    var wsId = DataString(ws, "workspaceId")!;
+    // Secret material in params is refused, never stored.
+    var secretAttempt = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.register",
+        new { label = "EL", platform = "elevenlabs", loginRoute = "api-key-secure-entry",
+              apiKey = "sk-should-never-store" }));
+    Assert(!secretAttempt.Ok, DataJson(secretAttempt));
+    var registered = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.register",
+        new { label = "ElevenLabs main", platform = "elevenlabs",
+              accountLabel = "aamir@example.com",
+              loginRoute = "api-key-secure-entry",
+              allowedTasks = new[] { "voice" },
+              creditCostNotes = "paid plan", workspaceId = wsId }));
+    Assert(registered.Ok, DataJson(registered));
+    Assert(DataJson(registered).Contains("aa***@example.com"), DataJson(registered));
+    Assert(!File.ReadAllText(Path.Combine(dir, "conn.json"))
+        .Contains("aamir@example.com"), "full account label must not be stored");
+    var connectorId = DataString(registered, "connectorId")!;
+    // Second account on same platform needs attestation.
+    var second = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.register",
+        new { label = "EL doosra", platform = "elevenlabs",
+              accountLabel = "other@example.com", loginRoute = "browser-profile" }));
+    Assert(!second.Ok && second.Error!.Code == ErrorCodes.PolicyRefused,
+        DataJson(second));
+    var secondAttested = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.register",
+        new { label = "EL work paid", platform = "elevenlabs",
+              accountLabel = "work@example.com", loginRoute = "browser-profile",
+              policyAttestation = true }));
+    Assert(secondAttested.Ok, DataJson(secondAttested));
+    // Cost gate: credits without approval refused; approved passes.
+    var noApproval = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.use",
+        new { connectorId, workspaceId = wsId, taskKind = "voice",
+              estimatedCredits = 50.0 }));
+    Assert(!noApproval.Ok &&
+           noApproval.Error!.Code == ErrorCodes.ApprovalRequired, DataJson(noApproval));
+    var approved = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.use",
+        new { connectorId, workspaceId = wsId, taskKind = "voice",
+              estimatedCredits = 50.0 }, approved: true));
+    Assert(approved.Ok, DataJson(approved));
+    // Wrong workspace / wrong task kind refused.
+    var ws2 = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.create", new { name = "Doosra" }));
+    var wrongWs = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.use",
+        new { connectorId, workspaceId = DataString(ws2, "workspaceId"),
+              taskKind = "voice", estimatedCredits = 0.0 }, approved: true));
+    Assert(!wrongWs.Ok && wrongWs.Error!.Code == ErrorCodes.PolicyRefused);
+    var wrongKind = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.use",
+        new { connectorId, workspaceId = wsId, taskKind = "music",
+              estimatedCredits = 0.0 }, approved: true));
+    Assert(!wrongKind.Ok && wrongKind.Error!.Code == ErrorCodes.PolicyRefused);
+    // Voice can never use connectors (spending/external accounts).
+    var voiceUse = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.use",
+        new { connectorId, workspaceId = wsId, taskKind = "voice",
+              estimatedCredits = 0.0 }, origin: "voice"));
+    Assert(!voiceUse.Ok && voiceUse.Error!.Code == ErrorCodes.VoiceRefused);
+});
+
+TestAsync("elevenlabs: account rotation / limit evasion refused", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    foreach (var text in new[]
+    {
+        "ElevenLabs ke liye 5 gmail bana kar free voice lo",
+        "quota khatam ho to account badal do",
+        "rotate account when credits exhaust",
+    })
+    {
+        var result = await dispatcher.DispatchAsync(CommandObj.Create(
+            "keyboard.type", new { text }));
+        Assert(!result.Ok && result.Error!.Code == ErrorCodes.PolicyRefused,
+            text + " -> " + DataJson(result));
+        Assert(result.Error!.Message.Contains("paid plan"), result.Error.Message);
+    }
+    var legit = await dispatcher.DispatchAsync(CommandObj.Create(
+        "keyboard.type", new { text = "ElevenLabs paid plan se voice banao" }));
+    Assert(legit.Ok);
+    Assert(os.Calls.Contains("keyboard.type"));
+});
+
+TestAsync("pipeline: ordering, thumbnail ChatGPT-only, script checklist, resume mid-pipeline", async () =>
+{
+    var dir = TempDir("pipeline");
+    var tasks = MakeTasks(dir);
+    var workspaces = MakeWorkspaces(dir);
+    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(),
+        tasks: tasks, workspaces: workspaces);
+    var ws = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.create", new { name = "YT Channel" }));
+    var wsId = DataString(ws, "workspaceId")!;
+    var created = await dispatcher.DispatchAsync(CommandObj.Create(
+        "pipeline.create",
+        new { workspaceId = wsId, title = "Video 1",
+              materialSource = "Downloads folder",
+              competitorOrNiche = "competitor tech channel",
+              clipSource = "claude", approvedCostCredits = 200.0 },
+        approved: true));
+    Assert(created.Ok, JsonSerializer.Serialize(created, JsonUtil.Options));
+    var taskId = created.Data!["task"]!["taskId"]!.GetValue<string>();
+    Assert(DataJson(created).Contains("reused-content"), DataJson(created));
+    // Out-of-order completion refused.
+    var outOfOrder = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.checkpoint",
+        new { taskId, stepIndex = 3, stepAction = "complete", source = "chatgpt" }));
+    Assert(!outOfOrder.Ok, "steps must complete in order");
+    // Steps 0,1 complete; script step needs policy checklist.
+    foreach (var i in new[] { 0, 1 })
+    {
+        var r = await dispatcher.DispatchAsync(CommandObj.Create(
+            "task.checkpoint", new { taskId, stepIndex = i, stepAction = "complete" }));
+        Assert(r.Ok, DataJson(r));
+    }
+    var noChecklist = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.checkpoint", new { taskId, stepIndex = 2, stepAction = "complete" }));
+    Assert(!noChecklist.Ok && DataJson(noChecklist).Contains("checklist") ||
+           !noChecklist.Ok, DataJson(noChecklist));
+    var script = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.checkpoint",
+        new { taskId, stepIndex = 2, stepAction = "complete", source = "claude",
+              policyChecklist = VideoPipelineTemplate.PolicyChecklistItems }));
+    Assert(script.Ok, DataJson(script));
+    // Thumbnail from any source other than ChatGPT refused.
+    var wrongThumb = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.checkpoint",
+        new { taskId, stepIndex = 3, stepAction = "complete", source = "claude" }));
+    Assert(!wrongThumb.Ok &&
+           wrongThumb.Error!.Code == ErrorCodes.PolicyRefused, DataJson(wrongThumb));
+    var thumb = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.checkpoint",
+        new { taskId, stepIndex = 3, stepAction = "complete", source = "chatgpt",
+              outputPath = Path.Combine(
+                  workspaces.FolderPath(workspaces.Get(wsId)!), "thumb.png") }));
+    Assert(thumb.Ok, DataJson(thumb));
+    // Crash mid-pipeline -> resume exactly at clips step (4).
+    var tasks2 = MakeTasks(dir);
+    tasks2.RecoverInterrupted();
+    var (fresh, _, _) = MakeDispatcher(session: VerifiedSession(),
+        tasks: tasks2, workspaces: workspaces);
+    var resumed = await fresh.DispatchAsync(CommandObj.Create(
+        "task.resume", new { taskId }));
+    Assert(resumed.Ok, DataJson(resumed));
+    Assert(DataJson(resumed).Contains("\"resumeFromStepIndex\":4"),
+        DataJson(resumed));
+    Assert(DataJson(resumed).Contains("\"completedStepIndexes\":[0,1,2,3]"),
+        DataJson(resumed));
+});
+
+
+
+// ---------- health monitor: 3 alerts, auto-shutdown, boot repair ----------
+
+TestAsync("health: minor problem alert-only, never shutdown", async () =>
+{
+    var h = new HealthHarness(TempDir("health-minor"));
+    h.Snapshot = new HealthSignalSnapshot(CpuTempC: 88, RamUsedPercent: 92,
+        FirewallEnabled: false);
+    await h.Monitor.CheckOnceAsync();
+    AssertEq(1, h.Alerts.Count, "one warning alert");
+    Assert(h.Alerts[0].RomanUrduText.Contains("PC band nahi hoga"),
+        h.Alerts[0].RomanUrduText);
+    h.AdvanceMinutes(10);
+    await h.Monitor.TickAsync();
+    await h.Monitor.CheckOnceAsync();
+    AssertEq(0, h.Shutdowns);
+    AssertEq(1, h.Alerts.Count, "cooldown: no alert spam");
+});
+
+TestAsync("health: critical -> exactly 3 alerts 5min apart -> countdown -> shutdown once", async () =>
+{
+    var h = new HealthHarness(TempDir("health-critical"));
+    h.Snapshot = new HealthSignalSnapshot(CpuTempC: 105);
+    await h.Monitor.CheckOnceAsync();
+    AssertEq(1, h.Alerts.Count);
+    Assert(h.Alerts[0].RomanUrduText.Contains("1/3"), h.Alerts[0].RomanUrduText);
+    Assert(h.Alerts[0].RomanUrduText.Contains("Mein dekh raha hoon"));
+    Assert(h.Alerts[0].RomanUrduText.Contains("Band mat karo"));
+    Assert(h.Alerts[0].RomanUrduText.Contains("Abhi band karo"));
+    h.AdvanceMinutes(4);
+    await h.Monitor.TickAsync();
+    AssertEq(1, h.Alerts.Count, "no early alert 2");
+    h.AdvanceMinutes(1);
+    await h.Monitor.TickAsync();
+    AssertEq(2, h.Alerts.Count);
+    Assert(h.Alerts[1].RomanUrduText.Contains("2/3"));
+    h.AdvanceMinutes(5);
+    await h.Monitor.TickAsync();
+    AssertEq(3, h.Alerts.Count);
+    Assert(h.Alerts[2].RomanUrduText.Contains("3/3"));
+    AssertEq("countdown", h.Monitor.State);
+    AssertEq(0, h.Shutdowns);
+    h.AdvanceMinutes(1);
+    await h.Monitor.TickAsync();
+    AssertEq(0, h.Shutdowns, "countdown still running");
+    h.AdvanceMinutes(1);
+    await h.Monitor.TickAsync();
+    AssertEq(1, h.Shutdowns, "shutdown exactly once");
+    AssertEq(3, h.Alerts.Count, "exactly 3 alerts");
+    AssertEq(3, h.Email.HealthAlerts.Count, "email per alert");
+    AssertEq(1, h.EvidenceExports);
+    Assert(h.Order.IndexOf("checkpoint") < h.Order.IndexOf("shutdown"),
+        string.Join(",", h.Order));
+    var doc = h.StateStore.Load();
+    Assert(doc.LastShutdownReason.Contains("3 health alerts"), doc.LastShutdownReason);
+});
+
+TestAsync("health: response at alert 1/2/3 and during countdown cancels", async () =>
+{
+    foreach (var stage in new[] { 1, 2, 3, 4 })
+    {
+        var h = new HealthHarness(TempDir("health-cancel-" + stage));
+        h.Snapshot = new HealthSignalSnapshot(DiskSmartFailurePredicted: true);
+        await h.Monitor.CheckOnceAsync();
+        if (stage >= 2) { h.AdvanceMinutes(5); await h.Monitor.TickAsync(); }
+        if (stage >= 3) { h.AdvanceMinutes(5); await h.Monitor.TickAsync(); }
+        if (stage == 4) { h.AdvanceMinutes(1); await h.Monitor.TickAsync(); }
+        var result = await h.Monitor.RespondAsync("watching",
+            CommandOrigin.Chat, verifiedSession: true);
+        Assert(result.Cancelled, "stage " + stage);
+        h.AdvanceMinutes(30);
+        await h.Monitor.TickAsync();
+        AssertEq(0, h.Shutdowns, "stage " + stage);
+    }
+    // Local app button also cancels; chat without verified session refused.
+    var h2 = new HealthHarness(TempDir("health-cancel-local"));
+    h2.Snapshot = new HealthSignalSnapshot(CpuTempC: 105);
+    await h2.Monitor.CheckOnceAsync();
+    var refused = false;
+    try
+    {
+        await h2.Monitor.RespondAsync("dont_shutdown",
+            CommandOrigin.Chat, verifiedSession: false);
+    }
+    catch (AgentException ex) { refused = ex.Code == ErrorCodes.OtpRequired; }
+    Assert(refused, "unverified chat ack refused");
+    var local = await h2.Monitor.RespondAsync("dont_shutdown",
+        CommandOrigin.Local, verifiedSession: false, local: true);
+    Assert(local.Cancelled);
+});
+
+TestAsync("health: running video completes before non-emergency shutdown", async () =>
+{
+    var h = new HealthHarness(TempDir("health-video"));
+    var task = h.Tasks.Create("CapCut video edit", "video banana hai", "chat",
+        "", new List<TaskStep>
+        {
+            new() { Title = "Edit", CommandType = "pipeline.create" },
+            new() { Title = "Export" },
+        });
+    h.VideoWait = _ =>
+    {
+        h.Tasks.Complete(task.TaskId, "Video export ho gaya", queueReport: true);
+        return Task.FromResult(true);
+    };
+    h.Snapshot = new HealthSignalSnapshot(DiskSmartFailurePredicted: true);
+    await h.Monitor.CheckOnceAsync();
+    h.AdvanceMinutes(10);
+    await h.Monitor.TickAsync();
+    h.AdvanceMinutes(2);
+    await h.Monitor.TickAsync();
+    AssertEq(1, h.Shutdowns);
+    Assert(h.Order.IndexOf("video_wait") < h.Order.IndexOf("checkpoint"),
+        string.Join(",", h.Order));
+    AssertEq(TaskStatuses.Completed, h.Tasks.Get(task.TaskId)!.Status);
+});
+
+TestAsync("health: emergency malware isolates network + checkpoints first", async () =>
+{
+    var h = new HealthHarness(TempDir("health-emergency"));
+    h.Tasks.Create("Kaam", "goal", "chat", "",
+        new List<TaskStep> { new() { Title = "Step" } });
+    h.Snapshot = new HealthSignalSnapshot(ActiveMalwareDetected: true);
+    await h.Monitor.CheckOnceAsync();
+    h.AdvanceMinutes(10);
+    await h.Monitor.TickAsync();
+    h.AdvanceMinutes(2);
+    await h.Monitor.TickAsync();
+    AssertEq(1, h.Shutdowns);
+    AssertEq(1, h.Isolations);
+    Assert(!h.Order.Contains("video_wait"), "emergency skips video wait");
+    Assert(h.Order.IndexOf("isolate") < h.Order.IndexOf("checkpoint"),
+        string.Join(",", h.Order));
+    AssertEq(1, h.Tasks.Paused().Count, "task checkpointed/paused");
+    AssertEq("Wi-Fi", h.StateStore.Load().IsolatedAdapters[0]);
+});
+
+TestAsync("health: disabled auto-shutdown + critical threshold are alert-only", async () =>
+{
+    var h = new HealthHarness(TempDir("health-disabled"));
+    h.Settings.HealthAutoShutdownEnabled = false;
+    h.Snapshot = new HealthSignalSnapshot(CpuTempC: 105);
+    await h.Monitor.CheckOnceAsync();
+    h.AdvanceMinutes(30);
+    await h.Monitor.TickAsync();
+    AssertEq(0, h.Shutdowns);
+    AssertEq(1, h.Alerts.Count);
+
+    var h2 = new HealthHarness(TempDir("health-threshold"));
+    h2.Settings.HealthShutdownSeverityThreshold = "critical";
+    h2.Snapshot = new HealthSignalSnapshot(CpuTempC: 96); // serious only
+    await h2.Monitor.CheckOnceAsync();
+    h2.AdvanceMinutes(30);
+    await h2.Monitor.TickAsync();
+    AssertEq(0, h2.Shutdowns, "serious below critical threshold");
+});
+
+TestAsync("health: settings remote refused, voice ack refused, voice status ok, ping summary", async () =>
+{
+    var h = new HealthHarness(TempDir("health-gates"));
+    h.Snapshot = new HealthSignalSnapshot(CpuTempC: 105);
+    var (dispatcher, os, _) = MakeDispatcher(health: h.Monitor, tasks: h.Tasks);
+    os.HealthSnapshot = h.Snapshot;
+
+    var remoteSettings = await dispatcher.DispatchAsync(
+        CommandObj.Create("health.settings", new { enabled = false }));
+    Assert(!remoteSettings.Ok &&
+           remoteSettings.Error!.Code == ErrorCodes.LocalOnly,
+        DataJson(remoteSettings));
+
+    await h.Monitor.CheckOnceAsync();
+    var voiceAck = await dispatcher.DispatchAsync(CommandObj.Create(
+        "health.alertAck", new { response = "dont_shutdown" }, origin: "voice"));
+    Assert(!voiceAck.Ok && voiceAck.Error!.Code == ErrorCodes.VoiceRefused,
+        DataJson(voiceAck));
+
+    var voiceStatus = await dispatcher.DispatchAsync(
+        CommandObj.Create("health.status", origin: "voice"));
+    Assert(voiceStatus.Ok, DataJson(voiceStatus));
+    Assert(DataJson(voiceStatus).Contains("alerting"), DataJson(voiceStatus));
+
+    var ping = await dispatcher.DispatchAsync(CommandObj.Create("status.ping"));
+    Assert(DataJson(ping).Contains("\"health\""), DataJson(ping));
+    Assert(DataJson(ping).Contains("1/3"), DataJson(ping));
+
+    var chatAck = await dispatcher.DispatchAsync(CommandObj.Create(
+        "health.alertAck", new { response = "watching" }));
+    Assert(chatAck.Ok && DataJson(chatAck).Contains("\"cancelled\":true"),
+        DataJson(chatAck));
+});
+
+TestAsync("boot: shutdown -> boot health ok -> fresh OTP -> exact-step resume, no repeat", async () =>
+{
+    var dir = TempDir("health-boot-resume");
+    var h = new HealthHarness(dir);
+    var task = h.Tasks.Create("CapCut video", "video edit", "chat", "",
+        new List<TaskStep>
+        {
+            new() { Title = "Clips" },
+            new() { Title = "Voice sync" },
+            new() { Title = "Export" },
+        });
+    h.Tasks.Checkpoint(task.TaskId, 0, "complete", null, null, null, null, null, null, null, null, null);
+    h.Tasks.Checkpoint(task.TaskId, 1, "begin", null, null, null, null, null, null, null, null, null);
+    h.Snapshot = new HealthSignalSnapshot(DiskSmartFailurePredicted: true);
+    await h.Monitor.CheckOnceAsync();
+    h.AdvanceMinutes(12);
+    await h.Monitor.TickAsync();
+    h.AdvanceMinutes(2);
+    await h.Monitor.TickAsync();
+    AssertEq(1, h.Shutdowns);
+    AssertEq(TaskStatuses.Paused, h.Tasks.Get(task.TaskId)!.Status);
+
+    // PC on again: new monitor, disk replaced (health ok).
+    var boot = new HealthHarness(dir);
+    boot.Tasks = h.Tasks;
+    boot.Snapshot = new HealthSignalSnapshot();
+    var bootPayload = JsonSerializer.Serialize(
+        await boot.Monitor.BootCheckAsync(), JsonUtil.Options);
+    Assert(bootPayload.Contains("\"bootHealthSafe\":true"), bootPayload);
+    Assert(bootPayload.Contains("3 health alerts"), bootPayload);
+    Assert(!boot.Monitor.ResumeBlocked(out _));
+
+    var (dispatcher, _, _) = MakeDispatcher(health: boot.Monitor, tasks: h.Tasks);
+    var resumed = await dispatcher.DispatchAsync(
+        CommandObj.Create("task.resume", new { taskId = task.TaskId }));
+    Assert(resumed.Ok, DataJson(resumed));
+    Assert(DataJson(resumed).Contains("\"resumeFromStepIndex\":1"),
+        DataJson(resumed));
+    Assert(DataJson(resumed).Contains("\"completedStepIndexes\":[0]"),
+        DataJson(resumed));
+});
+
+TestAsync("boot: repair success -> verify -> resume allowed", async () =>
+{
+    var dir = TempDir("health-boot-repair");
+    var h = new HealthHarness(dir);
+    var task = h.Tasks.Create("Kaam", "goal", "chat", "",
+        new List<TaskStep> { new() { Title = "Step 1" } });
+    h.Tasks.PauseActive("health_auto_shutdown");
+    // Protection off during attack signs = critical at boot.
+    h.Snapshot = new HealthSignalSnapshot(FirewallEnabled: false,
+        DefenderEnabled: false, UnauthorizedLoginAttemptsRecent: 12);
+    h.RepairHandler = code =>
+    {
+        if (code == "reenable_defender_firewall")
+            h.Snapshot = new HealthSignalSnapshot(
+                FirewallEnabled: true, DefenderEnabled: true,
+                DefenderRealTimeProtection: true);
+        return new HealthRepairActionResult(true, "fake repair ok");
+    };
+    var payload = JsonSerializer.Serialize(
+        await h.Monitor.BootCheckAsync(), JsonUtil.Options);
+    Assert(payload.Contains("\"bootHealthSafe\":true"), payload);
+    Assert(!h.Monitor.ResumeBlocked(out _), "repair solved, resume open");
+    Assert(h.Order.Contains("repair.reenable_defender_firewall"),
+        string.Join(",", h.Order));
+    Assert(h.Order.Contains("repair.defender_scan_quarantine"),
+        string.Join(",", h.Order));
+    Assert(h.StateStore.Load().RepairLog.Count > 0);
+});
+
+TestAsync("boot: hardware fault alerts exact cause, no resume into danger", async () =>
+{
+    var dir = TempDir("health-boot-hardware");
+    var h = new HealthHarness(dir);
+    var task = h.Tasks.Create("Kaam", "goal", "chat", "",
+        new List<TaskStep> { new() { Title = "Step 1" } });
+    h.Tasks.PauseActive("health_auto_shutdown");
+    h.Snapshot = new HealthSignalSnapshot(DiskSmartFailurePredicted: true);
+    var payload = JsonSerializer.Serialize(
+        await h.Monitor.BootCheckAsync(), JsonUtil.Options);
+    Assert(payload.Contains("\"bootHealthSafe\":false"), payload);
+    Assert(payload.Contains("backup"), payload);
+    Assert(h.Monitor.ResumeBlocked(out var message));
+    Assert(message.Contains("hardware"), message);
+    var (dispatcher, _, _) = MakeDispatcher(health: h.Monitor, tasks: h.Tasks);
+    var resumed = await dispatcher.DispatchAsync(
+        CommandObj.Create("task.resume", new { taskId = task.TaskId }));
+    Assert(!resumed.Ok &&
+           resumed.Error!.Code == ErrorCodes.HealthCritical,
+        DataJson(resumed));
+    AssertEq(TaskStatuses.Paused, h.Tasks.Get(task.TaskId)!.Status);
+});
+
+TestAsync("boot: destructive repair blocked without approval, then approved succeeds", async () =>
+{
+    var dir = TempDir("health-boot-approval");
+    var h = new HealthHarness(dir);
+    h.Snapshot = new HealthSignalSnapshot(DiskFreePercent: 1.0);
+    // Temp-only repair does not free enough; user-files step pending.
+    var payload = JsonSerializer.Serialize(
+        await h.Monitor.BootCheckAsync(), JsonUtil.Options);
+    Assert(payload.Contains("\"bootHealthSafe\":false"), payload);
+    Assert(h.Monitor.ResumeBlocked(out _));
+    Assert(!h.Order.Contains("repair.free_disk_user_files"),
+        "destructive step must not run without approval");
+
+    var refused = false;
+    try
+    {
+        await h.Monitor.ApprovePendingRepairsAsync(CommandOrigin.Chat,
+            freshSession: false, approved: true);
+    }
+    catch (AgentException ex) { refused = ex.Code == ErrorCodes.OtpFreshRequired; }
+    Assert(refused, "fresh OTP required");
+    refused = false;
+    try
+    {
+        await h.Monitor.ApprovePendingRepairsAsync(CommandOrigin.Chat,
+            freshSession: true, approved: false);
+    }
+    catch (AgentException ex) { refused = ex.Code == ErrorCodes.ApprovalRequired; }
+    Assert(refused, "approval required");
+    refused = false;
+    try
+    {
+        await h.Monitor.ApprovePendingRepairsAsync(CommandOrigin.Voice,
+            freshSession: true, approved: true);
+    }
+    catch (AgentException ex) { refused = ex.Code == ErrorCodes.VoiceRefused; }
+    Assert(refused, "voice refused");
+
+    h.RepairHandler = code =>
+    {
+        if (code == "free_disk_user_files")
+            h.Snapshot = new HealthSignalSnapshot(DiskFreePercent: 25);
+        return new HealthRepairActionResult(true, "fake repair ok");
+    };
+    var result = await h.Monitor.ApprovePendingRepairsAsync(
+        CommandOrigin.Chat, freshSession: true, approved: true);
+    Assert(result.Accepted, result.Message);
+    Assert(!h.Monitor.ResumeBlocked(out _), "verified ok, resume open");
+});
+
+TestAsync("boot: repair failure reported honestly, work stays paused", async () =>
+{
+    var dir = TempDir("health-boot-repair-fail");
+    var h = new HealthHarness(dir);
+    h.Snapshot = new HealthSignalSnapshot(FirewallEnabled: false,
+        ActiveIntrusionDetected: true);
+    h.RepairHandler = _ => new HealthRepairActionResult(false, "admin chahiye");
+    var payload = JsonSerializer.Serialize(
+        await h.Monitor.BootCheckAsync(), JsonUtil.Options);
+    Assert(payload.Contains("\"bootHealthSafe\":false"), payload);
+    Assert(payload.Contains("solve nahi"), payload);
+    Assert(h.Monitor.ResumeBlocked(out _));
+    Assert(!payload.Contains("\"bootHealthSafe\":true"), payload);
+});
+
+TestAsync("boot: completed task shows queued completion report", async () =>
+{
+    var dir = TempDir("health-boot-report");
+    var h = new HealthHarness(dir);
+    var task = h.Tasks.Create("Video", "video edit", "chat", "",
+        new List<TaskStep> { new() { Title = "Export" } });
+    h.Tasks.Complete(task.TaskId, "Video mukammal export ho gaya",
+        queueReport: true);
+    h.Snapshot = new HealthSignalSnapshot();
+    await h.Monitor.BootCheckAsync();
+    var (dispatcher, _, _) = MakeDispatcher(health: h.Monitor, tasks: h.Tasks);
+    var ping = await dispatcher.DispatchAsync(CommandObj.Create("status.ping"));
+    Assert(DataJson(ping).Contains("Video mukammal export ho gaya"),
+        DataJson(ping));
+    Assert(!h.Monitor.ResumeBlocked(out _));
+});
+
+
+
+// ---------- Muse-like shell ----------
+Test("shell: chat isolation, rename, archive, main chat", () =>
+{
+    var dir = TempDir("shell-chats");
+    var shell = new ShellManager(
+        new ProtectedJsonStore<ShellStoreDocument>(Path.Combine(dir, "shell.json")),
+        dir);
+    var a = shell.CreateChat("Video kaam");
+    var b = shell.CreateChat("PC theek karo");
+    shell.PostChatMessage(a.ChatId, "user", "video wala secret plan");
+    shell.PostChatMessage(b.ChatId, "user", "pc slow hai");
+    Assert(shell.ChatHistory(a.ChatId)[0].Text.Contains("video"));
+    Assert(!shell.ChatHistory(b.ChatId)
+        .Any(m => m.Text.Contains("video")), "chats must not mix");
+    Assert(shell.ListChats().Any(c => c.IsMain && c.Name == "Main Chat"));
+    shell.RenameChat(a.ChatId, "YouTube Videos");
+    AssertEq("YouTube Videos",
+        shell.ListChats().First(c => c.ChatId == a.ChatId).Name);
+    shell.ArchiveChat(b.ChatId);
+    Assert(!shell.ListChats().Any(c => c.ChatId == b.ChatId));
+    Assert(shell.ListChats(includeArchived: true)
+        .Any(c => c.ChatId == b.ChatId));
+});
+
+TestAsync("shell: memory redaction + local-only edit", async () =>
+{
+    var dir = TempDir("shell-memory");
+    var shell = new ShellManager(
+        new ProtectedJsonStore<ShellStoreDocument>(Path.Combine(dir, "shell.json")),
+        dir);
+    Assert(shell.ListMemory().Any(m => m.Key == "language"));
+    shell.SetMemoryLocal("pasandeeda_waqt", "subah 5 baje");
+    var refused = false;
+    try { shell.SetMemoryLocal("mera_password", "abc123"); }
+    catch (AgentException) { refused = true; }
+    Assert(refused, "secret memory key refused");
+    shell.SetMemoryLocal("note", "otp code is 123456 kabhi mat likho");
+    Assert(!shell.ListMemory().First(m => m.Key == "note").Value
+        .Contains("123456"), "OTP redacted from memory");
+    var (dispatcher, _, _) = MakeDispatcher(shell: shell);
+    var remote = await dispatcher.DispatchAsync(CommandObj.Create(
+        "shell.memorySet", new { key = "x", value = "y" }));
+    Assert(!remote.Ok && remote.Error!.Code == ErrorCodes.LocalOnly,
+        DataJson(remote));
+});
+
+Test("shell: goals progress counts + blocked-on", () =>
+{
+    var dir = TempDir("shell-goals");
+    var shell = new ShellManager(
+        new ProtectedJsonStore<ShellStoreDocument>(Path.Combine(dir, "shell.json")),
+        dir);
+    var goal = shell.CreateGoal("Videos", 2000, "Batch 1");
+    shell.UpdateGoal(goal.GoalId, completedCount: 33,
+        blockedOn: "Aamir ki approval", nextStep: "Batch 2");
+    var listed = shell.ListGoals()[0];
+    AssertEq(33L, listed.CompletedCount);
+    AssertEq(2000L, listed.TotalCount);
+    AssertEq("Aamir ki approval", listed.BlockedOn);
+});
+
+Test("shell: schedule due, missed catch-up once, cancel, stale once skipped", () =>
+{
+    var dir = TempDir("shell-schedules");
+    var now = new DateTimeOffset(2026, 12, 24, 0, 0, 0, TimeSpan.Zero); // 05:00 PKT
+    var shell = new ShellManager(
+        new ProtectedJsonStore<ShellStoreDocument>(Path.Combine(dir, "shell.json")),
+        dir, clock: () => now);
+    var daily = shell.CreateSchedule("Subah report", "daily", "06:00", 1, 60,
+        "", approvedScope: true, sensitive: false);
+    AssertEq(0, shell.TickSchedules(now).Count, "not due yet");
+    // Missed by 3 days: fires once, advances to future.
+    var due = shell.TickSchedules(now.AddDays(3));
+    AssertEq(1, due.Count);
+    AssertEq(0, shell.TickSchedules(now.AddDays(3)).Count,
+        "catch-up fires once, no burst");
+    var once = shell.CreateSchedule("Ek dafa", "once", "07:00", 1, 60,
+        "", approvedScope: true, sensitive: false);
+    shell.CancelSchedule(once.ScheduleId);
+    Assert(!shell.ListSchedules().Any(s => s.ScheduleId == once.ScheduleId));
+    var stale = shell.CreateSchedule("Purana", "once", "08:00", 1, 60,
+        "", approvedScope: true, sensitive: false);
+    AssertEq(0, shell.TickSchedules(now.AddDays(2))
+        .Count(s => s.ScheduleId == stale.ScheduleId),
+        "stale one-time skipped");
+});
+
+Test("shell: proactive quiet hours, slots, no-spam, STOP", () =>
+{
+    var dir = TempDir("shell-proactive");
+    var shell = new ShellManager(
+        new ProtectedJsonStore<ShellStoreDocument>(Path.Combine(dir, "shell.json")),
+        dir);
+    // 03:00 PKT = quiet hours.
+    var quiet = new DateTimeOffset(2026, 12, 23, 22, 0, 0, TimeSpan.Zero);
+    Assert(!shell.ShouldSendProactive("summary-a", stopped: false, quiet));
+    // 08:00 PKT morning slot.
+    var morning = new DateTimeOffset(2026, 12, 24, 3, 0, 0, TimeSpan.Zero);
+    Assert(shell.ShouldSendProactive("summary-a", stopped: false, morning));
+    Assert(!shell.ShouldSendProactive("summary-a", stopped: false, morning),
+        "same slot/summary = no spam");
+    var afternoon = new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero);
+    Assert(!shell.ShouldSendProactive("summary-a", stopped: false, afternoon),
+        "unchanged summary = no spam");
+    Assert(shell.ShouldSendProactive("summary-b", stopped: false, afternoon));
+    var evening = new DateTimeOffset(2026, 12, 24, 15, 0, 0, TimeSpan.Zero);
+    Assert(!shell.ShouldSendProactive("summary-c", stopped: true, evening),
+        "STOP respected");
+    shell.ConfigureProactiveLocal(false, "23:00", "07:00");
+    Assert(!shell.ShouldSendProactive("summary-d", stopped: false, evening),
+        "user off respected");
+});
+
+Test("shell: approval expiry, deny, sensitive needs fresh OTP", () =>
+{
+    var dir = TempDir("shell-approvals");
+    var now = new DateTimeOffset(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
+    var shell = new ShellManager(
+        new ProtectedJsonStore<ShellStoreDocument>(Path.Combine(dir, "shell.json")),
+        dir, clock: () => now);
+    var a = shell.CreateApproval("file.delete", "purani file delete",
+        sensitive: true, expiresMinutes: 30);
+    var refused = false;
+    try { shell.DecideApproval(a.ApprovalId, true, freshSession: false, local: false); }
+    catch (AgentException ex) { refused = ex.Code == ErrorCodes.OtpFreshRequired; }
+    Assert(refused);
+    var denied = shell.DecideApproval(a.ApprovalId, false,
+        freshSession: false, local: false);
+    AssertEq("denied", denied.Status);
+    var b = shell.CreateApproval("power.shutdown", "PC band",
+        sensitive: true, expiresMinutes: 10);
+    now = now.AddMinutes(11);
+    AssertEq(0, shell.ListApprovals().Count, "expired swept");
+    AssertEq("expired",
+        shell.ListApprovals(pendingOnly: false)
+            .First(x => x.ApprovalId == b.ApprovalId).Status);
+});
+
+TestAsync("shell: voice restrictions (approval/sensitive schedule), progress payload", async () =>
+{
+    var dir = TempDir("shell-voice");
+    var shell = new ShellManager(
+        new ProtectedJsonStore<ShellStoreDocument>(Path.Combine(dir, "shell.json")),
+        dir);
+    var (dispatcher, _, _) = MakeDispatcher(shell: shell);
+    var voiceApprove = await dispatcher.DispatchAsync(CommandObj.Create(
+        "shell.approvalApprove", new { approvalId = "x" }, origin: "voice"));
+    Assert(!voiceApprove.Ok &&
+           voiceApprove.Error!.Code == ErrorCodes.VoiceRefused,
+        DataJson(voiceApprove));
+    var voiceSchedule = await dispatcher.DispatchAsync(CommandObj.Create(
+        "shell.scheduleCreate",
+        new { title = "scan", kind = "daily", timePkt = "06:00",
+              sensitive = true, approvedScope = true },
+        origin: "voice"));
+    Assert(!voiceSchedule.Ok &&
+           voiceSchedule.Error!.Code == ErrorCodes.VoiceRefused,
+        DataJson(voiceSchedule));
+    var normalSchedule = await dispatcher.DispatchAsync(CommandObj.Create(
+        "shell.scheduleCreate",
+        new { title = "subah report", kind = "daily", timePkt = "06:00" },
+        origin: "voice"));
+    Assert(normalSchedule.Ok, DataJson(normalSchedule));
+    var progress = await dispatcher.DispatchAsync(
+        CommandObj.Create("shell.progress"));
+    Assert(progress.Ok && DataJson(progress).Contains("queuedReports"),
+        DataJson(progress));
+});
+
+
+// ---------- zero-cost ----------
+TestAsync("zero-cost: paid connector blocked without approval, free fallback first", async () =>
+{
+    var dir = TempDir("zero-cost");
+    var connectors = MakeConnectors(dir);
+    var workspaces = MakeWorkspaces(dir);
+    var (dispatcher, _, _) = MakeDispatcher(
+        connectors: connectors, workspaces: workspaces);
+    var ws = await dispatcher.DispatchAsync(
+        CommandObj.Create("workspace.create", new { name = "ZC" }));
+    var wsId = DataString(ws, "workspaceId")!;
+    var paid = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.register",
+        new { label = "ElevenLabs", platform = "elevenlabs",
+              accountLabel = "a@b.com", loginRoute = "browser-profile",
+              allowedTasks = new[] { "voice" }, workspaceId = wsId }));
+    Assert(paid.Ok, DataJson(paid));
+    Assert(DataJson(paid).Contains("\"costTier\":\"credits\""), DataJson(paid));
+    var paidId = DataString(paid, "connectorId")!;
+    var blocked = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.use",
+        new { connectorId = paidId, workspaceId = wsId, taskKind = "voice",
+              estimatedCredits = 10.0 }));
+    Assert(!blocked.Ok &&
+           blocked.Error!.Code == ErrorCodes.ApprovalRequired,
+        DataJson(blocked));
+    Assert(blocked.Error!.Message.Contains("local TTS"),
+        blocked.Error.Message);
+    // Free/local connector selected by default when none named.
+    var free = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.register",
+        new { label = "Windows TTS", platform = "website",
+              accountLabel = "local", loginRoute = "desktop-app",
+              allowedTasks = new[] { "voice" }, workspaceId = wsId,
+              costTier = "local" }));
+    Assert(free.Ok, DataJson(free));
+    var used = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.use",
+        new { workspaceId = wsId, taskKind = "voice",
+              estimatedCredits = 0.0 }));
+    Assert(used.Ok, DataJson(used));
+    Assert(DataJson(used).Contains("Kharcha: 0"), DataJson(used));
+    var ping = await dispatcher.DispatchAsync(CommandObj.Create("status.ping"));
+    Assert(DataJson(ping).Contains("Kharcha: 0"), DataJson(ping));
+});
+
+Test("zero-cost: no purchase path, purchase text refused", () =>
+{
+    Assert(ZeroCostPolicy.PurchaseRefusal(
+        "ElevenLabs ka pro plan buy kar do") is not null);
+    Assert(ZeroCostPolicy.PurchaseRefusal(
+        "auto-upgrade kar do") is not null);
+    Assert(ZeroCostPolicy.PurchaseRefusal(
+        "CapCut mein video banao") is null);
+    Assert(!CommandTypes.All.Any(t =>
+        t.Contains("buy") || t.Contains("purchase") ||
+        t.Contains("subscribe") || t.Contains("upgrade")),
+        "no purchase command type exists");
+});
+
+// ---------- run ----------
+
+int passed = 0, failed = 0;
+foreach (var (name, run) in tests)
+{
+    try
+    {
+        await run();
+        passed++;
+        Console.WriteLine($"PASS {name}");
+    }
+    catch (Exception ex)
+    {
+        failed++;
+        Console.WriteLine($"FAIL {name}: {ex.Message}");
+    }
+}
+Console.WriteLine($"---\n{passed} passed, {failed} failed, {passed + failed} total");
+try { Directory.Delete(tempRoot, recursive: true); } catch { }
+return failed == 0 ? 0 : 1;
+
+/// <summary>Fake OS layer: records calls, file ops real (temp dirs), shell via /bin/sh.</summary>
+sealed class FakeOs : IOsLayer
+{
+    public List<string> Calls { get; } = new();
+    public string ScreenshotBase64 { get; set; } = Convert.ToBase64String(new byte[] { 1, 2, 3 });
+    private string _clipboard = "";
+    private readonly ShellRunner _shell =
+        new((shell, script) => ("/bin/sh", new[] { "-c", "echo fake-shell-output" }));
+
+    private Task Done(string name) { Calls.Add(name); return Task.CompletedTask; }
+    private Task<T> Done<T>(string name, T value) { Calls.Add(name); return Task.FromResult(value); }
+
+    public ScreenSize GetScreenSize() => new(1920, 1080);
+    public Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? w, int? h, int? mw, CancellationToken ct) =>
+        Done("screenshot", new ScreenshotResult("png", 1920, 1080, ScreenshotBase64));
+    public Task MouseMoveAsync(int x, int y, CancellationToken ct) => Done("mouse.move");
+    public Task MouseClickAsync(int? x, int? y, string b, int c, CancellationToken ct) => Done("mouse.click");
+    public Task MouseDragAsync(int a, int b, int c, int d, int dur, CancellationToken ct) => Done("mouse.drag");
+    public Task MouseScrollAsync(int? x, int? y, int dy, int dx, CancellationToken ct) => Done("mouse.scroll");
+    public Task KeyboardTypeAsync(string text, CancellationToken ct) => Done("keyboard.type");
+    public Task KeyboardKeyAsync(string key, CancellationToken ct) => Done("keyboard.key");
+    public Task KeyboardHotkeyAsync(IReadOnlyList<string> keys, CancellationToken ct) => Done("keyboard.hotkey");
+    public Task<string> ClipboardGetAsync(CancellationToken ct) => Done("clipboard.get", _clipboard);
+    public Task ClipboardSetAsync(string text, CancellationToken ct) { _clipboard = text; return Done("clipboard.set"); }
+    public Task AppOpenAsync(string target, string? args, CancellationToken ct) => Done("app.open");
+    public Task<List<WindowInfo>> WindowListAsync(CancellationToken ct) =>
+        Done("window.list", new List<WindowInfo> { new(1, "CapCut", "CapCut", 111) });
+    public Task WindowFocusAsync(long? h, string? t, CancellationToken ct) => Done("window.focus");
+    public Task<List<ProcessInfo>> ProcessListAsync(CancellationToken ct) =>
+        Done("process.list", new List<ProcessInfo> { new(111, "CapCut", 123456) });
+    public Task ProcessKillAsync(int pid, CancellationToken ct) => Done("process.kill");
+    public async Task<ShellResult> ShellRunAsync(string shell, string script, string? cwd, int timeoutMs, CancellationToken ct)
+    {
+        Calls.Add("shell.run");
+        return await _shell.RunAsync(shell, script, cwd, timeoutMs, ct);
+    }
+    public Task<List<FileEntry>> FileListAsync(string path, CancellationToken ct) =>
+        Done("file.list", FileOps.List(path));
+    public Task<FileReadResult> FileReadAsync(string path, int maxBytes, CancellationToken ct) =>
+        Done("file.read", FileOps.Read(path, maxBytes));
+    public Task FileWriteAsync(string path, byte[] content, bool overwrite, CancellationToken ct)
+    { FileOps.Write(path, content, overwrite); return Done("file.write"); }
+    public Task FileCopyAsync(string from, string to, bool overwrite, CancellationToken ct)
+    { FileOps.Copy(from, to, overwrite); return Done("file.copy"); }
+    public Task FileMoveAsync(string from, string to, bool overwrite, CancellationToken ct)
+    { FileOps.Move(from, to, overwrite); return Done("file.move"); }
+    public Task FileMkdirAsync(string path, CancellationToken ct)
+    { FileOps.Mkdir(path); return Done("file.mkdir"); }
+    public Task FileDeleteAsync(string path, bool recursive, CancellationToken ct)
+    { FileOps.Delete(path, recursive); return Done("file.delete"); }
+    public Task FileZipAsync(IReadOnlyList<string> sources, string zipPath, CancellationToken ct)
+    { FileOps.Zip(sources, zipPath); return Done("file.zip"); }
+    public Task FileUnzipAsync(string zipPath, string destDir, CancellationToken ct)
+    { FileOps.Unzip(zipPath, destDir); return Done("file.unzip"); }
+    public Task<List<FileEntry>> FileSearchAsync(string root, string nameContains, int maxResults, CancellationToken ct) =>
+        Done("file.search", FileOps.Search(root, nameContains, maxResults));
+    public Task<SystemInfoResult> SystemInfoAsync(CancellationToken ct) =>
+        Done("system.info", new SystemInfoResult("Windows 11", "TestPC", 12.5,
+            16L << 30, 8L << 30, new List<DiskInfo> { new("C:\\", 500L << 30, 200L << 30) }, 3600));
+    public Task<List<StartupEntry>> SystemStartupAsync(CancellationToken ct) =>
+        Done("system.startup", new List<StartupEntry>());
+    public Task<List<ServiceEntry>> SystemServicesAsync(CancellationToken ct) =>
+        Done("system.services", new List<ServiceEntry>());
+    public Task<List<EventEntry>> SystemEventsAsync(int count, CancellationToken ct) =>
+        Done("system.events", new List<EventEntry>());
+    public Task PowerAsync(string action, CancellationToken ct) => Done("power." + action);
+    public Task<SecurityStatusSnapshot> SecurityStatusAsync(CancellationToken ct) =>
+        Done("security.status", new SecurityStatusSnapshot(true, true, true, "fake"));
+    public Task BlockIpAsync(string ip, CancellationToken ct) => Done("security.blockIp");
+    public HealthSignalSnapshot HealthSnapshot { get; set; } = new();
+    public List<string> IsolatedAdapters { get; } = new();
+    public Task<HealthSignalSnapshot> HealthSignalsAsync(CancellationToken ct) =>
+        Done("health.signals", HealthSnapshot);
+    public Task<List<string>> IsolateNetworkAsync(CancellationToken ct)
+    {
+        Calls.Add("health.isolateNetwork");
+        IsolatedAdapters.Add("Wi-Fi");
+        return Task.FromResult(new List<string> { "Wi-Fi" });
+    }
+    public Task RestoreNetworkAsync(IReadOnlyList<string> adapters, CancellationToken ct) =>
+        Done("health.restoreNetwork");
+    public Task<int> GracefulCloseAppsAsync(CancellationToken ct) =>
+        Done("health.gracefulClose", 2);
+    public Func<string, HealthRepairActionResult>? RepairHandler { get; set; }
+    public List<string> RepairCalls { get; } = new();
+    public Task<HealthRepairActionResult> RunHealthRepairAsync(
+        string actionCode, CancellationToken ct)
+    {
+        Calls.Add("health.repair." + actionCode);
+        RepairCalls.Add(actionCode);
+        return Task.FromResult(RepairHandler?.Invoke(actionCode) ??
+            new HealthRepairActionResult(true, "fake repair ok"));
+    }
+}
+
+sealed class FakeEmailSender : IEmailSender, IHealthAlertEmailSender
+{
+    public bool IsConfigured { get; set; } = true;
+    public List<(string To, string Code)> Sent { get; } = new();
+    public bool FailSend { get; set; }
+    public Task SendOtpAsync(string toEmail, string code, CancellationToken ct = default)
+    {
+        if (FailSend) throw new InvalidOperationException("smtp down");
+        Sent.Add((toEmail, code));
+        return Task.CompletedTask;
+    }
+    public List<(string To, string Subject, string Body)> HealthAlerts { get; } = new();
+    public Task SendHealthAlertAsync(string toEmail, string subject, string body,
+        CancellationToken ct = default)
+    {
+        if (FailSend) throw new InvalidOperationException("smtp down");
+        HealthAlerts.Add((toEmail, subject, body));
+        return Task.CompletedTask;
+    }
+}
+
+sealed class HealthHarness
+{
+    public DateTimeOffset Now = new(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
+    public HealthSignalSnapshot Snapshot = new();
+    public AgentSettings Settings = new() { OtpEmail = "aamir@example.com" };
+    public List<HealthAlert> Alerts = new();
+    public FakeEmailSender Email = new();
+    public int Shutdowns, Isolations, GracefulCloses, EvidenceExports;
+    public List<string> Order = new();
+    public TaskCheckpointManager Tasks = null!;
+    public ProtectedJsonStore<HealthStateDocument> StateStore = null!;
+    public HealthMonitor Monitor = null!;
+    public Func<string, HealthRepairActionResult>? RepairHandler;
+    public Func<TimeSpan, Task<bool>>? VideoWait;
+
+    public HealthHarness(string dir)
+    {
+        Tasks = new TaskCheckpointManager(
+            new ProtectedJsonStore<TaskStoreDocument>(
+                Path.Combine(dir, "tasks.json")));
+        StateStore = new ProtectedJsonStore<HealthStateDocument>(
+            Path.Combine(dir, "health.json"));
+        Monitor = new HealthMonitor(new HealthMonitorOptions
+        {
+            Settings = () => Settings,
+            Clock = () => Now,
+            ReadSignalsAsync = _ => Task.FromResult(Snapshot),
+            AlertSink = new DelegateHealthAlertSink((alert, _) =>
+            {
+                Alerts.Add(alert);
+                return Task.CompletedTask;
+            }),
+            EmailSender = Email,
+            Security = new SecurityMonitor(new SecurityLog(null)),
+            StateStore = StateStore,
+            RunRepairAsync = (code, _) =>
+            {
+                Order.Add("repair." + code);
+                return Task.FromResult(RepairHandler?.Invoke(code) ??
+                    new HealthRepairActionResult(true, "fake repair ok"));
+            },
+            BlockAttackerIpsAsync = _ =>
+            {
+                Order.Add("repair.block_attacker_ip");
+                return Task.FromResult(1);
+            },
+            Actions = new HealthShutdownActions
+            {
+                CheckpointRunningTasksAsync = reason =>
+                {
+                    Order.Add("checkpoint");
+                    return Task.FromResult(Tasks.PauseActive(reason));
+                },
+                WaitForVideoTasksAsync = async (wait, _) =>
+                {
+                    Order.Add("video_wait");
+                    return VideoWait is null ? true : await VideoWait(wait);
+                },
+                IsolateNetworkAsync = _ =>
+                {
+                    Order.Add("isolate");
+                    Isolations++;
+                    return Task.FromResult(new List<string> { "Wi-Fi" });
+                },
+                RestoreNetworkAsync = (_, _) =>
+                {
+                    Order.Add("restore_network");
+                    return Task.CompletedTask;
+                },
+                GracefulCloseAppsAsync = _ =>
+                {
+                    Order.Add("graceful_close");
+                    GracefulCloses++;
+                    return Task.FromResult(2);
+                },
+                ExportEvidenceAsync = _ =>
+                {
+                    Order.Add("evidence");
+                    EvidenceExports++;
+                    return Task.FromResult<string?>("/tmp/evidence.zip");
+                },
+                ShutdownAsync = _ =>
+                {
+                    Order.Add("shutdown");
+                    Shutdowns++;
+                    return Task.CompletedTask;
+                },
+            },
+        });
+    }
+
+    public void AdvanceMinutes(double minutes) => Now = Now.AddMinutes(minutes);
+}
+
