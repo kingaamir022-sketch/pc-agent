@@ -1,0 +1,99 @@
+name: Build PC Agent
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version (single source of truth)
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "VERSION file invalid: $v" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building PC Agent $v"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run core tests (Linux-testable suite also runs here)
+        shell: pwsh
+        run: |
+          dotnet run --project tests/PcAgent.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { throw "PcAgent.Tests failed" }
+
+      - name: Run controller tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s controller/tests -v
+          if ($LASTEXITCODE -ne 0) { throw "controller tests failed" }
+
+      - name: Run relay tests
+        shell: pwsh
+        run: |
+          node --test relay/tests/
+          if ($LASTEXITCODE -ne 0) { throw "relay tests failed" }
+
+      - name: Publish single-file EXE (win-x64, self-contained)
+        shell: pwsh
+        run: |
+          dotnet publish src/PcAgent.App -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=${{ steps.ver.outputs.version }} `
+            -o publish
+          if ($LASTEXITCODE -ne 0) { throw "publish failed" }
+          Get-ChildItem publish
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory -Force portable | Out-Null
+          Copy-Item publish/PcAgent.exe portable/
+          Copy-Item README.md portable/ -ErrorAction SilentlyContinue
+          Compress-Archive -Path portable/* -DestinationPath "PC-Agent-$v-Portable.zip" -Force
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /DVERSION=$v installer\pc-agent.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+          Get-ChildItem *.exe
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-agent-${{ steps.ver.outputs.version }}
+          path: |
+            PC-Agent-*-Setup.exe
+            PC-Agent-*-Portable.zip
+
+      - name: Create GitHub Release (on version tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: PC Agent ${{ steps.ver.outputs.version }}
+          files: |
+            PC-Agent-*-Setup.exe
+            PC-Agent-*-Portable.zip
+          body: |
+            PC Agent ${{ steps.ver.outputs.version }}
+            - PC-Agent-${{ steps.ver.outputs.version }}-Setup.exe — installer (one-tap update asset)
+            - PC-Agent-${{ steps.ver.outputs.version }}-Portable.zip — portable
