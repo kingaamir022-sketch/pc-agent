@@ -1,0 +1,791 @@
+using System.Drawing.Drawing2D;
+using PcAgent.Core;
+
+namespace PcAgent.App;
+
+/// <summary>
+/// v0.2.0 design system: palette + custom-drawn controls (rounded buttons,
+/// cards, status chips, sidebar nav). No external dependencies; everything
+/// is System.Drawing so it scales cleanly at 100%/125%/150%.
+/// </summary>
+internal static class Theme
+{
+    public static Color C(string hex) => ColorTranslator.FromHtml(hex);
+    public static readonly Color SidebarTop = C(UiLayout.SidebarTop);
+    public static readonly Color SidebarBottom = C(UiLayout.SidebarBottom);
+    public static readonly Color ContentBg = C(UiLayout.ContentBg);
+    public static readonly Color CardBg = C(UiLayout.CardBg);
+    public static readonly Color CardBorder = C(UiLayout.CardBorder);
+    public static readonly Color Ink = C(UiLayout.Ink);
+    public static readonly Color Muted = C(UiLayout.Muted);
+    public static readonly Color Primary = C(UiLayout.Primary);
+    public static readonly Color PrimaryDark = C(UiLayout.PrimaryDark);
+    public static readonly Color Success = C(UiLayout.Success);
+    public static readonly Color Danger = C(UiLayout.Danger);
+    public static readonly Color WarningBg = C(UiLayout.WarningBg);
+    public static readonly Color WarningInk = C(UiLayout.WarningInk);
+    public static readonly Color SuccessBg = Color.FromArgb(220, 252, 231);
+    public static readonly Color DangerBg = Color.FromArgb(254, 226, 226);
+    public static readonly Color PrimaryBg = Color.FromArgb(219, 234, 254);
+    public static readonly Color Amber = Color.FromArgb(217, 119, 6);
+    public static readonly Color AmberBg = Color.FromArgb(254, 243, 199);
+    public static readonly Color SlateBg = Color.FromArgb(241, 245, 249);
+
+    public static Font Font(float size, FontStyle style = FontStyle.Regular) =>
+        new("Segoe UI", size, style);
+
+    public static GraphicsPath Rounded(Rectangle r, int radius)
+    {
+        var path = new GraphicsPath();
+        var d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+        if (d <= 0) { path.AddRectangle(r); return path; }
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    public static void StyleTextBox(TextBox box, bool mono = false, float size = 11f)
+    {
+        box.Font = mono ? new Font("Consolas", size, FontStyle.Bold) : Font(size);
+        box.BorderStyle = BorderStyle.FixedSingle;
+        box.BackColor = Color.White;
+        box.ForeColor = Ink;
+        box.Margin = new Padding(0, 4, 0, 12);
+        box.Height = UiLayout.InputHeight;
+        box.Enter += (_, _) => box.BackColor = Color.FromArgb(239, 246, 255);
+        box.Leave += (_, _) => box.BackColor = Color.White;
+    }
+
+    public static void StyleList(ListBox list, int height)
+    {
+        list.Height = height;
+        list.Font = Font(10.5f);
+        list.BorderStyle = BorderStyle.FixedSingle;
+        list.BackColor = Color.FromArgb(248, 250, 252);
+        list.ForeColor = Ink;
+        list.Margin = new Padding(0, 4, 0, 12);
+        list.IntegralHeight = false;
+        list.ItemHeight = 32;
+        list.DrawMode = DrawMode.OwnerDrawFixed;
+        list.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0) return;
+            var selected = (e.State & DrawItemState.Selected) != 0;
+            using (var bg = new SolidBrush(selected
+                       ? PrimaryBg
+                       : e.Index % 2 == 0 ? Color.White : SlateBg))
+                e.Graphics.FillRectangle(bg, e.Bounds);
+            TextRenderer.DrawText(e.Graphics,
+                list.Items[e.Index]?.ToString() ?? "", list.Font,
+                new Rectangle(e.Bounds.X + 12, e.Bounds.Y,
+                    e.Bounds.Width - 20, e.Bounds.Height),
+                selected ? PrimaryDark : Ink,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis);
+        };
+    }
+}
+
+/// <summary>Primary action button: rounded, centered text, hover/press states.</summary>
+internal sealed class RoundedButton : Button
+{
+    public Color Fill { get; set; } = Theme.Primary;
+    public Color FillHover { get; set; } = Theme.PrimaryDark;
+    public int Radius { get; set; } = UiLayout.ButtonRadius;
+    public string? IconKind { get; set; }
+    /// <summary>primary | secondary | success | danger | ghost</summary>
+    public string Variant { get; set; } = "primary";
+    private bool _hover, _down;
+
+    public RoundedButton()
+    {
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Color.Transparent;
+        ForeColor = Color.White;
+        Font = Theme.Font(11f, FontStyle.Bold);
+        Height = UiLayout.PrimaryButtonHeight;
+        Cursor = Cursors.Hand;
+        Margin = new Padding(0, 4, 0, 8); // 8px grid
+        TextAlign = ContentAlignment.MiddleCenter;
+        UseVisualStyleBackColor = false;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        // Paint parent background first so rounded corners blend.
+        if (Parent is not null)
+            using (var bg = new SolidBrush(Parent.BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+        // Button hierarchy: primary/success solid, secondary white+border,
+        // danger light-red outline (secondary weight), ghost text-only.
+        var (fill, ink, border) = Variant switch
+        {
+            "secondary" => (_hover ? Theme.SlateBg : Color.White, Theme.Ink,
+                _hover ? Theme.Primary : Theme.CardBorder),
+            "danger" => (_hover ? Theme.DangerBg : Color.White, Theme.Danger,
+                Color.FromArgb(252, 165, 165)),
+            "ghost" => (_hover ? Theme.SlateBg : Color.Transparent,
+                Theme.Muted, Color.Transparent),
+            "success" => (_down ? Color.FromArgb(21, 128, 61)
+                : _hover ? Color.FromArgb(21, 128, 61) : Theme.Success,
+                Color.White, Color.Transparent),
+            _ => (_down ? Theme.PrimaryDark : _hover ? FillHover : Fill,
+                Color.White, Color.Transparent),
+        };
+        if (!Enabled) { fill = Theme.SlateBg; ink = Theme.Muted; border = Theme.CardBorder; }
+        using var path = Theme.Rounded(rect, Radius);
+        if (fill != Color.Transparent)
+            using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
+        if (border != Color.Transparent)
+            using (var pen = new Pen(border, 1.2f)) g.DrawPath(pen, path);
+        ForeColor = ink;
+        var textRect = rect;
+        if (IconKind is not null)
+        {
+            var tw = TextRenderer.MeasureText(Text, Font).Width;
+            var ix = Math.Max(16, (Width - tw) / 2 - 30);
+            Icons.Draw(g, IconKind,
+                new RectangleF(ix, (Height - 22) / 2f, 22, 22),
+                ink, 2f);
+            textRect = new Rectangle(ix + 28, 0, Width - ix - 28, Height);
+        }
+        TextRenderer.DrawText(g, Text, Font, textRect, ink,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+    }
+}
+
+/// <summary>Har page ke upar rang-daar gradient hero banner: bara icon
+/// tile, page title, subtitle, sajawati gole. Sidebar se alag, content
+/// side ka design har page par nazar aata hai.</summary>
+internal sealed class PageHero : Panel
+{
+    private readonly string _icon;
+    private readonly Color _from, _to;
+    private readonly string _title, _subtitle;
+
+    public PageHero(string icon, Color from, Color to, string title,
+        string subtitle)
+    {
+        _icon = icon; _from = from; _to = to;
+        _title = title; _subtitle = subtitle;
+        Height = UiLayout.PageHeroHeight;
+        Margin = new Padding(0, 0, 0, 16);
+        DoubleBuffered = true;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Parent is not null)
+            using (var bg = new SolidBrush(Parent.BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+        using var path = Theme.Rounded(rect, UiLayout.CardRadius);
+        using (var grad = new LinearGradientBrush(rect, _from, _to, 25f))
+            g.FillPath(grad, path);
+        // Sajawati gole dayein taraf (halke, text se door).
+        using (var soft = new SolidBrush(Color.FromArgb(36, 255, 255, 255)))
+        {
+            g.FillEllipse(soft, Width - 190, -70, 210, 210);
+            g.FillEllipse(soft, Width - 90, 46, 130, 130);
+        }
+        // Icon tile: halka safed gol chokor, safed icon.
+        var tile = new Rectangle(24, (Height - UiLayout.PageHeroIconTile) / 2,
+            UiLayout.PageHeroIconTile, UiLayout.PageHeroIconTile);
+        using (var tp = Theme.Rounded(tile, 16))
+        using (var tb = new SolidBrush(Color.FromArgb(48, 255, 255, 255)))
+            g.FillPath(tb, tp);
+        Icons.Draw(g, _icon,
+            new RectangleF(tile.X + 13, tile.Y + 13, 30, 30),
+            Color.White, 2.1f);
+        using var titleFont = Theme.Font(17f, FontStyle.Bold);
+        using var subFont = Theme.Font(10.5f);
+        TextRenderer.DrawText(g, _title, titleFont,
+            new Rectangle(98, 22, Width - 130, 34), Color.White,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, _subtitle, subFont,
+            new Rectangle(98, 58, Width - 130, 30),
+            Color.FromArgb(219, 234, 254),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        base.OnPaint(e);
+    }
+}
+
+/// <summary>White rounded card with soft border; hosts one section's controls.</summary>
+internal sealed class CardPanel : Panel
+{
+    /// <summary>Bayein kinare ki rang-daar patti (card header icon ke rang mein).</summary>
+    public Color Accent { get; set; } = Theme.Primary;
+
+    public CardPanel()
+    {
+        BackColor = Theme.CardBg;
+        Padding = new Padding(UiLayout.CardPadding);
+        Margin = new Padding(0, 0, 0, 16);
+        DoubleBuffered = true;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Parent is not null)
+            using (var bg = new SolidBrush(Parent.BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+        var shadow = new Rectangle(0, 2, Width - 1, Height - 2);
+        using (var sp = Theme.Rounded(shadow, UiLayout.CardRadius))
+        using (var sb = new SolidBrush(Color.FromArgb(18, 15, 35, 66)))
+            g.FillPath(sb, sp);
+        var rect = new Rectangle(0, 0, Width - 2, Height - 3);
+        using var path = Theme.Rounded(rect, UiLayout.CardRadius);
+        using (var brush = new SolidBrush(Theme.CardBg)) g.FillPath(brush, path);
+        using var pen = new Pen(Theme.CardBorder, 1f);
+        g.DrawPath(pen, path);
+        // Accent patti bayein kinare par, gol kinaron ke andar clip karke.
+        var state = g.Save();
+        g.SetClip(path);
+        using (var ab = new SolidBrush(Accent))
+            g.FillRectangle(ab, 0, 0, UiLayout.CardAccentWidth, Height);
+        g.Restore(state);
+        base.OnPaint(e);
+    }
+}
+
+/// <summary>Status pill chip (Pair / Relay / OTP / STOP) in the header.</summary>
+internal sealed class ChipLabel : Label
+{
+    public Color ChipFill { get; set; } = Color.FromArgb(226, 232, 240);
+    public Color ChipInk { get; set; } = Theme.Ink;
+
+    public ChipLabel()
+    {
+        AutoSize = false;
+        Font = Theme.Font(9.5f, FontStyle.Bold);
+        TextAlign = ContentAlignment.MiddleCenter;
+        Margin = new Padding(0, 0, 8, 0);
+        DoubleBuffered = true;
+    }
+
+    public void SetState(string text, bool ok, bool bad = false)
+    {
+        Text = text;
+        ChipFill = bad ? Color.FromArgb(254, 226, 226)
+            : ok ? Color.FromArgb(220, 252, 231)
+            : Color.FromArgb(226, 232, 240);
+        ChipInk = bad ? Color.FromArgb(153, 27, 27)
+            : ok ? Color.FromArgb(22, 101, 52) : Theme.Muted;
+        Width = TextRenderer.MeasureText(text, Font).Width + 38;
+        Height = 28;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Parent is not null)
+            using (var bg = new SolidBrush(Parent.BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+        using var path = Theme.Rounded(rect, Height / 2);
+        using (var brush = new SolidBrush(ChipFill)) g.FillPath(brush, path);
+        using (var dot = new SolidBrush(ChipInk))
+            g.FillEllipse(dot, 11, (Height - 7) / 2f, 7, 7);
+        TextRenderer.DrawText(g, Text, Font,
+            new Rectangle(20, 0, Width - 26, Height), ChipInk,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+    }
+}
+
+/// <summary>Sidebar navigation item with icon glyph + label, selected state.</summary>
+internal sealed class NavButton : Button
+{
+    public string SectionId { get; }
+    public string IconKind { get; }
+    public bool Selected { get; set; }
+    private bool _hover;
+
+    public NavButton(string sectionId, string iconKind, string label)
+    {
+        SectionId = sectionId;
+        IconKind = iconKind;
+        Text = label;
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Color.Transparent;
+        ForeColor = Color.White;
+        Font = Theme.Font(10.5f, FontStyle.Bold);
+        Height = UiLayout.NavItemHeight;
+        Cursor = Cursors.Hand;
+        Margin = new Padding(12, 2, 12, 2);
+        UseVisualStyleBackColor = false;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        // Sidebar gradient shows through: paint nothing opaque behind.
+        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+        if (Selected || _hover)
+        {
+            using var path = Theme.Rounded(rect, 10);
+            using var brush = new SolidBrush(Selected
+                ? Color.FromArgb(37, 99, 235)
+                : Color.FromArgb(36, 255, 255, 255));
+            g.FillPath(brush, path);
+        }
+        if (Selected)
+        {
+            using var brush = new SolidBrush(Color.FromArgb(56, 189, 248));
+            using var bar = Theme.Rounded(new Rectangle(0, 10, 4, Height - 20), 2);
+            g.FillPath(brush, bar);
+        }
+        var ink = Selected || _hover ? Color.White : Color.FromArgb(199, 214, 236);
+        Icons.Draw(g, IconKind,
+            new RectangleF(16, (Height - UiLayout.NavIconSize) / 2f,
+                UiLayout.NavIconSize, UiLayout.NavIconSize), ink);
+        TextRenderer.DrawText(g, Text, Font,
+            new Rectangle(48, 0, Width - 56, Height), ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+    }
+}
+
+/// <summary>
+/// Label that wraps to the available width and sizes its height to fit —
+/// the fix for text/buttons being cut off at the right edge.
+/// </summary>
+internal sealed class WrapLabel : Label
+{
+    public WrapLabel(string text, float size = 10.5f, bool bold = false, bool muted = false)
+    {
+        Text = text;
+        Font = Theme.Font(size, bold ? FontStyle.Bold : FontStyle.Regular);
+        ForeColor = muted ? Theme.Muted : Theme.Ink;
+        AutoSize = false;
+        Margin = new Padding(0, 0, 0, 8);
+    }
+
+    public void FitWidth(int width)
+    {
+        if (width <= 40) return;
+        Width = width;
+        var measured = TextRenderer.MeasureText(Text, Font,
+            new Size(width, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+        Height = Math.Max(measured.Height + 4, Font.Height + 4);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor,
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl |
+            TextFormatFlags.Top | TextFormatFlags.Left);
+    }
+}
+
+/// <summary>Home quick-action card button: icon + title + subtitle,
+/// white card look, hover border (TeamViewer-clean, uncrowded).</summary>
+internal sealed class ActionCardButton : Button
+{
+    public string IconKind { get; set; } = "home";
+    public string Subtitle { get; set; } = "";
+    private bool _hover, _down;
+
+    public ActionCardButton()
+    {
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Color.Transparent;
+        Height = UiLayout.QuickActionCardHeight;
+        Cursor = Cursors.Hand;
+        Margin = new Padding(0, 0, 12, 12);
+        UseVisualStyleBackColor = false;
+        Font = Theme.Font(12f, FontStyle.Bold);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Parent is not null)
+            using (var bg = new SolidBrush(Parent.BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+        var rect = new Rectangle(0, 0, Width - 2, Height - 2);
+        using var path = Theme.Rounded(rect, UiLayout.CardRadius);
+        using (var brush = new SolidBrush(!Enabled
+                   ? Color.FromArgb(241, 245, 249)
+                   : _down ? Color.FromArgb(239, 246, 255) : Theme.CardBg))
+            g.FillPath(brush, path);
+        using (var pen = new Pen(_hover && Enabled ? Theme.Primary : Theme.CardBorder,
+                   _hover && Enabled ? 2f : 1f))
+            g.DrawPath(pen, path);
+        // Icon in a soft blue disc, title + subtitle to its right.
+        var disc = new Rectangle(16, (Height - 48) / 2, 48, 48);
+        using (var b = new SolidBrush(Color.FromArgb(219, 234, 254)))
+            g.FillEllipse(b, disc);
+        Icons.Draw(g, IconKind,
+            new RectangleF(disc.X + 12, disc.Y + 12, 24, 24), Theme.Primary, 1.9f);
+        var ink = Enabled ? Theme.Ink : Theme.Muted;
+        TextRenderer.DrawText(g, Text, Font,
+            new Rectangle(80, Height / 2 - 26, Width - 92, 28), ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, Subtitle, Theme.Font(10f),
+            new Rectangle(80, Height / 2 + 2, Width - 92, 24), Theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+    }
+}
+
+/// <summary>One live step row: state disc (check/alert/clock) + plain
+/// words + time, with a connecting line (desktop-agent step list).</summary>
+internal sealed class StepRow : Panel
+{
+    public string StepText { get; set; } = "";
+    public string TimeText { get; set; } = "";
+    public bool Ok { get; set; } = true;
+    public bool IsLast { get; set; }
+
+    public StepRow()
+    {
+        Height = UiLayout.StepRowHeight;
+        BackColor = Color.Transparent;
+        Margin = new Padding(0);
+        DoubleBuffered = true;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (!IsLast)
+            using (var pen = new Pen(Theme.CardBorder, 2f))
+                g.DrawLine(pen, 13, 30, 13, Height);
+        var disc = new Rectangle(2, 6, 22, 22);
+        using (var b = new SolidBrush(Ok
+                   ? Color.FromArgb(220, 252, 231)
+                   : Color.FromArgb(254, 226, 226)))
+            g.FillEllipse(b, disc);
+        Icons.Draw(g, Ok ? "check" : "alert",
+            new RectangleF(6, 10, 14, 14),
+            Ok ? Theme.Success : Theme.Danger, 2.2f);
+        TextRenderer.DrawText(g, StepText, Theme.Font(11f),
+            new Rectangle(36, 0, Math.Max(60, Width - 130), Height), Theme.Ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, TimeText, Theme.Font(9.5f),
+            new Rectangle(Width - 88, 0, 84, Height), Theme.Muted,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+    }
+}
+
+/// <summary>Chat message bubble: user right (blue), assistant left
+/// (white/gray), rounded, wraps, height fits text at set width.</summary>
+internal sealed class ChatBubble : Panel
+{
+    public string Role { get; }
+    public string MessageText { get; }
+    public string TimeText { get; }
+
+    public ChatBubble(string role, string text, string timeText)
+    {
+        Role = role;
+        MessageText = text;
+        TimeText = timeText;
+        BackColor = Color.Transparent;
+        Margin = new Padding(0, 0, 0, 10);
+        DoubleBuffered = true;
+    }
+
+    public void FitWidth(int hostWidth)
+    {
+        var maxBubble = Math.Max(180,
+            hostWidth * UiLayout.BubbleMaxWidthPercent / 100);
+        var measured = TextRenderer.MeasureText(MessageText, Theme.Font(11f),
+            new Size(maxBubble - 32, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+        var bubbleW = Math.Min(maxBubble,
+            Math.Max(120, measured.Width + 32));
+        Width = hostWidth;
+        Height = measured.Height + 34;
+        _bubble = new Rectangle(
+            UiLayout.BubbleOnRight(Role) ? hostWidth - bubbleW : 0,
+            0, bubbleW, Height - 2);
+        Invalidate();
+    }
+
+    private Rectangle _bubble;
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (_bubble.Width <= 0) return;
+        var mine = UiLayout.BubbleOnRight(Role);
+        using var path = Theme.Rounded(_bubble, UiLayout.BubbleRadius);
+        using (var brush = new SolidBrush(mine
+                   ? Theme.Primary : Color.FromArgb(241, 245, 249)))
+            g.FillPath(brush, path);
+        if (!mine)
+            using (var pen = new Pen(Theme.CardBorder))
+                g.DrawPath(pen, path);
+        var ink = mine ? Color.White : Theme.Ink;
+        TextRenderer.DrawText(g, MessageText, Theme.Font(11f),
+            new Rectangle(_bubble.X + 16, 10, _bubble.Width - 32,
+                _bubble.Height - 30), ink,
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl |
+            TextFormatFlags.Top | TextFormatFlags.Left);
+        TextRenderer.DrawText(g, TimeText, Theme.Font(8.5f),
+            new Rectangle(_bubble.X + 16, _bubble.Bottom - 20,
+                _bubble.Width - 32, 16),
+            mine ? Color.FromArgb(191, 219, 254) : Theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+    }
+}
+
+/// <summary>Status tile: colored icon tile + chhota label + bold value +
+/// rang wala dot. Health/Security/OTP pages ki upar wali row.</summary>
+internal sealed class StatusTile : Panel
+{
+    public string IconKind { get; set; } = "info";
+    public string TileLabel { get; set; } = "";
+    public string Value { get; set; } = "—";
+    /// <summary>ok | bad | warn | neutral</summary>
+    public string State { get; set; } = "neutral";
+
+    public StatusTile()
+    {
+        Height = UiLayout.StatusTileHeight;
+        BackColor = Color.Transparent;
+        Margin = new Padding(0, 0, 12, 12);
+        DoubleBuffered = true;
+    }
+
+    public void Set(string value, string state)
+    {
+        Value = value; State = state; Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Parent is not null)
+            using (var bg = new SolidBrush(Parent.BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+        var (tileBg, ink) = State switch
+        {
+            "ok" => (Theme.SuccessBg, Theme.Success),
+            "bad" => (Theme.DangerBg, Theme.Danger),
+            "warn" => (Theme.AmberBg, Theme.Amber),
+            _ => (Theme.PrimaryBg, Theme.Primary),
+        };
+        var rect = new Rectangle(0, 0, Width - 2, Height - 2);
+        using var path = Theme.Rounded(rect, UiLayout.CardRadius);
+        using (var brush = new SolidBrush(Theme.CardBg)) g.FillPath(brush, path);
+        using (var pen = new Pen(Theme.CardBorder)) g.DrawPath(pen, path);
+        var tile = new Rectangle(14, 14, 40, 40);
+        using (var tp = Theme.Rounded(tile, 11))
+        using (var tb = new SolidBrush(tileBg)) g.FillPath(tb, tp);
+        Icons.Draw(g, IconKind, new RectangleF(23, 23, 22, 22), ink, 1.9f);
+        TextRenderer.DrawText(g, TileLabel.ToUpperInvariant(),
+            Theme.Font(8.5f, FontStyle.Bold),
+            new Rectangle(66, 16, Width - 78, 18), Theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
+            new Rectangle(66, 36, Width - 78, 30), Theme.Ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        using var dot = new SolidBrush(ink);
+        g.FillEllipse(dot, 18, Height - 20, 8, 8);
+    }
+}
+
+/// <summary>Drawn toggle switch (checkbox ki jagah), CheckBox API same.</summary>
+internal sealed class ToggleSwitch : CheckBox
+{
+    public ToggleSwitch()
+    {
+        AutoSize = false;
+        Height = 40;
+        Font = Theme.Font(11f);
+        ForeColor = Theme.Ink;
+        Cursor = Cursors.Hand;
+        Margin = new Padding(0, 4, 0, 8);
+        DoubleBuffered = true;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Parent is not null)
+            using (var bg = new SolidBrush(Parent.BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+        var track = new Rectangle(0, (Height - UiLayout.ToggleSwitchHeight) / 2,
+            UiLayout.ToggleSwitchWidth, UiLayout.ToggleSwitchHeight);
+        using var path = Theme.Rounded(track, UiLayout.ToggleSwitchHeight / 2);
+        using (var brush = new SolidBrush(!Enabled
+                   ? Color.FromArgb(203, 213, 225)
+                   : Checked ? Theme.Success : Color.FromArgb(148, 163, 184)))
+            g.FillPath(brush, path);
+        var knobX = Checked ? track.Right - 23 : track.X + 3;
+        using (var knob = new SolidBrush(Color.White))
+            g.FillEllipse(knob, knobX, track.Y + 3, 20, 20);
+        TextRenderer.DrawText(g, Text, Font,
+            new Rectangle(UiLayout.ToggleSwitchWidth + 12, 0,
+                Width - UiLayout.ToggleSwitchWidth - 16, Height),
+            Enabled ? ForeColor : Theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.WordBreak);
+    }
+}
+
+/// <summary>Numbered step badge (1-2-3) Pairing/OTP step cards ke liye.</summary>
+internal sealed class StepBadge : Panel
+{
+    public int Number { get; set; } = 1;
+    public StepBadge()
+    {
+        Size = new Size(34, 34);
+        BackColor = Color.Transparent;
+        DoubleBuffered = true;
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var b = new SolidBrush(Theme.Primary))
+            g.FillEllipse(b, 1, 1, 32, 32);
+        TextRenderer.DrawText(g, Number.ToString(),
+            Theme.Font(13f, FontStyle.Bold), ClientRectangle, Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+}
+
+/// <summary>Kaam task card: title, halat, progress bar, step count.</summary>
+internal sealed class TaskCard : Panel
+{
+    public string TaskTitle { get; set; } = "";
+    public string Detail { get; set; } = "";
+    public int Percent { get; set; }
+    public bool SelectedCard { get; set; }
+    private bool _hover;
+
+    public TaskCard()
+    {
+        Height = UiLayout.TaskCardHeight;
+        BackColor = Color.Transparent;
+        Margin = new Padding(0, 0, 0, 10);
+        Cursor = Cursors.Hand;
+        DoubleBuffered = true;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Parent is not null)
+            using (var bg = new SolidBrush(Parent.BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+        var rect = new Rectangle(0, 0, Width - 2, Height - 2);
+        using var path = Theme.Rounded(rect, UiLayout.CardRadius);
+        using (var brush = new SolidBrush(SelectedCard
+                   ? Color.FromArgb(239, 246, 255) : Theme.CardBg))
+            g.FillPath(brush, path);
+        using (var pen = new Pen(SelectedCard || _hover
+                   ? Theme.Primary : Theme.CardBorder,
+                   SelectedCard || _hover ? 2f : 1f))
+            g.DrawPath(pen, path);
+        var tile = new Rectangle(14, 14, 40, 40);
+        using (var tp = Theme.Rounded(tile, 11))
+        using (var tb = new SolidBrush(Theme.AmberBg)) g.FillPath(tb, tp);
+        Icons.Draw(g, "pause", new RectangleF(23, 23, 22, 22), Theme.Amber, 2f);
+        TextRenderer.DrawText(g, TaskTitle, Theme.Font(11.5f, FontStyle.Bold),
+            new Rectangle(66, 12, Width - 150, 24), Theme.Ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, Percent + "%", Theme.Font(11f, FontStyle.Bold),
+            new Rectangle(Width - 76, 12, 60, 24), Theme.Primary,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+        TextRenderer.DrawText(g, Detail, Theme.Font(9.5f),
+            new Rectangle(66, 36, Width - 82, 20), Theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        var bar = new Rectangle(66, Height - 16, Width - 82,
+            UiLayout.ProgressBarHeight);
+        using (var bp = Theme.Rounded(bar, 4))
+        using (var bb = new SolidBrush(Theme.SlateBg)) g.FillPath(bb, bp);
+        var filled = Math.Max(0, bar.Width * Percent / 100);
+        if (filled > 6)
+        {
+            var fr = new Rectangle(bar.X, bar.Y, filled, bar.Height);
+            using var fp = Theme.Rounded(fr, 4);
+            using var fb = new SolidBrush(Theme.Primary);
+            g.FillPath(fb, fp);
+        }
+    }
+}
+
+/// <summary>Filter chip button (Activity Log).</summary>
+internal sealed class FilterChip : Button
+{
+    public bool Active { get; set; }
+    public FilterChip()
+    {
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Color.Transparent;
+        Font = Theme.Font(10f, FontStyle.Bold);
+        Height = 34;
+        Cursor = Cursors.Hand;
+        Margin = new Padding(0, 0, 8, 8);
+        UseVisualStyleBackColor = false;
+        AutoSize = false;
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Parent is not null)
+            using (var bg = new SolidBrush(Parent.BackColor))
+                g.FillRectangle(bg, ClientRectangle);
+        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+        using var path = Theme.Rounded(rect, Height / 2);
+        using (var brush = new SolidBrush(Active
+                   ? Theme.Primary : Theme.SlateBg)) g.FillPath(brush, path);
+        TextRenderer.DrawText(g, Text, Font, rect,
+            Active ? Color.White : Theme.Muted,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+}

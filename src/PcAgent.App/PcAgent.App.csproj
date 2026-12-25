@@ -7,8 +7,15 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <RootNamespace>PcAgent.App</RootNamespace>
     <AssemblyName>PcAgent</AssemblyName>
+    <!-- v0.2.0 logo: taskbar / Explorer / Alt-Tab icon (multi-size .ico). -->
+    <ApplicationIcon>Assets\pc-agent.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\PcAgent.Core\PcAgent.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\pc-agent.ico" />
+    <EmbeddedResource Include="Assets\pc-agent-logo.png" />
+    <None Include="Assets\pc-agent-*.png" />
   </ItemGroup>
 </Project>

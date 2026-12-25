@@ -374,6 +374,10 @@ public sealed class HealthMonitor
     public bool BootBlocked => _bootBlocked;
     public string State => _state;
     public HealthAlert? LastAlert => _lastAlert;
+    /// <summary>UI status tiles ke liye read-only halat.</summary>
+    public HealthSignalSnapshot? LastSnapshot => _lastSnapshot;
+    public IReadOnlyList<HealthFinding> Findings => _findings;
+    public int AlertCount => _alertCount;
 
     // Shutdown flow is critical-extreme-only; the old serious threshold
     // setting is normalized to "critical" and never widens this.

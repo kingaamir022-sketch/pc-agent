@@ -693,9 +693,9 @@ Test("settings: normalize + save/load round-trip", () =>
     AssertEq("dev-1", loaded.DeviceId);
 });
 
-Test("version: assembly version comes from /VERSION (0.1.1)", () =>
+Test("version: assembly version comes from /VERSION (0.2.0)", () =>
 {
-    AssertEq("0.1.1", AppVersion.Current);
+    AssertEq("0.2.0", AppVersion.Current);
 });
 
 
@@ -2224,6 +2224,182 @@ TestAsync("app.open: launched path reported", async () =>
         .Contains("launched"));
 });
 
+
+
+// ---------- v0.2.0 design: sidebar sections + no-cutoff layout ----------
+
+Test("ui: all sidebar sections present in order", () =>
+{
+    var ids = UiLayout.Sections.Select(s => s.Id).ToArray();
+    AssertEq("home,pairing,otp,health,security,kaam,chats,settings,log",
+        string.Join(",", ids));
+    Assert(UiLayout.Sections.All(s => s.Label.Length > 0));
+});
+
+Test("ui: content fits without cutoff at 100/125/150% scaling", () =>
+{
+    foreach (var scale in new[] { 1.0, 1.25, 1.5 })
+    {
+        // Default and minimum window widths, scaled like Windows DPI.
+        Assert(UiLayout.FitsWithoutCutoff(
+            (int)(UiLayout.DefaultWindowWidth * scale), scale),
+            $"default width at {scale}");
+        Assert(UiLayout.FitsWithoutCutoff(
+            (int)(UiLayout.MinWindowWidth * scale), scale),
+            $"min width at {scale}");
+        Assert(UiLayout.ContentWidth(
+            (int)(UiLayout.DefaultWindowWidth * scale), scale) > 600);
+    }
+    // Sidebar never eats the whole window.
+    Assert(UiLayout.SidebarWidth < UiLayout.MinWindowWidth / 3);
+    Assert(UiLayout.StopButtonHeight >= 56, "STOP stays big/findable");
+    Assert(UiLayout.PrimaryButtonHeight >= 44, "primary actions big");
+});
+
+Test("ui: palette contrast (dark sidebar, light content, readable ink)", () =>
+{
+    Assert(UiLayout.Luminance(UiLayout.SidebarTop) < 0.25, "sidebar dark");
+    Assert(UiLayout.Luminance(UiLayout.ContentBg) > 0.8, "content light");
+    Assert(UiLayout.Luminance(UiLayout.CardBg) > 0.95, "cards white");
+    Assert(UiLayout.Luminance(UiLayout.Ink) < 0.25, "ink dark on light");
+    Assert(UiLayout.Luminance(UiLayout.Danger) < 0.55, "STOP red readable");
+});
+
+
+Test("ui: professional polish constants (nav 44, radius, type scale)", () =>
+{
+    AssertEq(44, UiLayout.NavItemHeight);
+    AssertEq(10, UiLayout.ButtonRadius);
+    Assert(UiLayout.PageTitlePt >= 20 && UiLayout.PageTitlePt <= 22);
+    Assert(UiLayout.CardTitlePt >= 13 && UiLayout.CardTitlePt <= 14);
+    AssertEq(20, UiLayout.CardPadding);
+    AssertEq(8, UiLayout.SpacingUnit);
+});
+
+Test("ui: every section has a drawn vector icon kind (no font glyphs)", () =>
+{
+    foreach (var sec in UiLayout.Sections)
+        Assert(UiLayout.IconKinds.Contains(sec.Id), sec.Id);
+    Assert(UiLayout.IconKinds.Contains("stop"));
+    AssertEq(UiLayout.IconKinds.Length,
+        UiLayout.IconKinds.Distinct().Count());
+});
+
+Test("ui: home quick actions are real commands, uncrowded 2-col", () =>
+{
+    AssertEq(4, UiLayout.QuickActions.Length);
+    AssertEq(2, UiLayout.QuickActionColumns);
+    foreach (var a in UiLayout.QuickActions)
+    {
+        Assert(a.Label.Length > 0 && a.Subtitle.Length > 0, a.Id);
+        Assert(UiLayout.IconKinds.Contains(a.Icon), a.Icon);
+        Assert(CommandTypes.All.Contains(a.Command), a.Command);
+    }
+    AssertEq("capcut,chrome,health,screenshot",
+        string.Join(",", UiLayout.QuickActions.Select(a => a.Id)));
+    Assert(UiLayout.HeroCardHeight >= 140, "hero device card prominent");
+    Assert(UiLayout.QuickActionCardHeight >= 80, "quick cards tappable");
+});
+
+Test("ui: live steps plain words, never raw command names", () =>
+{
+    AssertEq("CapCut kholo", UiLayout.QuickActions[0].Label);
+    Assert(PlainActivity.Describe("app.open", true).Contains("App kholi"));
+    Assert(PlainActivity.Describe("screen.screenshot", true)
+        .Contains("tasveer"));
+    Assert(PlainActivity.Describe("health.status", false)
+        .Contains("nahi ho saka"));
+    foreach (var type in CommandTypes.All)
+    {
+        var words = PlainActivity.Describe(type, true);
+        Assert(words.Length > 0 && !words.Contains(type),
+            type + " -> " + words);
+    }
+    Assert(UiLayout.MaxLiveSteps is >= 5 and <= 12, "step list short");
+});
+
+Test("ui: chat composer + bubbles (user right, assistant left)", () =>
+{
+    Assert(UiLayout.BubbleOnRight("user"));
+    Assert(!UiLayout.BubbleOnRight("assistant"));
+    Assert(!UiLayout.BubbleOnRight("system"));
+    Assert(UiLayout.ComposerHeight >= 56, "composer bara");
+    Assert(UiLayout.BubbleMaxWidthPercent is >= 60 and <= 80);
+    foreach (var icon in new[] { "capcut", "chrome", "camera", "send",
+             "check", "clock", "alert" })
+        Assert(UiLayout.IconKinds.Contains(icon), icon);
+});
+
+Test("ui: content best design (max-width, tiles, hierarchy, switches)", () =>
+{
+    // Content column capped + centered, sidebar untouched width
+    Assert(UiLayout.ContentMaxWidth is >= 760 and <= 960);
+    AssertEq(UiLayout.ContentMaxWidth,
+        UiLayout.CenteredContentWidth(2000));
+    AssertEq(700, UiLayout.CenteredContentWidth(700));
+    AssertEq(236, UiLayout.SidebarWidth);
+    AssertEq(40, UiLayout.InputHeight);
+    AssertEq(20, UiLayout.CardPadding);
+    // Har page ki subtitle hai
+    foreach (var sec in UiLayout.Sections)
+        Assert(UiLayout.PageSubtitle(sec.Id).Length > 0, sec.Id);
+    // Button hierarchy complete, danger secondary weight
+    AssertEq("primary,secondary,success,danger,ghost",
+        string.Join(",", UiLayout.ButtonVariants));
+    Assert(UiLayout.DangerButtonHeight < UiLayout.PrimaryButtonHeight);
+    // Health/Security tiles + icons drawn kinds mein hain
+    AssertEq("halat,bsod,defender,firewall",
+        string.Join(",", UiLayout.HealthTiles.Select(t => t.Id)));
+    AssertEq("firewall,defender,realtime",
+        string.Join(",", UiLayout.SecurityTiles.Select(t => t.Id)));
+    foreach (var t in UiLayout.HealthTiles.Concat(UiLayout.SecurityTiles))
+        Assert(UiLayout.IconKinds.Contains(t.Icon), t.Icon);
+    foreach (var icon in new[] { "mail", "refresh", "trash", "save",
+             "folder", "target", "calendar", "eye", "power", "info",
+             "wifi", "plug", "pause", "archive", "swap", "file", "bell",
+             "user" })
+        Assert(UiLayout.IconKinds.Contains(icon), icon);
+    Assert(UiLayout.StatusTileHeight >= 72, "tiles parhne mein asaan");
+    Assert(UiLayout.ToggleSwitchWidth >= 40, "switch tappable");
+});
+
+Test("ui: task progress + log filters + session remaining", () =>
+{
+    AssertEq(0, UiLayout.ProgressPercent(0, 0));
+    AssertEq(0, UiLayout.ProgressPercent(0, 4));
+    AssertEq(50, UiLayout.ProgressPercent(2, 4));
+    AssertEq(100, UiLayout.ProgressPercent(9, 4));
+    AssertEq("sab,kaam,security,health",
+        string.Join(",", UiLayout.LogFilters.Select(f => f.Id)));
+    Assert(UiLayout.LogMatches("sab", "app.open"));
+    Assert(UiLayout.LogMatches("security", "security.status"));
+    Assert(!UiLayout.LogMatches("security", "app.open"));
+    Assert(UiLayout.LogMatches("health", "health.status"));
+    Assert(UiLayout.LogMatches("kaam", "app.open"));
+    Assert(!UiLayout.LogMatches("kaam", "health.status"));
+    Assert(UiLayout.FormatRemaining(TimeSpan.FromMinutes(12.5))
+        .Contains("12 minute"));
+    Assert(UiLayout.FormatRemaining(TimeSpan.FromSeconds(30))
+        .Contains("second baqi"));
+    AssertEq("khatam", UiLayout.FormatRemaining(TimeSpan.Zero));
+});
+
+Test("ui: har page ka hero banner (design har page par)", () =>
+{
+    // Home ke ilawa har section ka hero hai, icon drawn kinds mein hai,
+    // gradient rang valid hex hain aur dono mukhtalif hain.
+    foreach (var sec in UiLayout.Sections.Where(s => s.Id != "home"))
+    {
+        var (icon, from, to) = UiLayout.PageHero(sec.Id);
+        Assert(UiLayout.IconKinds.Contains(icon), sec.Id + " icon");
+        Assert(from.Length == 7 && from[0] == '#', sec.Id + " from");
+        Assert(to.Length == 7 && to[0] == '#', sec.Id + " to");
+        Assert(from != to, sec.Id + " gradient");
+    }
+    AssertEq(8, UiLayout.PageHeroes.Length);
+    Assert(UiLayout.PageHeroHeight >= 88, "hero nazar aane wala");
+    Assert(UiLayout.CardAccentWidth >= 4, "card accent patti");
+});
 
 // ---------- run ----------
 

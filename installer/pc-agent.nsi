@@ -1,5 +1,5 @@
 ; PC Agent installer (NSIS)
-; Build: makensis /DVERSION=0.1.1 installer\pc-agent.nsi
+; Build: makensis /DVERSION=0.2.0 installer\pc-agent.nsi
 ; Expects publish\PcAgent.exe (single-file self-contained) at repo root.
 ; Per-user install (no admin needed): %LOCALAPPDATA%\Programs\PC Agent
 ; Update installs over the old version in place; user data in
@@ -9,7 +9,7 @@ Unicode True
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.1"
+  !define VERSION "0.2.0"
 !endif
 
 Name "PC Agent"
@@ -27,6 +27,8 @@ VIAddVersionKey "CompanyName" "Muhammad Aamir"
 VIAddVersionKey "FileDescription" "PC Agent — apne PC ka control"
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "..\src\PcAgent.App\Assets\pc-agent.ico"
+!define MUI_UNICON "..\src\PcAgent.App\Assets\pc-agent.ico"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -55,6 +57,8 @@ Section "PC Agent" SecMain
     "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PC Agent" \
     "Publisher" "Muhammad Aamir"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\PC Agent" \
+    "DisplayIcon" "$INSTDIR\PcAgent.exe"
   CreateShortcut "$DESKTOP\PC Agent.lnk" "$INSTDIR\PcAgent.exe"
   CreateDirectory "$SMPROGRAMS\PC Agent"
   CreateShortcut "$SMPROGRAMS\PC Agent\PC Agent.lnk" "$INSTDIR\PcAgent.exe"

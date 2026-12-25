@@ -1,0 +1,115 @@
+# PC Agent design — v0.2.0
+
+User feedback (2026-12-24): purani UI "bohat buri" thi — button right taraf
+katay hue, sab kuch ek lambi list mein, koi logo nahi. v0.2.0 redesign:
+
+## Layout
+- **Dark navy sidebar** (gradient) bayein taraf: logo + "PC Agent" + version,
+  navigation (Home, Pairing, OTP Session, PC Health, Security, Kaam, Chats,
+  Settings, Activity Log), aur neeche hamesha nazar aanay wala bara laal
+  **⛔ STOP** + hara **Dobara ON Karo**.
+- **Light content** dayein taraf: safed header (section title + Pair/Relay/
+  OTP/Agent status chips), update banner, aur har section safed **rounded
+  cards** mein. Har card ke andar controls full-width, text center, label
+  wrap — kuch bhi right edge se nahi katta.
+- Window default 1180×780, minimum 980×660, resizable, DPI-aware
+  (100%/125%/150% par layout test `UiLayout` se verified).
+- Font: Segoe UI; primary button 50px, STOP 64px — baray aur asaan.
+
+## Logo
+Original artwork (koi copyrighted art nahi): neela→teal gradient rounded
+square, safed monitor + cursor arrow, hara check badge.
+- Vector-drawn in code: `src/PcAgent.App/Logo.cs` (window, tray, header)
+- Files: `src/PcAgent.App/Assets/pc-agent.ico` (16–256 multi-size,
+  ApplicationIcon + NSIS MUI_ICON), `pc-agent-logo.png` (1024) aur
+  512/256/128/64/48/32/16 PNGs.
+
+## Preview
+`docs/design-v0.2.0-mockup.png` — PIL se banaya gaya mockup (asal app ka
+screenshot nahi), PC Health page dikhata hai.
+
+## Code
+- `src/PcAgent.Core/UiLayout.cs` — sections, palette, no-cutoff layout math
+  (unit-tested).
+- `src/PcAgent.App/Theme.cs` — RoundedButton, CardPanel, ChipLabel,
+  NavButton, WrapLabel.
+- `src/PcAgent.App/MainForm.cs` — sidebar + sections; saaray puranay
+  controls/functions waisay ke waisay wired hain, AgentHost untouched.
+
+## Professional polish (user: "professional ho", 2026-12-24)
+- Nav/STOP icons are hand-drawn vector line icons (`src/PcAgent.App/Icons.cs`,
+  System.Drawing paths, 1.8px stroke) — no font glyphs/emoji anywhere in the
+  UI, so nothing renders as a missing-glyph box. Mockup icons drawn as
+  shapes too (`docs/make-mockup.py` regenerates the PNG).
+- Type scale: page title 21pt, card title 14pt, body 10.5pt, muted 10pt.
+  8px spacing grid, card padding 20, nav item 44px pill + accent bar,
+  buttons 48px radius 10, status chips 28px with dot indicator, cards with
+  1px border + soft shadow, content bg #F3F5F9, sidebar footer
+  "v0.2.0 · Kharcha: 0".
+
+## World-reference patterns (user: "dunya pher mein PC Agent ky degine ko dekho na", 2026-12-24)
+Patterns only — no copied art/branding/text from any product.
+- **TeamViewer / RustDesk (acha) vs AnyDesk crowded (bura):** Home par sab
+  se pehle device identity hero card — logo, PC naam (DESKTOP-...), online
+  dot + "Online hai", Pair/Relay/OTP chips, version + Kharcha: 0. Ek saaf
+  primary jagah, crowded bilkul nahi.
+- **Quick action cards (2x2):** CapCut kholo, Chrome kholo, PC health
+  check, Screenshot lo — har ek asal existing local dispatcher command
+  chalata hai (`app.open` / `health.status` / `screen.screenshot`, result
+  yahin dikhta hai, screenshot preview bhi). Koi jhoota/decorative button
+  nahi; STOP mode mein dispatcher mana karega aur wajah dikhegi.
+- **ChatGPT / Claude desktop agent:** saaf chat thread (user bubble dayein
+  neela, assistant bayein safed), neeche bara rounded composer + Bhejo
+  button (Enter = bhejo), message shell chat history mein save hota hai
+  jo Muse `shell.chatHistory` se parh sakta hai — brain Muse mein hai,
+  app mein jhoota dawa nahi. Kaam ke steps Home par "Abhi kya ho raha hai"
+  live step-list mein saade Roman Urdu alfaaz mein (`PlainActivity`, raw
+  command naam kabhi nahi), har checkpoint par bara laal STOP.
+- **Windows 11 Settings / Linear:** left nav, cards, 8px grid (pehle se).
+- Mockup ab Home page dikhata hai (`docs/design-v0.2.0-mockup.png`,
+  `docs/make-mockup.py` se regenerate).
+
+## Content-side best design (user: "side waly thek hy lkin isko is side waly sab ko koi best do", 2026-12-24)
+Sidebar bilkul waisa hi hai; sirf dayein (content) hissa redesign hua:
+- Har page: title ke neeche chhoti subtitle, content column max-width
+  880 centered (bohat chaura stretch nahi), har card mein colored icon
+  tile + title + subtitle header, 20px padding, card height content ke
+  hisaab se — koi khali dead space nahi.
+- Button hierarchy: primary (neela solid), secondary (safed + border),
+  success (hara), danger (halka laal outline, chhota weight), ghost.
+  Inputs 40px, focus accent; checkbox ki jagah drawn toggle switch.
+- Health: upar status tiles (Halat / Blue screen / Defender / Firewall,
+  rang wala dot + value, asal sensor snapshot se), action buttons
+  hierarchy mein (primary + success side-by-side, danger outline neeche),
+  settings label+control rows, number inputs chhotay (140px), Save
+  primary dayein taraf.
+- Security: protection tiles (Firewall/Defender/Real-time ON/OFF rang),
+  check primary + evidence secondary, alerts alag card.
+- Pairing/OTP: 1-2-3 numbered step cards, bara center code input,
+  OTP session tile mein baqi waqt countdown.
+- Settings: grouped cards (Connection, Permission, Startup, SMTP),
+  label+control rows, Save card primary dayein.
+- Kaam: ruke kaam ke task cards progress bar + % ke saath (click se
+  select), workspaces/connectors icon-header cards.
+- Activity Log: timeline rows (icon + saade alfaaz + waqt) filter chips
+  (Sab/Kaam/Security/Health) ke saath, raw log alag chhota card.
+- Mockup ab PC Health page dikhata hai (`docs/design-v0.2.0-mockup.png`,
+  `docs/make-mockup.py` se regenerate). Tests: C# 107/107 (2 naye UI
+  tests), controller 75/75, relay 60/60, app build 0 warnings.
+
+## Har page par design + 9 mockups (user: "koi degine nhi dya hy un mein", 2026-12-24)
+Sirf ek page ki jhalak se baaki pages saada lage, is liye:
+- **Har page ke upar rang-daar gradient hero banner** (Home par device hero
+  card pehle se tha): bara icon tile, page title, subtitle, sajawati gole.
+  Har page ka apna rang jora (`UiLayout.PageHeroes`, `Theme.PageHero`).
+  Sidebar bilkul waisa hi.
+- **Har card ke bayein kinare rang-daar accent patti** (card header icon ke
+  rang mein, `CardPanel.Accent`).
+- **Pairing aur OTP pages par bhi status tiles** (asal halat se: pair/relay,
+  session/baqi waqt/email), Health/Security ki tarah.
+- **9 alag mockup tasveerein** `docs/mockups/01-home.png` …
+  `09-activity-log.png` (`docs/make-mockups.py` se regenerate hoti hain),
+  har page sidebar same + content asal design ke mutabiq, khud dekh kar
+  verify ki gayi (koi kata text/tofu/overlap nahi).
+- Tests: C# 108/108 (+1 hero test), controller 75/75, relay 60/60,
+  app build 0 warnings.

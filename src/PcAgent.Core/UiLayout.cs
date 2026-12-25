@@ -1,0 +1,312 @@
+namespace PcAgent.Core;
+
+/// <summary>
+/// v0.2.0 design system constants shared by the WinForms UI and tests.
+/// Pure data/logic (no WinForms) so layout rules are unit-testable on any OS:
+/// sidebar navigation sections, palette, and the guarantee that content
+/// width stays usable (nothing cut off) at 100%/125%/150% display scaling.
+/// </summary>
+public static class UiLayout
+{
+    public const int SidebarWidth = 236;
+    public const int ContentPadding = 28;
+    public const int CardPadding = 20;
+    public const int MinWindowWidth = 980;
+    public const int MinWindowHeight = 660;
+    public const int DefaultWindowWidth = 1180;
+    public const int DefaultWindowHeight = 780;
+    public const int HeaderHeight = 68;
+    public const int NavItemHeight = 44;
+    public const int NavIconSize = 20;
+    public const int ButtonRadius = 10;
+    public const int CardRadius = 14;
+    public const int SpacingUnit = 8; // 8px spacing grid
+    // Typography scale (pt): page 21 / card 14 / body 10.5 / muted 10
+    public const double PageTitlePt = 21;
+    public const double CardTitlePt = 14;
+    public const double BodyPt = 10.5;
+    public const int PrimaryButtonHeight = 48;
+    public const int StopButtonHeight = 64;
+    // World-reference patterns (2026-12-24, patterns only — no copied
+    // art/branding): TeamViewer/RustDesk-style device identity hero card
+    // first on Home, one clear primary action, uncrowded; ChatGPT/Claude
+    // desktop-agent style clean chat thread + live step list in plain
+    // words with stop at every checkpoint; Windows 11 Settings/Linear
+    // left nav + cards + 8px grid (already above).
+    public const int HeroCardHeight = 168;
+    public const int QuickActionCardHeight = 92;
+    public const int QuickActionColumns = 2;
+    public const int StepRowHeight = 40;
+    public const int MaxLiveSteps = 8;
+    public const int ComposerHeight = 64;
+    public const int BubbleMaxWidthPercent = 72;
+    public const int BubbleRadius = 16;
+    // Content-side best design (2026-12-24, sidebar unchanged): content
+    // column capped + centered so cards never stretch absurdly wide,
+    // icon-tile card headers, status tiles, button hierarchy, switches.
+    public const int ContentMaxWidth = 880;
+    public const int InputHeight = 40;
+    public const int CardHeaderIconTile = 40;
+    public const int StatusTileHeight = 84;
+    public const int StatusTileColumns = 4;
+    public const int NumberInputWidth = 140;
+    public const int SaveButtonWidth = 260;
+    public const int SecondaryButtonHeight = 44;
+    public const int DangerButtonHeight = 44;
+    public const int ToggleSwitchWidth = 46;
+    public const int ToggleSwitchHeight = 26;
+    public const int TaskCardHeight = 76;
+    public const int ProgressBarHeight = 8;
+    // Har page ka rang-daar hero banner (2026-12-24, user: "koi degine
+    // nhi dya hy un mein" — har page par design nazar aana chahiye, sirf
+    // Home par nahi). Sidebar unchanged.
+    public const int PageHeroHeight = 104;
+    public const int PageHeroIconTile = 56;
+    public const int CardAccentWidth = 5;
+
+    /// <summary>Har page ka hero: (id, icon, gradient-from, gradient-to).
+    /// Home ka hero device card hai, baaki pages par yah banner aata hai.</summary>
+    public static readonly (string Id, string Icon, string From, string To)[]
+        PageHeroes =
+    {
+        ("pairing", "pairing", "#1D4ED8", "#0E7490"),
+        ("otp", "otp", "#6D28D9", "#1D4ED8"),
+        ("health", "health", "#15803D", "#0E7490"),
+        ("security", "security", "#0F766E", "#1E3A8A"),
+        ("kaam", "kaam", "#B45309", "#B91C1C"),
+        ("chats", "chats", "#2563EB", "#6D28D9"),
+        ("settings", "settings", "#334155", "#0E7490"),
+        ("log", "log", "#475569", "#1D4ED8"),
+    };
+
+    public static (string Icon, string From, string To) PageHero(string id)
+    {
+        var h = PageHeroes.FirstOrDefault(p => p.Id == id);
+        return h.Id is null ? ("info", "#2563EB", "#0E7490")
+            : (h.Icon, h.From, h.To);
+    }
+
+    /// <summary>Button hierarchy kinds used across content pages.</summary>
+    public static readonly string[] ButtonVariants =
+        { "primary", "secondary", "success", "danger", "ghost" };
+
+    /// <summary>Chhoti subtitle har page ke title ke neeche.</summary>
+    public static readonly (string Id, string Subtitle)[] PageSubtitles =
+    {
+        ("home", "PC ki halat, jaldi kaam aur abhi kya ho raha hai"),
+        ("pairing", "Sirf aap ka Muse is PC se jurega"),
+        ("otp", "Chat ka kaam email code verify ke baad shuru hoga"),
+        ("health", "Masla solve hoga, PC sirf bohat bade khatray par band hoga"),
+        ("security", "Firewall, Defender aur hamlay ke saboot"),
+        ("kaam", "Ruka kaam, workspaces aur juri hui platforms"),
+        ("chats", "Har kaam ki apni chat, goals aur approvals"),
+        ("settings", "Connection, email, permission aur startup"),
+        ("log", "Har kaam ka record, saade alfaaz mein"),
+    };
+
+    public static string PageSubtitle(string id) =>
+        PageSubtitles.FirstOrDefault(p => p.Id == id).Subtitle ?? "";
+
+    /// <summary>Health page status tiles: (id, label, icon).</summary>
+    public static readonly (string Id, string Label, string Icon)[] HealthTiles =
+    {
+        ("halat", "Halat", "health"),
+        ("bsod", "Blue screen", "alert"),
+        ("defender", "Defender", "security"),
+        ("firewall", "Firewall", "security"),
+    };
+
+    /// <summary>Security page protection tiles: (id, label, icon).</summary>
+    public static readonly (string Id, string Label, string Icon)[] SecurityTiles =
+    {
+        ("firewall", "Firewall", "security"),
+        ("defender", "Defender", "security"),
+        ("realtime", "Real-time protection", "eye"),
+    };
+
+    /// <summary>Pairing page status tiles: (id, label, icon).</summary>
+    public static readonly (string Id, string Label, string Icon)[] PairingTiles =
+    {
+        ("pairing", "Pairing", "pairing"),
+        ("relay", "Relay", "wifi"),
+        ("hifazat", "Hifazat", "security"),
+        ("code", "Code", "clock"),
+    };
+
+    /// <summary>OTP page status tiles: (id, label, icon).</summary>
+    public static readonly (string Id, string Label, string Icon)[] OtpTiles =
+    {
+        ("session", "Session", "otp"),
+        ("baqi", "Baqi waqt", "clock"),
+        ("email", "Email", "mail"),
+        ("code", "Code", "security"),
+    };
+
+    /// <summary>Activity Log filter chips: (id, label).</summary>
+    public static readonly (string Id, string Label)[] LogFilters =
+    {
+        ("sab", "Sab"), ("kaam", "Kaam"), ("security", "Security"),
+        ("health", "Health"),
+    };
+
+    /// <summary>Log line kis filter mein aati hai (command type se).</summary>
+    public static bool LogMatches(string filter, string type) => filter switch
+    {
+        "sab" => true,
+        "security" => type.StartsWith("security."),
+        "health" => type.StartsWith("health."),
+        "kaam" => !type.StartsWith("security.") &&
+                  !type.StartsWith("health."),
+        _ => true,
+    };
+
+    /// <summary>Task progress percent (done steps / total), 0..100.</summary>
+    public static int ProgressPercent(int done, int total) =>
+        total <= 0 ? 0 : Math.Clamp(done * 100 / total, 0, 100);
+
+    /// <summary>Session baqi waqt saade alfaaz mein.</summary>
+    public static string FormatRemaining(TimeSpan left)
+    {
+        if (left <= TimeSpan.Zero) return "khatam";
+        if (left.TotalMinutes >= 1)
+            return $"{(int)left.TotalMinutes} minute " +
+                   $"{left.Seconds} second baqi";
+        return $"{Math.Max(1, (int)left.TotalSeconds)} second baqi";
+    }
+
+    /// <summary>Content column width: capped, kabhi absurd chaura nahi.</summary>
+    public static int CenteredContentWidth(int available) =>
+        Math.Max(320, Math.Min(available, ContentMaxWidth));
+
+    /// <summary>Home quick actions: (id, label, subtitle, icon, command).
+    /// Every one runs through the existing local dispatcher path — no
+    /// decorative/fake buttons.</summary>
+    public static readonly (string Id, string Label, string Subtitle,
+        string Icon, string Command)[] QuickActions =
+    {
+        ("capcut", "CapCut kholo", "Video editor khul jayega", "capcut", "app.open"),
+        ("chrome", "Chrome kholo", "Browser khul jayega", "chrome", "app.open"),
+        ("health", "PC health check", "Masla ho to solve karega", "health", "health.status"),
+        ("screenshot", "Screenshot lo", "Screen ki tasveer yahin dikhegi", "camera", "screen.screenshot"),
+    };
+
+    /// <summary>Chat bubble side: user right, assistant/system left.</summary>
+    public static bool BubbleOnRight(string role) => role == "user";
+
+    /// <summary>Sidebar sections in display order: (id, Roman Urdu label).</summary>
+    public static readonly (string Id, string Label)[] Sections =
+    {
+        ("home", "Home"),
+        ("pairing", "Pairing"),
+        ("otp", "OTP Session"),
+        ("health", "PC Health"),
+        ("security", "Security"),
+        ("kaam", "Kaam / Workspaces"),
+        ("chats", "Chats / Goals"),
+        ("settings", "Settings"),
+        ("log", "Activity Log"),
+    };
+
+    // Palette (hex). Dark navy sidebar, light content, blue primary.
+    public const string SidebarTop = "#0B1F3A";
+    public const string SidebarBottom = "#0E3A5D";
+    public const string ContentBg = "#F3F5F9";
+    public const string CardBg = "#FFFFFF";
+    public const string CardBorder = "#E2E8F0";
+    public const string Ink = "#14213D";
+    public const string Muted = "#5B6B82";
+    public const string Primary = "#2563EB";
+    public const string PrimaryDark = "#1D4ED8";
+    public const string Success = "#16A34A";
+    public const string Danger = "#DC2626";
+    public const string WarningBg = "#FEF3C7";
+    public const string WarningInk = "#92400E";
+    public const string Accent = "#38BDF8";
+    public const string SidebarInk = "#C7D6EC";
+    public const string SidebarMuted = "#8FA8C8";
+    public const string InputBorder = "#CBD5E1";
+    /// <summary>Vector icon kind per section id (drawn, never font glyphs).</summary>
+    public static readonly string[] IconKinds =
+        { "home", "pairing", "otp", "health", "security", "kaam", "chats",
+          "settings", "log", "stop", "capcut", "chrome", "camera", "send",
+          "check", "clock", "alert", "mail", "refresh", "trash", "save",
+          "folder", "target", "calendar", "eye", "power", "info", "wifi",
+          "plug", "pause", "archive", "swap", "file", "bell", "user" };
+
+    /// <summary>
+    /// Usable card content width for a window client width at a DPI scale
+    /// factor (1.0 / 1.25 / 1.5). Sidebar and paddings scale with DPI;
+    /// the result must stay wide enough for the longest primary button
+    /// label so nothing is ever cut off at the right edge.
+    /// </summary>
+    public static int ContentWidth(int clientWidth, double dpiScale)
+    {
+        var sidebar = (int)Math.Round(SidebarWidth * dpiScale);
+        var padding = (int)Math.Round((ContentPadding * 2 + CardPadding * 2) * dpiScale);
+        return clientWidth - sidebar - padding;
+    }
+
+    /// <summary>Minimum content width that keeps labels/buttons uncut.</summary>
+    public const int MinUsableContentWidth = 420;
+
+    public static bool FitsWithoutCutoff(int clientWidth, double dpiScale) =>
+        ContentWidth(clientWidth, dpiScale) >= MinUsableContentWidth;
+
+    /// <summary>Relative luminance 0..1 of a #RRGGBB color (contrast checks).</summary>
+    public static double Luminance(string hex)
+    {
+        var r = Convert.ToInt32(hex.Substring(1, 2), 16) / 255.0;
+        var g = Convert.ToInt32(hex.Substring(3, 2), 16) / 255.0;
+        var b = Convert.ToInt32(hex.Substring(5, 2), 16) / 255.0;
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+}
+
+/// <summary>
+/// Plain Roman Urdu words for the Home "Abhi kya ho raha hai" live step
+/// list (desktop-agent pattern: steps in simple words, never raw command
+/// names). Pure logic, unit-tested; unknown types get a safe generic line.
+/// </summary>
+public static class PlainActivity
+{
+    public static string Describe(string type, bool ok)
+    {
+        var what = type switch
+        {
+            "status.ping" => "Halat check ki",
+            "screen.screenshot" => "Screen ki tasveer li",
+            "app.open" => "App kholi",
+            "window.list" or "window.focus" => "Window dekhi / samne layi",
+            "mouse.move" or "mouse.click" or "mouse.drag" or "mouse.scroll" =>
+                "Mouse chalaya",
+            "keyboard.type" or "keyboard.key" or "keyboard.hotkey" =>
+                "Keyboard se likha",
+            "clipboard.get" or "clipboard.set" => "Copy/paste wala kaam kiya",
+            "process.list" => "Chal rahi apps dekhin",
+            "process.kill" => "Ek app band ki",
+            "shell.run" => "PC par command chalayi",
+            "system.info" => "PC ki maloomat lin",
+            "system.startup" => "Start par khulne wali apps dekhin",
+            "system.services" => "PC services dekhin",
+            "system.events" => "PC ke purane maslay dekhe",
+            "security.status" => "Security check kiya",
+            "security.events" => "Security alerts dekhe",
+            "security.evidenceExport" => "Saboot export kiya",
+            "health.status" => "PC health check ki",
+            "health.alertAck" => "Health alert ka jawab diya",
+            "task.create" => "Naya kaam shuru kiya",
+            "task.checkpoint" => "Kaam ki progress save ki",
+            "task.resume" => "Ruka kaam wahin se shuru kiya",
+            "task.complete" => "Kaam complete kiya",
+            "task.pause" => "Kaam roka",
+            _ when type.StartsWith("file.") => "Files ka kaam kiya",
+            _ when type.StartsWith("power.") => "PC power ka kaam kiya",
+            _ when type.StartsWith("shell.chat") => "Chat ka kaam kiya",
+            _ when type.StartsWith("workspace.") => "Workspace ka kaam kiya",
+            _ when type.StartsWith("connector.") => "Connector ka kaam kiya",
+            _ when type.StartsWith("pipeline.") => "Video pipeline ka kaam kiya",
+            _ => "Ek kaam kiya",
+        };
+        return ok ? what : what + " — nahi ho saka";
+    }
+}
