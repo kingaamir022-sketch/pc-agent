@@ -208,3 +208,14 @@ line-height + padding se banti hai (`UiLayout.TextHeights`,
 100/125/150/175% par test), page switch par double-buffer +
 poora invalidate (ghost/overlap khatam), STOP mode mein STOP
 button saaf gray disabled.
+
+## v0.5.0 — Ijazat page + startup speed (2026-12-24)
+
+Sidebar mein Khyal ke baad **Ijazat** page (toggle-switch icon,
+violet→blue hero): intro card, 10 category toggles Roman Urdu
+tafseel ke saath (default sab ON), "Meri apni ijazatein" aur "Mere
+apne mana-kaam" add/edit/delete cards, neeche hamesha-mana card
+toggle ke baghair. Mockup `docs/mockups/11-ijazat.png`.
+Startup: splash pehle foran, sirf Home pehle banta hai baaki pages
+lazy, relay health check ka intezar nahi karta, doosri double-click
+par maujooda window saamne, timing `startup.log` mein.

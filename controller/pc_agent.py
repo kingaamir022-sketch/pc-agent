@@ -386,7 +386,8 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
     # so Muse can still check the PC/app state while logged out; the
     # agent enforces the same exemption (care.check/report/folderReport/
     # backupRun still need login, backupRun fresh login + approval).
-    if command_type not in ("status.ping", "care.status"):
+    if command_type not in ("status.ping", "care.status",
+                            "permission.status"):
         _require_login(args, config, direct)
     shared_secret = crypto.b64d(config["sharedSecret"])
     device_id = config["deviceId"]
@@ -943,6 +944,17 @@ def build_parser() -> argparse.ArgumentParser:
              "nahi). Bari backup ho to --timeout barha lein")
     _add_security_options(p)
     p.set_defaults(func=lambda a: cmd_typed(a, "care.backupRun", {}))
+
+    # Permission center (Ijazat): halat dekhna remote ho sakta hai,
+    # badalna sirf app ke Ijazat page se (permission.set LOCAL-ONLY,
+    # controller se kabhi nahi bheja jata).
+    p = sub.add_parser(
+        "permissions",
+        help="permission.status: kaun si ijazat ON/OFF hai (login ke "
+             "baghair bhi chalti hai). Ijazat badalna sirf PC par app "
+             "ke Ijazat page se hota hai, controller/chat se nahi")
+    _add_security_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(a, "permission.status", {}))
 
     p = sub.add_parser("login-status",
                        help="show app login state (loggedIn/fresh/masked "

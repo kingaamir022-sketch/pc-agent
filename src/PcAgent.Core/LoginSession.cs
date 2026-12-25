@@ -52,7 +52,10 @@ public static class CommandOrigins
 public static class OriginGate
 {
     private static readonly string[] LocalOnlyPrefixes =
-        { "settings.", "pairing.", "session.", "login.", "health.settings", "shell.memorySet", "shell.proactiveConfigure", "care.backupConfigure" };
+        { "settings.", "pairing.", "session.", "login.", "health.settings", "shell.memorySet", "shell.proactiveConfigure", "care.backupConfigure",
+          // Permission center: ijazat badalna sirf app ke Ijazat page
+          // se; permission.status (halat dekhna) remote ho sakta hai.
+          "permission.set" };
 
     /// <summary>OTP material must never arrive in command params/chat
     /// either (kept from the OTP era as a secret-material refusal).</summary>
@@ -83,7 +86,7 @@ public static class OriginGate
             if (type.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             {
                 message = "Yeh kaam sirf PC par app ke andar se ho sakta hai " +
-                          "(pairing/settings/Gmail login remote command se nahi hota). " +
+                          "(pairing/settings/Gmail login/ijazat badalna remote command se nahi hota). " +
                           "This is local-only and cannot be done by remote command.";
                 return ErrorCodes.LocalOnly;
             }
@@ -143,6 +146,9 @@ public static class OriginGate
         if (type == CommandTypes.CareBackupRun ||
             type == CommandTypes.CareBackupConfigure)
             return "voice_security:care.backup";
+        // Permission badalna voice par kabhi nahi (local-only bhi hai).
+        if (type == CommandTypes.PermissionSet)
+            return "voice_security:permission.set";
         // Connector changes/use (credits, external accounts) and workspace
         // archive are settings/spending work: chat + login only, never voice.
         if (type.StartsWith("connector.", StringComparison.OrdinalIgnoreCase))

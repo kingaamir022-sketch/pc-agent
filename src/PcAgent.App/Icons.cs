@@ -108,6 +108,11 @@ internal static class Icons
                 }
                 Lines((7.4f, 10.2f), (9.3f, 12.1f), (12.8f, 8.2f));
                 break;
+            case "ijazat": // toggle switch + tick — ijazat ON/OFF
+                RoundRect(2.5f, 6.5f, 15, 7.5f, 3.7f);
+                Circle(13.2f, 10.2f, 2.3f);
+                Lines((5.2f, 10.4f), (6.6f, 11.8f), (9.2f, 8.8f));
+                break;
             case "kaam": // briefcase
                 RoundRect(3, 6.5f, 14, 10, 2);
                 Lines((7.5f, 6.5f), (7.5f, 4.8f), (12.5f, 4.8f), (12.5f, 6.5f));

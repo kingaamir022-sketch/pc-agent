@@ -147,6 +147,10 @@ public sealed class AgentHost : IDisposable
             Log = ActivityLog,
             Security = Security,
             EvidenceDirectory = Path.Combine(DataDir, "evidence"),
+            // Comment reply duplicate/rate: sirf hash+waqt save hota
+            // hai, reply text kabhi nahi.
+            CommentGuard = new CommentReplyGuard(
+                storePath: Path.Combine(DataDir, "comment-replies.json")),
         };
         // Health alert email band hai (SMTP hata diya gaya): email null.
         Health = CommandDispatcher.CreateDefaultHealth(dispatcherOptions,
@@ -161,13 +165,9 @@ public sealed class AgentHost : IDisposable
                 DpapiStore.Protect, DpapiStore.Unprotect));
         dispatcherOptions.Care = Care;
         Dispatcher = new CommandDispatcher(dispatcherOptions);
-        // Crash/restart recovery: interrupted active tasks pause at their
-        // checkpoint; resume needs a fresh login. (Session expiry alone
-        // never pauses a running approved task.)
-        Tasks.RecoverInterrupted();
-        // Khyal: pichli dafa app saaf band hui thi ya crash/bijli?
-        // Crash ho to Khyal page par resume ki peshkash dikhegi.
-        Care.NoteStartup();
+        // Startup speed: crash recovery + khyal startup note window
+        // khulne ke baad background mein (StartTransports), ctor mein
+        // disk ka bhaari kaam UI ko na rokay.
         _envelopeProcessor = new EnvelopeProcessor(
             Dispatcher, () => _sharedSecret, DeviceId);
         Relay = new RelayClient(this);
@@ -217,6 +217,25 @@ public sealed class AgentHost : IDisposable
 
     private async Task BootCheckThenStartAsync()
     {
+        // Startup speed: relay/loopback pehle foran shuru, health
+        // boot check background mein saath chale — network/health
+        // wait window ya online honay ko na rokay. Boot rule waisa
+        // hi: masla ho to alert, resume fresh login ke baad.
+        try { Loopback.Start(); }
+        catch (Exception ex)
+        {
+            Security.Record("transport_error", "medium", null, null,
+                "Loopback server start nahi hua: " + ex.Message);
+        }
+        Relay.Start();
+        _ = Task.Run(() =>
+        {
+            // Crash/restart recovery: interrupted tasks checkpoint
+            // par pause; resume fresh login ke baad.
+            try { Tasks.RecoverInterrupted(); } catch { /* log neeche */ }
+            try { Care.NoteStartup(); } catch { /* khyal note */ }
+            StateChanged?.Invoke();
+        });
         try
         {
             using var cts = new CancellationTokenSource(
@@ -229,13 +248,6 @@ public sealed class AgentHost : IDisposable
                 "Boot health check fail: " + ex.Message);
         }
         StateChanged?.Invoke();
-        try { Loopback.Start(); }
-        catch (Exception ex)
-        {
-            Security.Record("transport_error", "medium", null, null,
-                "Loopback server start nahi hua: " + ex.Message);
-        }
-        Relay.Start();
         _ = HealthLoopAsync(_healthLoopCts.Token);
         // Khyal guardian foran pehla tick: check/backup/report jo
         // due hai woh shuru ho jaye (STOP par TickAsync khud rukta hai).
@@ -588,6 +600,98 @@ public sealed class AgentHost : IDisposable
         Settings.Save(SettingsPath);
         ApplyStartWithWindows(Settings.StartWithWindows);
         StateChanged?.Invoke();
+    }
+
+    /// <summary>Permission center: ijazat sirf is PC par app ke Ijazat
+    /// page se badalti hai (remote/chat/voice se kabhi nahi). Har
+    /// tabdeeli settings mein save + activity/security log mein.</summary>
+    public bool SetPermissionLocal(string categoryId, bool enabled)
+    {
+        var category = PermissionCatalog.Find(categoryId);
+        if (category is null) return false;
+        if (Settings.IsPermissionEnabled(categoryId) == enabled)
+            return true;
+        Settings.SetPermission(categoryId, enabled);
+        Settings.Save(SettingsPath);
+        ActivityLog.Append(Guid.NewGuid().ToString(),
+            CommandTypes.PermissionSet, true, null, 0,
+            category: categoryId + ":" + (enabled ? "on" : "off"),
+            origin: "local");
+        Security.Record("permission_changed", "info", null, null,
+            $"Ijazat '{category.Label}' {(enabled ? "ON" : "OFF")} ki gayi (app se).");
+        StateChanged?.Invoke();
+        return true;
+    }
+
+    private void LogPermissionChange(string action, string label)
+    {
+        Settings.Save(SettingsPath);
+        ActivityLog.Append(Guid.NewGuid().ToString(),
+            CommandTypes.PermissionSet, true, null, 0,
+            category: action, origin: "local");
+        Security.Record("permission_changed", "info", null, null,
+            $"Ijazat page: {action} '{label}' (app se).");
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>Nayi custom ijazat (sirf app se, log ke saath).</summary>
+    public CustomPermission? AddCustomPermissionLocal(
+        string label, string description, bool enabled)
+    {
+        var entry = Settings.AddCustomPermission(label, description,
+            enabled);
+        if (entry is not null)
+            LogPermissionChange("custom_permission_added", entry.Label);
+        return entry;
+    }
+
+    public bool UpdateCustomPermissionLocal(string id, string label,
+        string description, bool enabled)
+    {
+        if (!Settings.UpdateCustomPermission(id, label, description,
+                enabled))
+            return false;
+        LogPermissionChange("custom_permission_edited", label.Trim());
+        return true;
+    }
+
+    public bool RemoveCustomPermissionLocal(string id)
+    {
+        var label = Settings.CustomPermissions
+            .FirstOrDefault(c => c.Id == id)?.Label ?? id;
+        if (!Settings.RemoveCustomPermission(id)) return false;
+        LogPermissionChange("custom_permission_removed", label);
+        return true;
+    }
+
+    /// <summary>Naya custom mana-kaam (sirf app se, log ke saath).</summary>
+    public CustomForbidden? AddCustomForbiddenLocal(
+        string label, string description, string matchText)
+    {
+        var entry = Settings.AddCustomForbidden(label, description,
+            matchText);
+        if (entry is not null)
+            LogPermissionChange("custom_forbidden_added", entry.Label);
+        return entry;
+    }
+
+    public bool UpdateCustomForbiddenLocal(string id, string label,
+        string description, string matchText)
+    {
+        if (!Settings.UpdateCustomForbidden(id, label, description,
+                matchText))
+            return false;
+        LogPermissionChange("custom_forbidden_edited", label.Trim());
+        return true;
+    }
+
+    public bool RemoveCustomForbiddenLocal(string id)
+    {
+        var label = Settings.CustomForbidden
+            .FirstOrDefault(f => f.Id == id)?.Label ?? id;
+        if (!Settings.RemoveCustomForbidden(id)) return false;
+        LogPermissionChange("custom_forbidden_removed", label);
+        return true;
     }
 
     public void ApplyStartWithWindows(bool enabled)

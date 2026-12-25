@@ -36,17 +36,20 @@ string TempDir(string name)
     ActivityLog? log = null, RateLimiter? rate = null, LoginSessionState? session = null,
     TaskCheckpointManager? tasks = null, WorkspaceManager? workspaces = null,
     ConnectorRegistry? connectors = null, HealthMonitor? health = null,
-    ShellManager? shell = null)
+    ShellManager? shell = null, AgentSettings? settings = null,
+    CommentReplyGuard? commentGuard = null)
 {
     var os = new FakeOs();
     var stop = new EmergencyStopState();
     // Default: logged-in + fresh session, so other tests exercise the
     // command itself. Login-gate tests pass an explicit session state.
     session ??= LoggedInSession();
+    settings ??= new AgentSettings { LoginEmail = "aamir@gmail.com" };
     var dispatcher = new CommandDispatcher(new DispatcherOptions
     {
         Os = os,
-        Settings = () => new AgentSettings { LoginEmail = "aamir@gmail.com" },
+        Settings = () => settings,
+        CommentGuard = commentGuard ?? new CommentReplyGuard(),
         IsPaired = () => true,
         DeviceName = "TestPC",
         Stop = stop,
@@ -570,6 +573,8 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         ["care.backupConfigure"] = new { folders = new[] { "C:\\Docs" },
             destination = "D:\\Backup" },
         ["care.backupRun"] = null,
+        ["permission.status"] = null,
+        ["permission.set"] = new { category = "apps", enabled = false },
         ["shell.chatCreate"] = new { name = "Test chat" },
         ["shell.chatList"] = null,
         ["shell.chatRename"] = new { chatId = "main", name = "Main Chat" },
@@ -601,7 +606,8 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
             CommandObj.Create(type, parms, approved: true));
         // Local-only types refuse remote; missing-id shell cases 404.
         if (type is "health.settings" or "shell.memorySet" or
-            "shell.proactiveConfigure" or "care.backupConfigure")
+            "shell.proactiveConfigure" or "care.backupConfigure" or
+            "permission.set")
         {
             Assert(!result.Ok &&
                    result.Error!.Code == ErrorCodes.LocalOnly, type);
@@ -622,7 +628,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
             !type.StartsWith("task.") && !type.StartsWith("workspace.") &&
             !type.StartsWith("connector.") && !type.StartsWith("pipeline.") &&
             !type.StartsWith("health.") && !type.StartsWith("shell.") &&
-            !type.StartsWith("care."))
+            !type.StartsWith("care.") && !type.StartsWith("permission."))
             Assert(os.Calls.Count > 0, type + " did not reach OS layer");
     }
 });
@@ -786,9 +792,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.4.1)", () =>
+Test("version: assembly version comes from /VERSION (0.5.0)", () =>
 {
-    AssertEq("0.4.1", AppVersion.Current);
+    AssertEq("0.5.0", AppVersion.Current);
 });
 
 
@@ -2505,7 +2511,7 @@ TestAsync("app.open: launched path reported", async () =>
 Test("ui: all sidebar sections present in order", () =>
 {
     var ids = UiLayout.Sections.Select(s => s.Id).ToArray();
-    AssertEq("home,pairing,otp,health,khyal,security,kaam,chats,settings,log",
+    AssertEq("home,pairing,otp,health,khyal,ijazat,security,kaam,chats,settings,log",
         string.Join(",", ids));
     Assert(UiLayout.Sections.All(s => s.Label.Length > 0));
 });
@@ -2704,7 +2710,7 @@ Test("ui: har page ka hero banner (design har page par)", () =>
         Assert(to.Length == 7 && to[0] == '#', sec.Id + " to");
         Assert(from != to, sec.Id + " gradient");
     }
-    AssertEq(9, UiLayout.PageHeroes.Length);
+    AssertEq(10, UiLayout.PageHeroes.Length);
     Assert(UiLayout.PageHeroHeight >= 88, "hero nazar aane wala");
     Assert(UiLayout.CardAccentWidth >= 4, "card accent patti");
 });
@@ -3016,6 +3022,396 @@ TestAsync("care: dispatcher gates — status exempt, backupRun sensitive+voice m
         stoppedCheck.Error!.Code == ErrorCodes.Stopped);
 });
 
+
+// ---------- v0.5.0 permission center (Ijazat) ----------
+
+Test("ijazat: catalog default sab ON, label/tafseel/icon mukammal", () =>
+{
+    var settings = new AgentSettings();
+    AssertEq(10, PermissionCatalog.All.Length);
+    foreach (var category in PermissionCatalog.All)
+    {
+        Assert(settings.IsPermissionEnabled(category.Id), category.Id);
+        Assert(category.Label.Length > 0, category.Id);
+        Assert(category.Description.Length > 20, category.Id);
+        Assert(UiLayout.IconKinds.Contains(category.Icon), category.Icon);
+    }
+    AssertEq(
+        "video_editing,profiles_pages_view,comment_reply,pc_settings," +
+        "pc_power,files_folders,apps,chrome_web,downloads_uploads," +
+        "system_repair",
+        string.Join(",", PermissionCatalog.All.Select(c => c.Id)));
+    // Hamesha-mana catalog mein toggle category nahi hai.
+    foreach (var (id, label, description) in
+             PermissionCatalog.AlwaysForbidden)
+    {
+        Assert(!PermissionCatalog.IsKnown(id), id);
+        Assert(label.Length > 0 && description.Length > 0, id);
+    }
+    AssertEq(5, PermissionCatalog.AlwaysForbidden.Length);
+});
+
+Test("ijazat: settings save/load OFF barqarar, unknown hata", () =>
+{
+    var path = Path.Combine(TempDir("ijazat-settings"), "settings.json");
+    var settings = new AgentSettings();
+    Assert(settings.SetPermission("video_editing", false));
+    Assert(!settings.SetPermission("bogus_category", true));
+    settings.Permissions["bogus_category"] = true;
+    settings.Save(path);
+    var loaded = AgentSettings.Load(path);
+    Assert(!loaded.IsPermissionEnabled("video_editing"));
+    Assert(loaded.IsPermissionEnabled("comment_reply"));
+    Assert(!loaded.Permissions.ContainsKey("bogus_category"));
+    Assert(!loaded.IsPermissionEnabled("bogus_category"),
+        "unknown category fail-closed");
+});
+
+TestAsync("ijazat: har category OFF mana + wajah, ON kaam", async () =>
+{
+    var cases = new (string Category, Func<CommandObj> Make)[]
+    {
+        ("video_editing", () => CommandObj.Create("app.open",
+            new { target = "CapCut" })),
+        ("profiles_pages_view", () => CommandObj.Create("mouse.click",
+            new { x = 10, y = 10, purpose = "profile dekho" })),
+        ("comment_reply", () => CommandObj.Create("keyboard.type",
+            new { text = "Bohat shukriya, aap ka sawal acha hai!",
+                  replyText = "Bohat shukriya, aap ka sawal acha hai!" })),
+        ("pc_settings", () => CommandObj.Create("shell.run",
+            new { shell = "powershell", script = "Get-Date" }, approved: true)),
+        ("pc_power", () => CommandObj.Create("power.sleep",
+            approved: true)),
+        ("files_folders", () => CommandObj.Create("file.list",
+            new { path = tempRoot })),
+        ("apps", () => CommandObj.Create("app.open",
+            new { target = "Notepad" })),
+        ("chrome_web", () => CommandObj.Create("app.open",
+            new { target = "Chrome" })),
+        ("downloads_uploads", () => CommandObj.Create("shell.run",
+            new { shell = "powershell", script = "curl https://example.com/file.zip" },
+            approved: true)),
+        ("system_repair", () => CommandObj.Create("system.info")),
+    };
+    foreach (var (category, make) in cases)
+    {
+        // OFF: saaf mana, error permission_off, Ijazat page ka ishara.
+        var offSettings = new AgentSettings();
+        offSettings.SetPermission(category, false);
+        var (offDispatcher, _, _) = MakeDispatcher(settings: offSettings);
+        var refused = await offDispatcher.DispatchAsync(make());
+        Assert(!refused.Ok, category + " OFF par mana");
+        AssertEq(ErrorCodes.PermissionOff, refused.Error!.Code, category);
+        Assert(refused.Error.Message.Contains("Ijazat"), category);
+        // ON (default): kaam chale.
+        var (onDispatcher, _, _) = MakeDispatcher();
+        var ok = await onDispatcher.DispatchAsync(make());
+        Assert(ok.Ok, category + " ON par kaam: " +
+            (ok.Error?.Code + " " + ok.Error?.Message));
+    }
+});
+
+TestAsync("ijazat: explicit category exact, unknown ignore", async () =>
+{
+    var settings = new AgentSettings();
+    settings.SetPermission("apps", false);
+    var (dispatcher, _, _) = MakeDispatcher(settings: settings);
+    // Controller ne apps kaha to CapCut bhi apps gate se ruke.
+    var refused = await dispatcher.DispatchAsync(CommandObj.Create(
+        "app.open", new { target = "CapCut", permissionCategory = "apps" }));
+    Assert(!refused.Ok &&
+        refused.Error!.Code == ErrorCodes.PermissionOff);
+    // Unknown category ignore: asal pehchan (video) lagti hai, ON hai.
+    var ok = await dispatcher.DispatchAsync(CommandObj.Create(
+        "app.open",
+        new { target = "CapCut", permissionCategory = "bogus" }));
+    Assert(ok.Ok, "unknown category ignore ho");
+});
+
+TestAsync("ijazat: hamesha-mana sab ON par bhi mana", async () =>
+{
+    var (dispatcher, _, _) = MakeDispatcher();
+    foreach (var title in new[]
+             {
+                 "gmail login karo",
+                 "facebook page access do dusri profile ko",
+                 "password dalo login page par",
+                 "jazzcash payment karo",
+                 "us ko blackmail karo paisay ke liye",
+             })
+    {
+        var result = await dispatcher.DispatchAsync(
+            CommandObj.Create("task.create", new { title }));
+        Assert(!result.Ok, title);
+        AssertEq(ErrorCodes.PolicyRefused, result.Error!.Code, title);
+    }
+});
+
+TestAsync("ijazat: permission.status login baghair, set remote/voice mana",
+    async () =>
+{
+    var (dispatcher, _, _) = MakeDispatcher(
+        session: new LoginSessionState());
+    var status = await dispatcher.DispatchAsync(
+        CommandObj.Create("permission.status"));
+    Assert(status.Ok, "halat login ke baghair dikhe");
+    var json = JsonSerializer.Serialize(status.Data, JsonUtil.Options);
+    Assert(json.Contains("video_editing") && json.Contains("Ijazat"),
+        json);
+    Assert(json.Contains("alwaysForbidden"), json);
+    var remoteSet = await dispatcher.DispatchAsync(
+        CommandObj.Create("permission.set",
+            new { category = "apps", enabled = false }));
+    Assert(!remoteSet.Ok &&
+        remoteSet.Error!.Code == ErrorCodes.LocalOnly,
+        "remote set mana");
+    var (voiceDispatcher, _, _) = MakeDispatcher();
+    var voiceSet = await voiceDispatcher.DispatchAsync(
+        CommandObj.Create("permission.set",
+            new { category = "apps", enabled = false }, origin: "voice"));
+    Assert(!voiceSet.Ok, "voice set mana");
+    // Ping mein bhi ijazat halat aati hai.
+    var ping = await dispatcher.DispatchAsync(
+        CommandObj.Create("status.ping"));
+    Assert(ping.Ok);
+    Assert(JsonSerializer.Serialize(ping.Data, JsonUtil.Options)
+        .Contains("permissions"));
+});
+
+Test("ijazat: comment reply policy (spam/link/dawa/duplicate/rate)", () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var guard = new CommentReplyGuard(clock: () => now);
+    Assert(guard.Check("Bohat shukriya, aap ka sawal acha hai!").Allowed);
+    foreach (var (reply, category) in new[]
+             {
+                 ("visit www.example.com for more", "comment_link_spam"),
+                 ("follow karo please, like karo", "comment_cta_spam"),
+                 ("whatsapp par rabta karo 03001234567",
+                     "comment_contact_spam"),
+                 ("100% guarantee result milega", "comment_false_claim"),
+                 ("tum bewakoof ho", "comment_abuse"),
+                 ("", "comment_empty"),
+             })
+    {
+        var decision = guard.Check(reply);
+        Assert(!decision.Allowed, reply);
+        AssertEq(category, decision.Category, reply);
+    }
+    // Duplicate + milta julta mana, rate gap mana.
+    Assert(guard.CheckAndRecord(
+        "Shukriya! Video ka agla hissa kal aayega.").Allowed);
+    var duplicate = guard.Check(
+        "Shukriya! Video ka agla hissa kal aayega.");
+    Assert(!duplicate.Allowed &&
+        duplicate.Category == "comment_duplicate");
+    var tooFast = guard.Check("Bilkul alag jawab hai yeh wala.");
+    Assert(!tooFast.Allowed &&
+        tooFast.Category == "comment_rate_limit");
+    now = now.AddSeconds(30);
+    Assert(guard.Check("Bilkul alag jawab hai yeh wala.").Allowed);
+    // Ghante ki had.
+    var hourGuard = new CommentReplyGuard(clock: () => now);
+    for (int i = 0; i < CommentReplyGuard.MaxPerHour; i++)
+    {
+        now = now.AddSeconds(30);
+        Assert(hourGuard.CheckAndRecord(
+            $"Jawab number {i} bilkul mukhtalif alfaaz ke saath hai.")
+            .Allowed, "reply " + i);
+    }
+    now = now.AddSeconds(30);
+    var overLimit = hourGuard.Check("Ek aur jawab had ke baad.");
+    Assert(!overLimit.Allowed &&
+        overLimit.Category == "comment_rate_limit");
+});
+
+Test("ijazat: comment store mein sirf hash, reply text nahi", () =>
+{
+    var path = Path.Combine(TempDir("ijazat-comment"), "replies.json");
+    var guard = new CommentReplyGuard(storePath: path);
+    Assert(guard.CheckAndRecord(
+        "Yeh khaas reply text save nahi hona chahiye.").Allowed);
+    var saved = File.ReadAllText(path);
+    Assert(!saved.Contains("khaas"), "reply text plain save na ho");
+    var reloaded = new CommentReplyGuard(storePath: path);
+    var duplicate = reloaded.Check(
+        "Yeh khaas reply text save nahi hona chahiye.");
+    Assert(!duplicate.Allowed &&
+        duplicate.Category == "comment_duplicate",
+        "restart ke baad bhi duplicate pehchana jaye");
+});
+
+TestAsync("ijazat: dispatcher comment spam roke, saaf reply chale",
+    async () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var guard = new CommentReplyGuard(clock: () => now);
+    var (dispatcher, _, _) = MakeDispatcher(commentGuard: guard);
+    var spam = await dispatcher.DispatchAsync(CommandObj.Create(
+        "keyboard.type",
+        new { text = "follow karo www.example.com",
+              replyText = "follow karo www.example.com" }));
+    Assert(!spam.Ok &&
+        spam.Error!.Code == ErrorCodes.PolicyRefused);
+    var clean = await dispatcher.DispatchAsync(CommandObj.Create(
+        "keyboard.type",
+        new { text = "Shukriya, aap ki baat samajh aa gayi!",
+              replyText = "Shukriya, aap ki baat samajh aa gayi!" }));
+    Assert(clean.Ok, "saaf reply chale");
+    now = now.AddSeconds(30);
+    var duplicate = await dispatcher.DispatchAsync(CommandObj.Create(
+        "keyboard.type",
+        new { text = "Shukriya, aap ki baat samajh aa gayi!",
+              replyText = "Shukriya, aap ki baat samajh aa gayi!" }));
+    Assert(!duplicate.Ok &&
+        duplicate.Error!.Code == ErrorCodes.PolicyRefused,
+        "ek jaisa reply dobara mana");
+});
+
+Test("ui: Ijazat page section/subtitle/hero mukammal", () =>
+{
+    var section = UiLayout.Sections.Single(s => s.Id == "ijazat");
+    AssertEq("Ijazat", section.Label);
+    Assert(UiLayout.PageSubtitle("ijazat").Length > 0);
+    var (icon, from, to) = UiLayout.PageHero("ijazat");
+    AssertEq("ijazat", icon);
+    Assert(from != to);
+    Assert(UiLayout.IconKinds.Contains("ijazat"));
+    Assert(PlainActivity.Describe("permission.status", true)
+        .Contains("Ijazat"));
+});
+
+Test("ijazat custom: add/edit/delete ijazat + mana, save/load", () =>
+{
+    var path = Path.Combine(TempDir("ijazat-custom"), "settings.json");
+    var settings = new AgentSettings();
+    var perm = settings.AddCustomPermission(
+        "Thumbnail banana", "ChatGPT se thumbnail", true);
+    Assert(perm is not null && perm.Id.StartsWith("custom_"));
+    Assert(settings.AddCustomPermission(
+        "thumbnail banana", "dobara", true) is null, "duplicate mana");
+    Assert(settings.AddCustomPermission("", "x", true) is null);
+    Assert(settings.IsPermissionEnabled(perm!.Id));
+    Assert(settings.SetPermission(perm.Id, false));
+    Assert(!settings.IsPermissionEnabled(perm.Id));
+    Assert(settings.UpdateCustomPermission(perm.Id,
+        "Thumbnail banana", "Sirf ChatGPT se", true));
+    AssertEq("Sirf ChatGPT se",
+        settings.CustomPermissions[0].Description);
+
+    var forbid = settings.AddCustomForbidden(
+        "Game kholna", "PC par game nahi", "game kholo");
+    Assert(forbid is not null);
+    Assert(settings.MatchCustomForbidden("abhi game kholo") is not null);
+    Assert(settings.MatchCustomForbidden("video edit karo") is null);
+    Assert(settings.UpdateCustomForbidden(forbid!.Id,
+        "Game kholna", "Bilkul nahi", "game chalao"));
+    Assert(settings.MatchCustomForbidden("game chalao") is not null);
+
+    settings.Save(path);
+    var loaded = AgentSettings.Load(path);
+    AssertEq(1, loaded.CustomPermissions.Count);
+    AssertEq(1, loaded.CustomForbidden.Count);
+    Assert(loaded.MatchCustomForbidden("game chalao") is not null);
+    Assert(loaded.RemoveCustomPermission(perm.Id));
+    Assert(loaded.RemoveCustomForbidden(forbid.Id));
+    AssertEq(0, loaded.CustomPermissions.Count);
+    AssertEq(0, loaded.CustomForbidden.Count);
+});
+
+TestAsync("ijazat custom: mana task roke, OFF ijazat roke, ON chale",
+    async () =>
+{
+    var settings = new AgentSettings();
+    settings.AddCustomForbidden("Game kholna", "PC par game nahi",
+        "game kholo");
+    var perm = settings.AddCustomPermission(
+        "Thumbnail banana", "ChatGPT se thumbnail", false)!;
+    var (dispatcher, _, _) = MakeDispatcher(settings: settings);
+
+    var forbidden = await dispatcher.DispatchAsync(
+        CommandObj.Create("task.create",
+            new { title = "abhi game kholo" }));
+    Assert(!forbidden.Ok &&
+        forbidden.Error!.Code == ErrorCodes.PolicyRefused);
+    Assert(forbidden.Error.Message.Contains("Game kholna"));
+    Assert(forbidden.Error.Message.Contains("Ijazat"));
+
+    var off = await dispatcher.DispatchAsync(
+        CommandObj.Create("task.create",
+            new { title = "thumbnail banana hai" }));
+    Assert(!off.Ok &&
+        off.Error!.Code == ErrorCodes.PermissionOff);
+    Assert(off.Error.Message.Contains("Thumbnail banana"));
+
+    settings.SetPermission(perm.Id, true);
+    var on = await dispatcher.DispatchAsync(
+        CommandObj.Create("task.create",
+            new { title = "thumbnail banana hai" }));
+    Assert(on.Ok, "custom ijazat ON par kaam chale");
+
+    // Status mein custom entries nazar aayen.
+    var status = await dispatcher.DispatchAsync(
+        CommandObj.Create("permission.status"));
+    var json = JsonSerializer.Serialize(status.Data, JsonUtil.Options);
+    Assert(json.Contains("customPermissions") &&
+           json.Contains("customForbidden") &&
+           json.Contains("Thumbnail banana") &&
+           json.Contains("Game kholna"), json);
+});
+
+Test("startup: timing steps + log file", () =>
+{
+    var timing = new StartupTiming();
+    timing.Mark("splash_shown");
+    timing.Mark("window_shown");
+    AssertEq(2, timing.Steps.Count);
+    Assert(timing.Steps[1].ElapsedMs >= timing.Steps[0].ElapsedMs);
+    var path = Path.Combine(TempDir("startup"), "startup.log");
+    timing.AppendToFile(path);
+    var text = File.ReadAllText(path);
+    Assert(text.Contains("startup splash_shown"));
+    Assert(text.Contains("startup window_shown"));
+});
+
+Test("startup: splash pehle, lazy pages, relay boot-check se pehle", () =>
+{
+    // Code structure pin: UI show se pehle koi blocking network/
+    // bhaari kaam nahi. Repo root VERSION file se dhoondho.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var root = dir!.FullName;
+    var program = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "Program.cs"));
+    Assert(program.IndexOf("splash.Show()") >= 0 &&
+           program.IndexOf("splash.Show()") <
+           program.IndexOf("new AgentHost()"),
+        "splash host se pehle nazar aaye");
+    Assert(program.Contains("PcAgent-ShowWindow"),
+        "doosri click par maujooda window saamne");
+    Assert(program.Contains("startup.log"), "timing log likha jaye");
+    var mainForm = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "MainForm.cs"));
+    var buildSections = mainForm[
+        mainForm.IndexOf("private void BuildSections()")..];
+    buildSections = buildSections[..buildSections.IndexOf(
+        "private void EnsureSection")];
+    Assert(buildSections.Contains("BuildHome()"));
+    Assert(!buildSections.Contains("BuildKhyal()") &&
+           !buildSections.Contains("BuildIjazat()") &&
+           !buildSections.Contains("BuildLog()"),
+        "startup par sirf Home, baaki lazy");
+    var host = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "AgentHost.cs"));
+    var boot = host[host.IndexOf("BootCheckThenStartAsync")..];
+    Assert(boot.IndexOf("Relay.Start()") >= 0 &&
+           boot.IndexOf("Relay.Start()") <
+           boot.IndexOf("await Health.BootCheckAsync"),
+        "relay health check ka intezar na kare");
+});
 
 // ---------- run ----------
 

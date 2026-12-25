@@ -129,6 +129,33 @@ public sealed class MainForm : Form
     private string _careSolvedSignature = "";
     private readonly WrapLabel _homeCareScore = new("", 12f, bold: true);
     private readonly WrapLabel _homeCareReport = new("", 10.5f, muted: true);
+    // Permission center (Ijazat page): har category ka toggle
+    private readonly Dictionary<string, ToggleSwitch> _permissionToggles = new();
+    private readonly WrapLabel _permissionStatus = new("", 11f, bold: true);
+    private bool _syncingPermissions;
+    // Custom ijazat/mana (user khud add/edit/delete, Ijazat page se)
+    private readonly TableLayoutPanel _customPermHost = new()
+    {
+        ColumnCount = 1, Dock = DockStyle.Top, AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        BackColor = Color.Transparent,
+    };
+    private readonly TableLayoutPanel _customForbidHost = new()
+    {
+        ColumnCount = 1, Dock = DockStyle.Top, AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        BackColor = Color.Transparent,
+    };
+    private readonly TextBox _customPermName = new();
+    private readonly TextBox _customPermDesc = new();
+    private readonly ToggleSwitch _customPermEnabled = new()
+    { Text = "Yeh ijazat ON rakho", Checked = true };
+    private readonly TextBox _customForbidName = new();
+    private readonly TextBox _customForbidDesc = new();
+    private readonly TextBox _customForbidMatch = new();
+    private string? _editingCustomPermId;
+    private string? _editingCustomForbidId;
+    private string _customIjazatSignature = "";
     private SecurityStatusSnapshot? _securitySnapshot;
     private readonly FlowLayoutPanel _taskCardsHost = new();
     private string _taskCardsSignature = "";
@@ -173,6 +200,7 @@ public sealed class MainForm : Form
         ("login", "login", "Login"),
         ("health", "health", "PC Health"),
         ("khyal", "khyal", "Khyal"),
+        ("ijazat", "ijazat", "Ijazat"),
         ("security", "security", "Security"),
         ("kaam", "kaam", "Kaam"),
         ("chats", "chats", "Chats"),
@@ -607,6 +635,7 @@ public sealed class MainForm : Form
 
     private void ShowSection(string id)
     {
+        EnsureSection(id);
         // Page switch par purana page ghost/overlap na kare: layout
         // suspend karke visibility badlo, phir poora host + header +
         // sidebar invalidate (double-buffer ke saath saaf paint).
@@ -1178,18 +1207,36 @@ public sealed class MainForm : Form
 
     // ---------- sections (all v0.1.x controls, rewired identically) ----------
 
+    /// <summary>Startup speed: sirf Home pehle banta hai, baaki pages
+    /// pehli dafa khulne par (lazy). 11 pages ek saath banana window
+    /// ko dair se kholta tha.</summary>
     private void BuildSections()
     {
         BuildHome();
-        BuildPairing();
-        BuildLogin();
-        BuildHealth();
-        BuildKhyal();
-        BuildSecurity();
-        BuildKaam();
-        BuildChats();
-        BuildSettings();
-        BuildLog();
+    }
+
+    private void EnsureSection(string id)
+    {
+        if (_sections.ContainsKey(id)) return;
+        switch (id)
+        {
+            case "pairing": BuildPairing(); break;
+            case "login": BuildLogin(); break;
+            case "health": BuildHealth(); break;
+            case "khyal": BuildKhyal(); break;
+            case "ijazat": BuildIjazat(); break;
+            case "security": BuildSecurity(); break;
+            case "kaam": BuildKaam(); break;
+            case "chats": BuildChats(); break;
+            case "settings": BuildSettings(); break;
+            case "log": BuildLog(); break;
+            default: return;
+        }
+        // Baad mein bana page bhi asal DPI par scale ho.
+        if (_treeScaled && _sections.TryGetValue(id, out var panel))
+            ScaleControl(panel, _appliedScale);
+        ApplyResponsive(force: true);
+        RefreshUi();
     }
 
     private void BuildHome()
@@ -2258,6 +2305,265 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>Permission center (v0.5.0, user ijazat 2026-12-24):
+    /// har kaam ki category toggle ke saath, default sab ON. OFF ho
+    /// to woh kaam saaf mana. Ijazat sirf yahin se badalti hai —
+    /// remote/chat/voice se kabhi nahi, har tabdeeli log mein.
+    /// Hamesha-mana kaam neeche alag card mein, toggle ke baghair.</summary>
+    private void BuildIjazat()
+    {
+        var (_, stack) = NewSection("ijazat");
+
+        var intro = Card(stack, "Aap ki ijazat, aap ki marzi",
+            "Jo kaam ON hai wohi agent karegi, jab aap kahein",
+            "ijazat");
+        Row(intro, new WrapLabel(
+            "Neeche har kaam ki ijazat alag ON/OFF kar sakte hain. " +
+            "Sab pehle se ON hain, jaisi aap ne ijazat di thi. Koi " +
+            "category OFF kar dein to agent woh kaam nahi karegi aur " +
+            "saaf wajah batayegi. Sensitive kaam (delete, shutdown, " +
+            "backup) par ON honay ke baad bhi pehle fresh login aur " +
+            "aap ki approval lazmi hai.", 11f));
+        Row(intro, _permissionStatus);
+
+        var cats = Card(stack, "Kaam ki ijazat",
+            "Toggle badalte hi save ho jata hai", "check",
+            Theme.SuccessBg);
+        foreach (var category in PermissionCatalog.All)
+        {
+            var toggle = new ToggleSwitch
+            {
+                Text = category.Label,
+                Checked = _host.Settings.IsPermissionEnabled(category.Id),
+                Dock = DockStyle.Fill,
+            };
+            var captured = category;
+            toggle.CheckedChanged += (_, _) =>
+            {
+                if (_syncingPermissions) return;
+                _host.SetPermissionLocal(captured.Id, toggle.Checked);
+                _permissionStatus.Text = toggle.Checked
+                    ? $"\"{captured.Label}\" ki ijazat ON kar di gayi hai."
+                    : $"\"{captured.Label}\" ki ijazat OFF kar di gayi hai — " +
+                      "agent ab yeh kaam nahi karegi.";
+                RefreshUi();
+            };
+            _permissionToggles[category.Id] = toggle;
+            Row(cats, toggle);
+            Row(cats, new WrapLabel(category.Description, 10.5f,
+                muted: true) { Margin = new Padding(58, 0, 0, 10) });
+        }
+
+        // Nayi ijazat khud add karo (user rule 2026-12-24).
+        var customPerm = Card(stack, "Meri apni ijazatein",
+            "Nayi ijazat yahin se add, edit ya delete karein", "check",
+            Theme.PrimaryBg);
+        Row(customPerm, _customPermHost);
+        Theme.StyleTextBox(_customPermName);
+        Theme.StyleTextBox(_customPermDesc);
+        Row(customPerm, FormRow("Nayi ijazat ka naam", _customPermName));
+        Row(customPerm, FormRow("Tafseel (yeh kaam kya hai)",
+            _customPermDesc));
+        Row(customPerm, _customPermEnabled);
+        var addPerm = Primary("Nayi Ijazat Add Karo", icon: "check");
+        addPerm.Click += (_, _) =>
+        {
+            var ok = _editingCustomPermId is null
+                ? _host.AddCustomPermissionLocal(_customPermName.Text,
+                      _customPermDesc.Text,
+                      _customPermEnabled.Checked) is not null
+                : _host.UpdateCustomPermissionLocal(
+                      _editingCustomPermId, _customPermName.Text,
+                      _customPermDesc.Text, _customPermEnabled.Checked);
+            _permissionStatus.Text = ok
+                ? "Ijazat save ho gayi hai."
+                : "Naam likhein — ek jaisa naam dobara nahi ho sakta.";
+            if (ok)
+            {
+                _editingCustomPermId = null;
+                _customPermName.Text = "";
+                _customPermDesc.Text = "";
+                _customPermEnabled.Checked = true;
+            }
+            RefreshUi();
+        };
+        Row(customPerm, RightButton(addPerm));
+
+        // Naya mana-kaam khud add karo.
+        var customForbid = Card(stack, "Mere apne mana-kaam",
+            "Jo kaam yahan likhenge, agent woh kabhi nahi karegi",
+            "alert", Theme.AmberBg);
+        Row(customForbid, _customForbidHost);
+        Theme.StyleTextBox(_customForbidName);
+        Theme.StyleTextBox(_customForbidDesc);
+        Theme.StyleTextBox(_customForbidMatch);
+        Row(customForbid, FormRow("Mana-kaam ka naam",
+            _customForbidName));
+        Row(customForbid, FormRow("Tafseel / wajah",
+            _customForbidDesc));
+        Row(customForbid, FormRow(
+            "Kin alfaaz par mana ho (khali = naam hi)",
+            _customForbidMatch));
+        var addForbid = Primary("Naya Mana-Kaam Add Karo",
+            variant: "danger", icon: "alert");
+        addForbid.Click += (_, _) =>
+        {
+            var ok = _editingCustomForbidId is null
+                ? _host.AddCustomForbiddenLocal(_customForbidName.Text,
+                      _customForbidDesc.Text,
+                      _customForbidMatch.Text) is not null
+                : _host.UpdateCustomForbiddenLocal(
+                      _editingCustomForbidId, _customForbidName.Text,
+                      _customForbidDesc.Text, _customForbidMatch.Text);
+            _permissionStatus.Text = ok
+                ? "Mana-kaam save ho gaya hai."
+                : "Naam likhein — ek jaisa naam dobara nahi ho sakta.";
+            if (ok)
+            {
+                _editingCustomForbidId = null;
+                _customForbidName.Text = "";
+                _customForbidDesc.Text = "";
+                _customForbidMatch.Text = "";
+            }
+            RefreshUi();
+        };
+        Row(customForbid, RightButton(addForbid));
+
+        var forbidden = Card(stack, "Hamesha mana — toggle se bhi ON nahi",
+            "Yeh kaam agent kabhi nahi karegi, chahe koi bhi kahe",
+            "alert", Theme.DangerBg);
+        foreach (var (_, label, description) in
+                 PermissionCatalog.AlwaysForbidden)
+        {
+            Row(forbidden, new WrapLabel(label, 11f, bold: true)
+                { Margin = new Padding(0, 6, 0, 0) });
+            Row(forbidden, new WrapLabel(description, 10.5f,
+                muted: true) { Margin = new Padding(0, 0, 0, 8) });
+        }
+        Row(forbidden, new WrapLabel(
+            "Comment reply bhi policy rules ke mutabik hoga: original " +
+            "reply, spam/link/ghalat dawa nahi, ek jaisa reply bar bar " +
+            "nahi, aur rate limit ke andar.", 10.5f, muted: true));
+    }
+
+    /// <summary>Custom ijazat/mana list dobara banao — sirf jab
+    /// list badli ho (signature), taake likhte waqt form na ude.</summary>
+    private void RefreshCustomIjazatUi()
+    {
+        var signature = string.Join("|",
+            _host.Settings.CustomPermissions.Select(c =>
+                c.Id + c.Label + c.Description + c.Enabled)
+            .Concat(_host.Settings.CustomForbidden.Select(f =>
+                f.Id + f.Label + f.Description + f.MatchText)));
+        if (signature == _customIjazatSignature) return;
+        _customIjazatSignature = signature;
+
+        _customPermHost.SuspendLayout();
+        _customPermHost.Controls.Clear();
+        _customPermHost.RowStyles.Clear();
+        if (_host.Settings.CustomPermissions.Count == 0)
+            Row(_customPermHost, new WrapLabel(
+                "Abhi koi apni ijazat add nahi hai. Neeche naam aur " +
+                "tafseel likh kar add karein.", 10.5f, muted: true));
+        foreach (var entry in _host.Settings.CustomPermissions)
+        {
+            var captured = entry;
+            var toggle = new ToggleSwitch
+            {
+                Text = captured.Label,
+                Checked = captured.Enabled,
+                Dock = DockStyle.Fill,
+            };
+            toggle.CheckedChanged += (_, _) =>
+            {
+                if (_syncingPermissions) return;
+                _host.SetPermissionLocal(captured.Id, toggle.Checked);
+                RefreshUi();
+            };
+            Row(_customPermHost, toggle);
+            if (captured.Description.Length > 0)
+                Row(_customPermHost, new WrapLabel(captured.Description,
+                    10.5f, muted: true)
+                    { Margin = new Padding(58, 0, 0, 6) });
+            var edit = Primary("Edit", variant: "secondary",
+                icon: "settings");
+            edit.Click += (_, _) =>
+            {
+                _editingCustomPermId = captured.Id;
+                _customPermName.Text = captured.Label;
+                _customPermDesc.Text = captured.Description;
+                _customPermEnabled.Checked = captured.Enabled;
+                _permissionStatus.Text =
+                    "Upar naam/tafseel badal kar \"Nayi Ijazat Add " +
+                    "Karo\" dabayen — yahi entry update ho jayegi.";
+            };
+            var delete = Primary("Delete", variant: "danger",
+                icon: "trash");
+            delete.Click += (_, _) =>
+            {
+                if (MessageBox.Show(
+                        $"\"{captured.Label}\" ijazat delete kar dein?",
+                        "PC Agent Ijazat", MessageBoxButtons.YesNo) ==
+                    DialogResult.Yes)
+                {
+                    _host.RemoveCustomPermissionLocal(captured.Id);
+                    _permissionStatus.Text = "Ijazat delete ho gayi.";
+                    RefreshUi();
+                }
+            };
+            Row(_customPermHost, ButtonRow(edit, delete));
+        }
+        _customPermHost.ResumeLayout();
+
+        _customForbidHost.SuspendLayout();
+        _customForbidHost.Controls.Clear();
+        _customForbidHost.RowStyles.Clear();
+        if (_host.Settings.CustomForbidden.Count == 0)
+            Row(_customForbidHost, new WrapLabel(
+                "Abhi koi apna mana-kaam add nahi hai. Neeche likh " +
+                "kar add karein — woh kaam agent kabhi nahi karegi.",
+                10.5f, muted: true));
+        foreach (var entry in _host.Settings.CustomForbidden)
+        {
+            var captured = entry;
+            Row(_customForbidHost, new WrapLabel(captured.Label, 11f,
+                bold: true) { Margin = new Padding(0, 6, 0, 0) });
+            var detail = captured.Description.Length > 0
+                ? captured.Description + "  |  " : "";
+            detail += "Mana alfaaz: " + captured.MatchText;
+            Row(_customForbidHost, new WrapLabel(detail, 10.5f,
+                muted: true) { Margin = new Padding(0, 0, 0, 6) });
+            var edit = Primary("Edit", variant: "secondary",
+                icon: "settings");
+            edit.Click += (_, _) =>
+            {
+                _editingCustomForbidId = captured.Id;
+                _customForbidName.Text = captured.Label;
+                _customForbidDesc.Text = captured.Description;
+                _customForbidMatch.Text = captured.MatchText;
+                _permissionStatus.Text =
+                    "Upar badal kar \"Naya Mana-Kaam Add Karo\" " +
+                    "dabayen — yahi entry update ho jayegi.";
+            };
+            var delete = Primary("Delete", variant: "danger",
+                icon: "trash");
+            delete.Click += (_, _) =>
+            {
+                if (MessageBox.Show(
+                        $"\"{captured.Label}\" mana-kaam delete kar dein?",
+                        "PC Agent Ijazat", MessageBoxButtons.YesNo) ==
+                    DialogResult.Yes)
+                {
+                    _host.RemoveCustomForbiddenLocal(captured.Id);
+                    _permissionStatus.Text = "Mana-kaam delete ho gaya.";
+                    RefreshUi();
+                }
+            };
+            Row(_customForbidHost, ButtonRow(edit, delete));
+        }
+        _customForbidHost.ResumeLayout();
+    }
+
     private void BuildSecurity()
     {
         var (_, stack) = NewSection("security");
@@ -2605,9 +2911,15 @@ public sealed class MainForm : Form
     private void ShowWindow()
     {
         Show();
+        ShowInTaskbar = true;
         WindowState = FormWindowState.Normal;
         Activate();
+        BringToFront();
     }
+
+    /// <summary>Doosri dafa double-click: maujooda window foran
+    /// saamne (Program ka named-event signal yahan aata hai).</summary>
+    public void ShowWindowFromSecondLaunch() => ShowWindow();
 
     private void RefreshUi()
     {
@@ -2647,7 +2959,9 @@ public sealed class MainForm : Form
         _heroChipLogin.SetState(loginSnap.LoggedIn
             ? "Login hai" : "Login nahi", loginSnap.LoggedIn);
         RefreshSteps();
-        RefreshChatThread();
+        // Lazy pages: jo page bana hi nahi, us ka bhaari refresh
+        // (log parhna, care halat, task cards) startup/UI ko na rokay.
+        if (_sections.ContainsKey("chats")) RefreshChatThread();
         _homeSummary.Text = stopped
             ? "STOP mode hai — sab remote commands band hain. Dobara ON bayein " +
               "taraf walay haray button se hoga, sirf is PC se."
@@ -2663,11 +2977,18 @@ public sealed class MainForm : Form
             $"Relay: {_host.Relay.StatusText}  |  " +
             $"Login: {(loginSnap.LoggedIn ? "Login hai" : "Login nahi")}";
         RefreshLoginUi(loginSnap);
+        // Ijazat toggles settings se sync (tabdeeli event na chale).
+        _syncingPermissions = true;
+        foreach (var (id, toggle) in _permissionToggles)
+            toggle.Checked = _host.Settings.IsPermissionEnabled(id);
+        _syncingPermissions = false;
+        if (_sections.ContainsKey("ijazat"))
+            RefreshCustomIjazatUi();
         _healthLabel.Text = _host.Health.SummaryText();
         RefreshTiles();
-        RefreshCareUi();
-        RefreshTaskCards();
-        RefreshTimeline();
+        if (_sections.ContainsKey("khyal")) RefreshCareUi();
+        if (_sections.ContainsKey("kaam")) RefreshTaskCards();
+        if (_sections.ContainsKey("log")) RefreshTimeline();
         _pairingLabel.Text = _host.IsPaired
             ? $"Pair hai: {_host.Settings.ControllerName}  (Device: {_host.Settings.DeviceName})"
             : "Abhi pair nahi hai. Relay code likhein ya direct code bana kar Muse ko dein.";

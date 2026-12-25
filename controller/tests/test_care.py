@@ -28,11 +28,16 @@ class TestCareCli(unittest.TestCase):
         cli = CliCapture()
         for argv, expected_type, expected_params in [
             (["care-status"], "care.status", {}),
-            (["care-check"], "care.check", {"deep": False}),
-            (["care-check", "--deep"], "care.check", {"deep": True}),
-            (["care-report"], "care.report", {}),
-            (["care-folders"], "care.folderReport", {}),
-            (["care-backup-run", "--approved"], "care.backupRun", {}),
+            (["care-check"], "care.check",
+             {"deep": False, "permissionCategory": "system_repair"}),
+            (["care-check", "--deep"], "care.check",
+             {"deep": True, "permissionCategory": "system_repair"}),
+            (["care-report"], "care.report",
+             {"permissionCategory": "system_repair"}),
+            (["care-folders"], "care.folderReport",
+             {"permissionCategory": "system_repair"}),
+            (["care-backup-run", "--approved"], "care.backupRun",
+             {"permissionCategory": "files_folders"}),
         ]:
             code, _ = cli.run(argv)
             self.assertEqual(code, 0, argv)

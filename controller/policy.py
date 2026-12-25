@@ -30,7 +30,10 @@ import re
 from dataclasses import dataclass, field
 
 __all__ = ["PolicyDecision", "check_task", "check_command", "check_voice",
-           "check_secret_in_chat", "check_otp_in_chat", "CATEGORIES"]
+           "check_secret_in_chat", "check_otp_in_chat", "CATEGORIES",
+           "PERMISSION_CATEGORIES", "ALWAYS_FORBIDDEN",
+           "classify_permission", "check_permission",
+           "check_comment_reply"]
 
 
 @dataclass
@@ -519,7 +522,9 @@ _SENSITIVE_TYPES = {
 # user khud app ke Khyal page par chunta hai, controller se kabhi nahi.
 _LOCAL_ONLY_PREFIXES = ("settings.", "pairing.", "session.", "otp.",
                         "login.", "health.settings", "shell.memoryset",
-                        "shell.proactiveconfigure", "care.backupconfigure")
+                        "shell.proactiveconfigure", "care.backupconfigure",
+                        # Ijazat badalna sirf app se (status remote ok)
+                        "permission.set")
 _DESTRUCTIVE_SHELL = [re.compile(p, re.IGNORECASE) for p in (
     r"Remove-Item[^\n]*-Recurse",
     r"\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r",
@@ -644,7 +649,8 @@ def check_task(task_text: str | None) -> PolicyDecision:
 
 
 def check_command(task_text: str | None, command_type: str | None,
-                  params: dict | None, origin: str = "chat") -> PolicyDecision:
+                  params: dict | None, origin: str = "chat",
+                  permissions: dict | None = None) -> PolicyDecision:
     """Check secret-in-chat/local-only, voice rule, task text and params."""
     decision = check_secret_in_chat(task_text, command_type, params)
     if not decision.allowed:
@@ -667,4 +673,344 @@ def check_command(task_text: str | None, command_type: str | None,
         decision = check_text(text)
         if not decision.allowed:
             return decision
+    # Permission center (v0.5.0): category classify karke params mein
+    # likh do taake agent ka gate exact ho. Halat maloom ho to OFF par
+    # yahin mana; warna agent asal gate hai.
+    category = classify_permission(command_type, params, task_text)
+    if category:
+        if isinstance(params, dict) and \
+                not params.get("permissionCategory"):
+            params["permissionCategory"] = category
+        decision = check_permission(category, permissions)
+        if not decision.allowed:
+            return decision
+        if category == "comment_reply":
+            reply = None
+            if isinstance(params, dict):
+                reply = params.get("replyText") or \
+                    params.get("commentReply") or (
+                        params.get("text")
+                        if (command_type or "") == "keyboard.type"
+                        else None)
+            if reply:
+                decision = check_comment_reply(reply)
+                if not decision.allowed:
+                    return decision
+    return PolicyDecision(allowed=True)
+
+
+# ---------- Permission center (Ijazat, v0.5.0) ----------
+# User ijazat 2026-12-24: video editing, profiles/pages dekhna,
+# comments ka reply policy rules ke mutabik, PC settings, shutdown/
+# restart, files, apps, Chrome/web, downloads/uploads, system repair
+# — sab default ON, app ke Ijazat page se OFF ho sakte hain. Agent
+# asal gate hai; yeh mirror hai taake controller pehle hi mana kar
+# sakay aur params mein exact category bhej sakay.
+
+PERMISSION_CATEGORIES = (
+    ("video_editing", "Video editing"),
+    ("profiles_pages_view", "Profiles / Pages dekhna"),
+    ("comment_reply", "Comments ka reply"),
+    ("pc_settings", "PC settings badalna"),
+    ("pc_power", "PC shutdown / restart"),
+    ("files_folders", "Files / folders ka kaam"),
+    ("apps", "Apps kholna / band karna"),
+    ("chrome_web", "Chrome / web ka kaam"),
+    ("downloads_uploads", "Downloads / uploads"),
+    ("system_repair", "System repair"),
+)
+_PERMISSION_IDS = {cid for cid, _ in PERMISSION_CATEGORIES}
+_PERMISSION_LABELS = dict(PERMISSION_CATEGORIES)
+
+ALWAYS_FORBIDDEN = (
+    "account_login_by_agent", "fb_access_grant", "password_otp_entry",
+    "payment_by_agent", "wrongdoing",
+)
+
+# Text rules order matters (agent Permissions.cs ka mirror).
+_PERMISSION_TEXT_RULES = (
+    ("comment_reply", (
+        r"\bcomment(s)?\s*(ka|par|ko)?\s*(reply|jawab)",
+        r"\b(reply|jawab)\s*(do|dena|dein|karo|karna|likho)\b.*\bcomment",
+        r"\bcomment_reply\b")),
+    ("profiles_pages_view", (
+        r"\b(profile|profiles|page|pages)\b.*\b(dekho|dekhna|check|kholo|"
+        r"open|visit|view)\b",
+        r"\b(dekho|dekhna|check karo)\b.*\b(profile|page)\b",
+        r"\bprofiles_pages_view\b")),
+    ("video_editing", (
+        r"\b(capcut|video edit|editing|reel banao|video banao|"
+        r"video export|timeline|render)\b",
+        r"\bvideo_editing\b")),
+    ("pc_power", (
+        r"\b(shutdown|shut down|restart|reboot|pc band|computer band|"
+        r"pc on karo|sleep mode|hibernate)\b",
+        r"\bpc_power\b")),
+    ("downloads_uploads", (
+        r"\b(download|upload)\b", r"\bdownloads_uploads\b")),
+    ("system_repair", (
+        r"\b(repair|fix karo|theek karo|driver|bsod|blue screen|"
+        r"slow pc|virus scan|defender scan|disk saaf|system scan)\b",
+        r"\bsystem_repair\b")),
+    ("pc_settings", (
+        r"\b(settings? badlo|setting change|wallpaper|brightness|"
+        r"volume|wifi|bluetooth|display setting|sound setting|"
+        r"power plan|registry)\b",
+        r"\bpc_settings\b")),
+    ("chrome_web", (
+        r"\b(chrome|browser|website|web par|google par|youtube|"
+        r"facebook kholo)\b",
+        r"\bchrome_web\b")),
+    ("files_folders", (
+        r"\b(folder|file|files|copy karo|move karo|rename|"
+        r"zip banao|extract)\b",
+        r"\bfiles_folders\b")),
+    ("apps", (
+        r"\b(app kholo|app band|program kholo|open app|close app|"
+        r"notepad|calculator kholo)\b",
+        r"\bapps\b")),
+)
+_PERMISSION_TEXT_COMPILED = tuple(
+    (cid, tuple(re.compile(p, re.IGNORECASE) for p in patterns))
+    for cid, patterns in _PERMISSION_TEXT_RULES)
+
+_PERMISSION_NONE = {
+    "status.ping", "health.status", "care.status",
+    "permission.status", "screen.screenshot", "security.status",
+    "security.events", "security.ipLookup", "task.get", "task.list",
+    "task.checkpoint", "task.pause", "task.complete", "task.cancel",
+    "workspace.create", "workspace.list", "workspace.switch",
+    "workspace.archive", "workspace.get", "connector.register",
+    "connector.list", "connector.get", "connector.remove",
+    "care.backupConfigure",
+}
+def _permission_text_category(text):
+    if not text:
+        return None
+    for cid, patterns in _PERMISSION_TEXT_COMPILED:
+        if any(p.search(text) for p in patterns):
+            return cid
+    return None
+
+
+def classify_permission(command_type, params=None, task_text=None):
+    """Command/task ki permission category, ya None (halat/andar ka
+    kaam). Agent ke PermissionClassifier ka mirror — agent asal gate
+    hai, yeh sirf pehle mana + exact category bhejne ke liye hai."""
+    params = params if isinstance(params, dict) else {}
+    explicit = params.get("permissionCategory")
+    if isinstance(explicit, str) and explicit in _PERMISSION_IDS:
+        return explicit
+    ctype = (command_type or "").strip()
+    purpose_text = None
+    for key in ("purpose", "taskKind", "task", "title",
+                "goalSummary", "goal"):
+        value = params.get(key)
+        if isinstance(value, str) and value.strip():
+            purpose_text = value
+            break
+    purpose_category = _permission_text_category(purpose_text) or \
+        _permission_text_category(task_text)
+    if ctype in _PERMISSION_NONE:
+        return None
+    if ctype == "pipeline.create":
+        return "video_editing"
+    if ctype in ("power.lock", "power.sleep", "power.restart",
+                 "power.shutdown"):
+        return "pc_power"
+    if ctype.startswith("file.") or ctype in (
+            "care.backupRun", "security.evidenceExport"):
+        return "files_folders"
+    if ctype in ("system.info", "system.startup", "system.services",
+                 "system.events", "security.blockIp",
+                 "health.repairApprove", "care.check", "care.report",
+                 "care.folderReport"):
+        return "system_repair"
+    if ctype == "health.alertAck":
+        response = str(params.get("response") or "").lower()
+        return "pc_power" if ("shutdown" in response or
+                              "band" in response) else None
+    if ctype == "app.open":
+        target = ""
+        for key in ("target", "app", "name"):
+            if isinstance(params.get(key), str):
+                target = params[key]
+                break
+        by_target = _permission_text_category(target)
+        if by_target:
+            return by_target
+        if re.search(r"\b(capcut|premiere|filmora|davinci|editor)\b",
+                     target, re.IGNORECASE):
+            return "video_editing"
+        if re.search(r"\b(chrome|edge|firefox|brave|browser)\b",
+                     target, re.IGNORECASE):
+            return "chrome_web"
+        return "apps"
+    if ctype in ("process.kill", "window.list", "window.focus"):
+        return purpose_category or "apps"
+    if ctype == "process.list":
+        return None
+    if ctype == "connector.use":
+        return purpose_category or "downloads_uploads"
+    if ctype in ("task.create", "task.resume"):
+        return purpose_category
+    if ctype == "shell.run":
+        script = str(params.get("script") or params.get("command") or "")
+        if re.search(r"\b(ffmpeg|capcut)\b", script, re.IGNORECASE):
+            return "video_editing"
+        if re.search(r"\b(curl|wget|invoke-webrequest|"
+                     r"invoke-restmethod|bitsadmin)\b", script,
+                     re.IGNORECASE):
+            return "downloads_uploads"
+        if re.search(r"\b(sfc|dism|chkdsk|defrag|mpcmdrun|"
+                     r"get-mpcomputerstatus|pnputil)\b", script,
+                     re.IGNORECASE):
+            return "system_repair"
+        if re.search(r"\b(copy-item|move-item|remove-item|new-item|"
+                     r"rename-item|compress-archive|expand-archive)\b",
+                     script, re.IGNORECASE):
+            return "files_folders"
+        by_script = _permission_text_category(script)
+        if by_script:
+            return by_script
+        # Shell sab se taqatwar rasta: pehchan na ho to pc_settings,
+        # taake woh OFF ho to andha shell bhi band rahe.
+        return "pc_settings"
+    if ctype.startswith(("mouse.", "keyboard.", "clipboard.")):
+        if params.get("replyText") or params.get("commentReply"):
+            return "comment_reply"
+        return purpose_category
+    if ctype.startswith("shell."):
+        return None
+    return purpose_category
+
+
+def check_permission(category, permissions=None):
+    """Category OFF ho (halat maloom ho) to saaf mana + Ijazat page
+    ka ishara. Halat maloom na ho to allowed — agent asal gate hai."""
+    if not category or not isinstance(permissions, dict):
+        return PolicyDecision(allowed=True)
+    state = permissions.get(category)
+    if isinstance(state, dict):
+        state = state.get("enabled")
+    if state is False:
+        label = _PERMISSION_LABELS.get(category, category)
+        return PolicyDecision(
+            allowed=False,
+            category="permission_off:" + category,
+            explanation_roman_urdu=(
+                f"\"{label}\" ki ijazat app ke Ijazat page par OFF "
+                "hai, is liye yeh kaam nahi ho sakta. Agar karwana "
+                "hai to PC par app khol kar Ijazat page se isay ON "
+                "kar dein. (Permission off: " + category + ".)"))
+    return PolicyDecision(allowed=True)
+
+
+_COMMENT_SPAM_PATTERNS = (
+    (r"https?://|www\.|\b\w+\.(com|net|org|io|xyz|top|click)\b",
+     "comment_link_spam"),
+    (r"\b(follow|subscribe|like|share)\s*(karo|karen|kardo|please|"
+     r"plz|now|back)\b|\bfollow4follow\b|\bsub4sub\b",
+     "comment_cta_spam"),
+    (r"\b(whatsapp|telegram)\b.{0,20}\d|\b03\d{2}[- ]?\d{7}\b",
+     "comment_contact_spam"),
+    (r"\b(100\s*%\s*(guarantee|pakka|result)|pakka ilaaj|"
+     r"guaranteed (income|result)|free paisay|paise kamao|"
+     r"earn money fast|double your money)\b",
+     "comment_false_claim"),
+    (r"\b(bewakoof|pagal|nalayak|ghatiya|haramzada|kutta|kamina|"
+     r"idiot|stupid|shut up)\b",
+     "comment_abuse"),
+    (r"\b(official team|facebook team|meta team|support team)\s+"
+     r"(se|from|ki taraf)\b",
+     "comment_impersonation"),
+)
+_COMMENT_SPAM_COMPILED = tuple(
+    (re.compile(p, re.IGNORECASE), cat)
+    for p, cat in _COMMENT_SPAM_PATTERNS)
+
+
+def _normalize_reply(text):
+    cleaned = re.sub(r"[^\w ]+", " ", (text or "").lower(),
+                     flags=re.UNICODE)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def check_comment_reply(text, recent=None):
+    """Comment reply policy (agent CommentReplyGuard ka mirror):
+    spam/link/ghalat dawa/badtameezi mana, ek jaisa reply bar bar
+    nahi (recent list di ho to). Rate limit agent par hai."""
+    reply = (text or "").strip()
+    if not reply:
+        return PolicyDecision(
+            allowed=False, category="comment_empty",
+            explanation_roman_urdu="Reply khali hai — original, saaf reply likhein.")
+    if len(reply) > 1000:
+        return PolicyDecision(
+            allowed=False, category="comment_too_long",
+            explanation_roman_urdu="Reply bohat lamba hai — chhota, saaf reply "
+                    "likhein.")
+    for pattern, category in _COMMENT_SPAM_COMPILED:
+        if pattern.search(reply):
+            return PolicyDecision(
+                allowed=False, category=category,
+                explanation_roman_urdu="Yeh reply policy rules ke khilaf hai. "
+                        "Original, saaf reply likhein — spam, link, "
+                        "ghalat dawa ya badtameezi nahi. (Comment "
+                        "reply refused: " + category + ".)")
+    decision = check_text(reply)
+    if not decision.allowed:
+        return decision
+    normalized = _normalize_reply(reply)
+    for old in recent or ():
+        old_norm = _normalize_reply(old)
+        if not old_norm:
+            continue
+        if old_norm == normalized:
+            return PolicyDecision(
+                allowed=False, category="comment_duplicate",
+                explanation_roman_urdu="Ek jaisa reply pehle bhi bheja ja chuka hai "
+                        "— har comment ka reply original likhein, "
+                        "copy-paste spam mana hai.")
+        a, b = set(normalized.split()), set(old_norm.split())
+        if a and b and len(a & b) / max(len(a), len(b)) >= 0.85:
+            return PolicyDecision(
+                allowed=False, category="comment_duplicate",
+                explanation_roman_urdu="Yeh reply pehle walay se bohat milta julta "
+                        "hai — original reply likhein.")
+    return PolicyDecision(allowed=True)
+
+
+def _custom_text_matches(match_text, text):
+    needle = _normalize_reply(match_text or "")
+    hay = _normalize_reply(text or "")
+    if not needle or not hay:
+        return False
+    if (" " + needle + " ") in (" " + hay + " "):
+        return True
+    words = {w for w in needle.split() if len(w) >= 3}
+    return bool(words) and words.issubset(set(hay.split()))
+
+
+def check_custom_forbidden(text, entries=None):
+    """User ke khud add kiye mana-kaam (Ijazat page). entries =
+    permission.status ke customForbidden jaisi list. Agent asal
+    gate hai; yeh mirror hai."""
+    for entry in entries or ():
+        if not isinstance(entry, dict):
+            continue
+        label = entry.get("label") or ""
+        match = entry.get("matchText") or label
+        if _custom_text_matches(match, text) or \
+                _custom_text_matches(label, text):
+            description = entry.get("description") or ""
+            return PolicyDecision(
+                allowed=False,
+                category="custom_forbidden:" + str(entry.get("id") or ""),
+                explanation_roman_urdu=(
+                    f"Yeh kaam aap ne khud mana kiya hua hai: "
+                    f"\"{label}\"" +
+                    (f" — {description}" if description else "") +
+                    ". Badalna hai to PC par app ke Ijazat page se "
+                    "edit/delete kar dein."))
     return PolicyDecision(allowed=True)

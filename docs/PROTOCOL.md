@@ -567,3 +567,57 @@ par login check pehle hota hai). Relay command type nahi dekhta —
 sirf opaque envelope route karta hai (koi command allowlist nahi),
 is liye care.* ke liye relay change nahi chahiye; gates agent par
 enforce hote hain.
+
+## 13. Permission center — "Ijazat" (v0.5.0, 2026-12-24)
+
+User ijazat: "jo kam karny ki permission hin jinko karny ko mein
+kahon — Videos editing, profiles par, pages par ko dekhna, un par
+agr comment hon unka reply dyna policy rules ky mutabik, agr pc mein
+kuch agy pechy krna ho shutdown yah on karna ho settings karni hon,
+yah kisi mein mein jo kam kahon woh krna and wagyra". Mazeed:
+"ijazat add krna ur jo kam nhi krny waly new add krny wala bi karo
+taky new permission dyni hon to wahin sy add kar skon".
+
+App mein **Ijazat** page hai. Har category toggle ke saath, default
+sab ON: `video_editing`, `profiles_pages_view` (sirf dekhna),
+`comment_reply`, `pc_settings`, `pc_power`, `files_folders`,
+`apps`, `chrome_web`, `downloads_uploads`, `system_repair`.
+Hamesha mana (toggle se bhi ON nahi): kisi account login, Page
+access dena, password/OTP dalna, payment, blackmail/ghalat kaam —
+yeh PolicyGuard se pehle hi mana hai, permission center kabhi
+allow nahi karta.
+
+- Har command/task se pehle category check: OFF ho to
+  `permission_off` error + saaf Roman Urdu wajah + Ijazat page ka
+  ishara. Running task scope/approval isay bypass nahi karta.
+  Sensitive kaam par fresh login + approval waisa hi.
+- Ijazat sirf app ke Ijazat page se badalti hai. `permission.status`
+  remote ho sakta hai (login-exempt, STOP par bhi halat dikhti hai,
+  `status.ping` mein bhi `permissions` aata hai);
+  `permission.set` **LOCAL-ONLY** hai — remote/chat/voice hamesha
+  refused. Har tabdeeli activity + security log mein.
+- Custom entries (sirf app se, log ke saath): user nayi ijazat
+  (naam + tafseel + ON/OFF) aur naya mana-kaam (naam + tafseel +
+  kin alfaaz par mana) add/edit/delete kar sakta hai. Custom
+  mana task text match par `policy_refused` + wajah; custom ijazat
+  OFF ho aur task us se mile to `permission_off`. Builtin
+  hamesha-mana delete nahi hota.
+- Comment reply policy: har reply se pehle check — link spam,
+  follow/like CTA spam, phone/WhatsApp contact spam, ghalat dawa
+  (100% guarantee/pakka ilaaj/free paisay), badtameezi, official
+  team ka jhoota dawa mana; ek jaisa/milta julta reply 24 ghante
+  mein dobara nahi; rate limit (20 second gap, 12/ghhanta). Sirf
+  reply ka hash + waqt save hota hai, text kabhi nahi.
+- Controller mirror: category classify karke
+  `params.permissionCategory` bhejta hai (agent asal gate hai),
+  halat maloom ho to OFF par pehle hi mana, comment policy aur
+  custom mana mirror, `permissions` CLI = `permission.status`.
+  Relay opaque envelope hai, change nahi chahiye.
+
+Startup speed (v0.5.0, user: "app double click krny pr forn open
+nhi hoti"): splash window sab se pehle, sirf Home page pehle banta
+hai (baaki pages lazy, pehli dafa khulne par), relay/loopback
+health boot check ka intezar nahi karte, crash recovery/khyal note
+background mein, doosri dafa double-click par maujooda window
+foran saamne (named event). Har startup step ka waqt
+`%AppData%\PcAgent\startup.log` mein likha jata hai.

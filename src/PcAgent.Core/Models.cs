@@ -103,6 +103,8 @@ public static class ErrorCodes
     public const string LoginFreshRequired = "login_fresh_required";
     public const string LocalOnly = "local_only";
     public const string HealthCritical = "health_critical";
+    /// <summary>Permission center: category Ijazat page par OFF hai.</summary>
+    public const string PermissionOff = "permission_off";
 }
 
 /// <summary>Exception carrying a protocol error code; dispatcher turns it into a result.</summary>
@@ -187,6 +189,11 @@ public static class CommandTypes
     /// <summary>Local-only: backup folders sirf user app mein chunta hai.</summary>
     public const string CareBackupConfigure = "care.backupConfigure";
     public const string CareBackupRun = "care.backupRun";
+    // Permission center (v0.5.0): halat dekhna remote ho sakta hai,
+    // badalna sirf app ke Ijazat page se (local-only).
+    public const string PermissionStatus = "permission.status";
+    /// <summary>Local-only: ijazat sirf app ke andar badalti hai.</summary>
+    public const string PermissionSet = "permission.set";
     // Muse-like shell (chats/memory/goals/schedules/proactive/approvals)
     public const string ShellChatCreate = "shell.chatCreate";
     public const string ShellChatList = "shell.chatList";
@@ -229,6 +236,7 @@ public static class CommandTypes
         HealthStatus, HealthAlertAck, HealthSettings, HealthRepairApprove,
         CareStatus, CareCheck, CareReport, CareFolderReport,
         CareBackupConfigure, CareBackupRun,
+        PermissionStatus, PermissionSet,
         ShellChatCreate, ShellChatList, ShellChatRename, ShellChatArchive,
         ShellChatPost, ShellChatHistory, ShellMemoryList, ShellMemorySet,
         ShellGoalCreate, ShellGoalList, ShellGoalUpdate,

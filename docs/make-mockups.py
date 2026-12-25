@@ -1,6 +1,6 @@
 """Har page ki alag mockup tasveer docs/mockups/ mein (PIL preview).
 
-Sidebar same, content asal v0.4.0 design ke mutabiq (Login page,
+Sidebar same, content asal v0.5.0 design ke mutabiq (Login page,
 Home par haal hi mein kiye gaye kaam, naya orb+A logo): rang-daar page hero
 banner, icon-tile card headers, accent patti, status tiles, button
 hierarchy. Icons shapes se draw hotay hain (koi font glyph/tofu nahi).
@@ -169,6 +169,10 @@ class Page:
                (4, 10), (4, 5), (10, 3)])
             L([(10, 13.8), (7.2, 11.2), (6.8, 8.8), (8.4, 7.5), (10, 8.9),
                (11.6, 7.5), (13.2, 8.8), (12.8, 11.2), (10, 13.8)])
+        elif kind == 'ijazat':  # toggle switch + tick
+            self.rr([P(2.5, 6.5), P(17.5, 14)], 3.7 * s, outline=col, w=wdt)
+            C(13.2, 10.2, 2.3)
+            L([(5.2, 10.4), (6.6, 11.8), (9.2, 8.8)])
         elif kind == 'plug':
             L([(7, 3.5), (7, 7.5)]); L([(13, 3.5), (13, 7.5)])
             L([(5, 7.5), (15, 7.5), (15, 10.5), (12, 13.5), (8, 13.5),
@@ -197,7 +201,7 @@ class Page:
         d.text((116, 76), 'apne PC ka control', font=F(17), fill=(143, 168, 200))
         nav = [('home', 'Home'), ('pairing', 'Pairing'), ('login', 'Login'),
                ('health', 'PC Health'), ('khyal', 'Khyal'),
-               ('security', 'Security'), ('kaam', 'Kaam'),
+               ('ijazat', 'Ijazat'), ('security', 'Security'), ('kaam', 'Kaam'),
                ('chats', 'Chats'), ('settings', 'Settings'), ('log', 'Activity Log')]
         y = 140
         for kind, label in nav:
@@ -216,7 +220,7 @@ class Page:
         t = 'Dobara ON Karo'
         d.text(((320 - d.textlength(t, font=F(21, 1))) / 2, H - 88), t,
                font=F(21, 1), fill='white')
-        for i, t in enumerate(['Sab band karo - Ctrl+Alt+Shift+S', 'v0.4.0 - Kharcha: 0']):
+        for i, t in enumerate(['Sab band karo - Ctrl+Alt+Shift+S', 'v0.5.0 - Kharcha: 0']):
             d.text(((320 - d.textlength(t, font=F(15))) / 2, H - 44 + i * 19), t,
                    font=F(15), fill=(143, 168, 200))
 
@@ -345,7 +349,7 @@ p.d.text((CX + 160, y + 32), 'DESKTOP-MUAVMPB', font=F(36, 1), fill='white')
 p.d.ellipse([CX + 162, y + 92, CX + 176, y + 106], fill=(74, 222, 128))
 p.d.text((CX + 186, y + 84), 'Online hai - Muse se jura hua', font=F(20, 1),
          fill=(134, 239, 172))
-p.d.text((CX + 160, y + 120), 'PC Agent v0.4.0  |  Kharcha: 0  |  Sirf aap ke PC ke liye',
+p.d.text((CX + 160, y + 120), 'PC Agent v0.5.0  |  Kharcha: 0  |  Sirf aap ke PC ke liye',
          font=F(17), fill=(168, 192, 220))
 x = CX + 160
 for label in ['Pair hai', 'Relay online', 'Login hai']:
@@ -733,4 +737,57 @@ for i, txt in enumerate(report):
     p.d.text((CX + 62, ry), txt, font=F(16), fill=INK)
 p.save('10-khyal')
 
-print('done: 10 mockups in', OUT)
+# ---------- 11. Ijazat (permission center) ----------
+p = Page('ijazat', 'Ijazat', 'Kaun sa kaam agent kar sakti hai — aap ki marzi')
+p.hero('ijazat', hexc('#7C3AED'), hexc('#2563EB'), 'Ijazat',
+       'Kaun sa kaam agent kar sakti hai — aap ki marzi')
+y = p.card(140, accent=BLUE)
+p.card_head(y, 'ijazat', BLUEBG, BLUE, 'Aap ki ijazat, aap ki marzi',
+            'Jo kaam ON hai wohi agent karegi, jab aap kahein')
+p.body_text(y + 92, 'Sab pehle se ON hain. OFF kar dein to woh kaam saaf mana hoga. '
+                    'Sensitive kaam par fresh login + approval phir bhi lazmi hai.',
+            size=15, lh=22)
+# Categories 2 column toggle rows
+cats = [
+    ('Video editing', 'CapCut waghera, export tak', True),
+    ('Profiles / Pages dekhna', 'Sirf dekhna, access nahi', True),
+    ('Comments ka reply', 'Policy rules, spam nahi', True),
+    ('PC settings badalna', 'Display, sound, startup', True),
+    ('PC shutdown / restart', 'Sirf jab aap kahein', True),
+    ('Files / folders ka kaam', 'Copy, move, zip', True),
+    ('Apps kholna / band karna', 'Jab aap kahein', True),
+    ('Chrome / web ka kaam', 'Login aap khud karenge', True),
+    ('Downloads / uploads', 'Aap ke kahe par', True),
+    ('System repair', 'Safe tareeqay se solve', True),
+]
+y = p.card(392, accent=GREEN)
+p.card_head(y, 'check', GREENBG, GREEN, 'Kaam ki ijazat',
+            'Toggle badalte hi save ho jata hai')
+for i, (label, desc, on) in enumerate(cats):
+    col_x = CX + 32 + (i % 2) * 484
+    row_y = y + 96 + (i // 2) * 58
+    p.toggle(col_x, row_y, on)
+    p.d.text((col_x + 76, row_y - 4), label, font=F(17, 1), fill=INK)
+    p.d.text((col_x + 76, row_y + 22), desc, font=F(13), fill=MUT)
+# Custom add cards
+y = p.card(150, accent=BLUE)
+p.card_head(y, 'check', BLUEBG, BLUE, 'Meri apni ijazatein',
+            'Nayi ijazat yahin se add, edit ya delete karein')
+p.input(CX + 32, y + 92, 440, 'Nayi ijazat ka naam', h=44, muted=True)
+p.button(CX + 492, y + 92, 300, 'Nayi Ijazat Add Karo', BLUE, h=44)
+p.toggle(CX + 824, y + 98, True)
+y = p.card(150, accent=AMBER)
+p.card_head(y, 'alert', AMBERBG, AMBER, 'Mere apne mana-kaam',
+            'Jo kaam yahan likhenge, agent woh kabhi nahi karegi')
+p.input(CX + 32, y + 92, 440, 'Mana-kaam ka naam', h=44, muted=True)
+p.button(CX + 492, y + 92, 330, 'Naya Mana-Kaam Add Karo', RED, h=44)
+# Hamesha mana
+y = p.card(150, accent=RED)
+p.card_head(y, 'alert', REDBG, RED, 'Hamesha mana — toggle se bhi ON nahi',
+            'Account login, Page access, password/OTP, payment, blackmail')
+p.body_text(y + 94, 'Comment reply policy rules ke mutabik: original reply, '
+                    'spam/link/ghalat dawa nahi, ek jaisa reply bar bar nahi, rate limit ke andar.',
+            size=15, lh=22)
+p.save('11-ijazat')
+
+print('done: 11 mockups in', OUT)

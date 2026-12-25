@@ -55,6 +55,9 @@ public sealed class DispatcherOptions
         new ProtectedJsonStore<ConnectorStoreDocument>(
             Path.Combine(Path.GetTempPath(),
                 "PcAgentConnectors-" + Guid.NewGuid().ToString("N") + ".json")));
+    /// <summary>Comment reply policy guard (duplicate + rate limit).
+    /// Host app data dir mein hash-only store deta hai.</summary>
+    public CommentReplyGuard CommentGuard { get; init; } = new();
     private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
     public long UptimeSec => (long)(DateTimeOffset.UtcNow - _startedAt).TotalSeconds;
 }
@@ -63,9 +66,10 @@ public sealed class DispatcherOptions
 /// Transport-agnostic command dispatcher. Never throws: every command returns
 /// a structured result/error per PROTOCOL.md. Safety order:
 /// validation -> local-origin check -> emergency stop -> local-only/
-/// secret-in-chat -> unknown type -> policy guard -> voice gate ->
-/// login gate (chat + voice + local) -> sensitive gate (fresh login +
-/// approval) -> rate limit -> execute.
+/// secret-in-chat -> unknown type -> policy guard (hamesha mana) ->
+/// permission center (category OFF = mana) -> comment reply policy ->
+/// voice gate -> login gate (chat + voice + local) -> sensitive gate
+/// (fresh login + approval) -> rate limit -> execute.
 /// </summary>
 public sealed class CommandDispatcher
 {
@@ -281,6 +285,7 @@ public sealed class CommandDispatcher
         if (_opt.Stop.IsStopped && type != CommandTypes.StatusPing &&
             type != CommandTypes.HealthStatus &&
             type != CommandTypes.CareStatus &&
+            type != CommandTypes.PermissionStatus &&
             type != CommandTypes.HealthAlertAck)
             return ResultObj.Failure(id, ErrorCodes.Stopped,
                 "Agent STOP mode mein hai. PC par app se dobara ON karein. (Emergency stop is active; re-enable locally on the PC.)");
@@ -302,6 +307,92 @@ public sealed class CommandDispatcher
         {
             setCategory(policy.Category ?? "policy");
             return ResultObj.Failure(id, ErrorCodes.PolicyRefused, policy.Message!);
+        }
+
+        // Permission center (v0.5.0): har kaam ki category Ijazat page
+        // par ON/OFF hai (default sab ON, user ijazat). OFF ho to
+        // saaf mana — running task ka scope ya approval isay bypass
+        // nahi karta; user ne band kiya hai to band hai. Hamesha-mana
+        // kaam upar PolicyGuard se pehle hi ruk chuka hai.
+        string? commentReplyText = null;
+        {
+            var boundTaskTitle = OptString(command.Params, "taskId") is { } tid
+                ? _opt.Tasks.Get(tid)?.Title : null;
+            // User ke khud add kiye mana-kaam: task ke alfaaz milen
+            // to mana + wajah (builtin hamesha-mana upar pehle hi).
+            var settingsNow = _opt.Settings();
+            if (type != CommandTypes.PermissionStatus)
+            {
+                var texts = PolicyGuard.ExtractTextFields(command.Params)
+                    .Append(boundTaskTitle ?? "").ToList();
+                foreach (var text in texts)
+                {
+                    var forbiddenHit =
+                        settingsNow.MatchCustomForbidden(text);
+                    if (forbiddenHit is not null)
+                    {
+                        setCategory("custom_forbidden:" + forbiddenHit.Id);
+                        return ResultObj.Failure(id,
+                            ErrorCodes.PolicyRefused,
+                            $"Yeh kaam aap ne khud mana kiya hua hai: " +
+                            $"\"{forbiddenHit.Label}\"" +
+                            (forbiddenHit.Description.Length > 0
+                                ? " — " + forbiddenHit.Description : "") +
+                            ". Agar badalna hai to PC par app ke Ijazat " +
+                            "page se is mana-kaam ko edit/delete kar dein.");
+                    }
+                }
+                // Custom ijazat OFF ho aur task us se mile to mana —
+                // builtin category ke saath saath (bypass nahi).
+                foreach (var text in texts)
+                {
+                    var customHit =
+                        settingsNow.MatchCustomPermission(text);
+                    if (customHit is not null && !customHit.Enabled)
+                    {
+                        setCategory("permission_off:" + customHit.Id);
+                        return ResultObj.Failure(id,
+                            ErrorCodes.PermissionOff,
+                            $"Yeh kaam abhi band hai: \"{customHit.Label}\" " +
+                            "ki ijazat app ke Ijazat page par OFF hai. " +
+                            "Wahin se ON kar dein, phir dobara kahein.");
+                    }
+                }
+            }
+            var categoryId = PermissionClassifier.CategoryFor(
+                command, boundTaskTitle);
+            if (categoryId is not null)
+            {
+                var category = PermissionCatalog.Find(categoryId)!;
+                if (!_opt.Settings().IsPermissionEnabled(categoryId))
+                {
+                    setCategory("permission_off:" + categoryId);
+                    return ResultObj.Failure(id,
+                        ErrorCodes.PermissionOff,
+                        PermissionClassifier.RefusalMessage(category));
+                }
+                if (categoryId == PermissionCatalog.CommentReply)
+                {
+                    commentReplyText =
+                        OptString(command.Params, "replyText") ??
+                        OptString(command.Params, "commentReply") ??
+                        (type == CommandTypes.KeyboardType
+                            ? OptString(command.Params, "text") : null);
+                    if (!string.IsNullOrWhiteSpace(commentReplyText))
+                    {
+                        var replyDecision =
+                            _opt.CommentGuard.Check(commentReplyText);
+                        if (!replyDecision.Allowed)
+                        {
+                            setCategory(replyDecision.Category ??
+                                        "comment_policy");
+                            return ResultObj.Failure(id,
+                                ErrorCodes.PolicyRefused,
+                                replyDecision.Message!);
+                        }
+                    }
+                }
+            }
         }
 
         // Voice rule: normal work only, even with approved=true.
@@ -331,6 +422,7 @@ public sealed class CommandDispatcher
         bool loginExempt = type == CommandTypes.StatusPing ||
             type == CommandTypes.HealthStatus ||
             type == CommandTypes.CareStatus ||
+            type == CommandTypes.PermissionStatus ||
             (origin == CommandOrigin.Local &&
              (type.StartsWith("health.", StringComparison.OrdinalIgnoreCase) ||
               type.StartsWith("care.", StringComparison.OrdinalIgnoreCase)));
@@ -505,6 +597,10 @@ public sealed class CommandDispatcher
                 SafeCheckpoint(boundTaskId, boundStep.Value, "uncertain");
             throw;
         }
+        // Kamyab comment reply yaad rakho (duplicate/rate ke liye;
+        // sirf hash save hota hai, reply text kabhi nahi).
+        if (!string.IsNullOrWhiteSpace(commentReplyText))
+            _opt.CommentGuard.Record(commentReplyText);
         if (boundTaskId is not null && boundStep is not null)
             SafeCheckpoint(boundTaskId, boundStep.Value, "complete");
 
@@ -559,6 +655,8 @@ public sealed class CommandDispatcher
                         }).ToList(),
                     health = Health.PingSummary(),
                     care = Care.Status(),
+                    permissions = PermissionCatalog.StatusPayload(
+                        _opt.Settings()),
                     kharcha = "Kharcha: 0",
                     zeroCost = ZeroCostPolicy.StatusPayload(
                         _opt.Connectors.List()),
@@ -656,6 +754,19 @@ public sealed class CommandDispatcher
                     .ConfigureAwait(false);
                 return new { ok, message, care = Care.Status() };
             }
+            // ---------- Permission center (Ijazat) ----------
+            case CommandTypes.PermissionStatus:
+                return PermissionCatalog.StatusPayload(_opt.Settings());
+            case CommandTypes.PermissionSet:
+                // Reached only locally (remote refused by OriginGate).
+                // Asal tabdeeli app UI host se karti hai (settings save
+                // + log wahan hota hai); yahan sirf halat wapis.
+                return new
+                {
+                    message = "Ijazat sirf PC par app ke Ijazat page se badalti hai.",
+                    permissions = PermissionCatalog.StatusPayload(
+                        _opt.Settings()),
+                };
             // ---------- Muse-like shell ----------
             case CommandTypes.ShellChatCreate:
                 return ShellPayload(_opt.Shell.CreateChat(

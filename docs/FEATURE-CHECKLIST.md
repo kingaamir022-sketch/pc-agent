@@ -186,3 +186,16 @@ Everything Windows-runtime (UI, SendInput, screenshot, DPAPI, hotkey, tray,
 netsh, Defender/Firewall parsing, power, live relay WSS, installer, CI,
 live update) is compile-verified or script-written only and must be
 verified on Aamir's real PC + after relay deploy before claiming it works.
+
+## Ijazat — permission center (v0.5.0)
+
+| Ijazat piece | Status |
+| --- | --- |
+| Ijazat page: 10 categories toggle + Roman Urdu tafseel, default sab ON | OK logic+tests; Windows UI compile-only, PC verdict pending |
+| Category OFF = `permission_off` + wajah + Ijazat ishara; ON = kaam | OK (dispatcher tests har category ON/OFF) |
+| Hamesha-mana (login/access/password/payment/blackmail) sab ON par bhi mana | OK (dispatcher tests) |
+| Ijazat sirf app se; `permission.set` remote/voice refused, `permission.status` login-exempt | OK (agent + controller tests) |
+| Custom ijazat/mana add/edit/delete app se, log ke saath; custom mana task match par mana | OK (settings + dispatcher tests) |
+| Comment reply policy: spam/link/dawa/duplicate/rate limit, hash-only store | OK (guard + dispatcher + controller tests) |
+| Controller mirror: classify + `permissionCategory`, OFF mana, `permissions` CLI | OK (controller tests) |
+| Startup speed: splash pehle, lazy pages, relay boot-check se pehle, doosri click par window saamne, `startup.log` timing | OK structure tests; asal PC timing `startup.log` se verify hogi |

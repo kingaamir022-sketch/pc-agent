@@ -188,6 +188,7 @@ public static class UiLayout
         ("otp", "otp", "#6D28D9", "#1D4ED8"),
         ("health", "health", "#15803D", "#0E7490"),
         ("khyal", "khyal", "#0F766E", "#15803D"),
+        ("ijazat", "ijazat", "#7C3AED", "#2563EB"),
         ("security", "security", "#0F766E", "#1E3A8A"),
         ("kaam", "kaam", "#B45309", "#B91C1C"),
         ("chats", "chats", "#2563EB", "#6D28D9"),
@@ -214,6 +215,7 @@ public static class UiLayout
         ("otp", "Kaam app mein Gmail+password login ke baad shuru hoga"),
         ("health", "Masla solve hoga, PC sirf bohat bade khatray par band hoga"),
         ("khyal", "Har cheez ka khyal — halat, backup aur rozana report"),
+        ("ijazat", "Kaun sa kaam agent kar sakti hai — aap ki marzi"),
         ("security", "Firewall, Defender aur hamlay ke saboot"),
         ("kaam", "Ruka kaam, workspaces aur juri hui platforms"),
         ("chats", "Har kaam ki apni chat, goals aur approvals"),
@@ -452,6 +454,7 @@ public static class UiLayout
         ("otp", "Gmail Login"),
         ("health", "PC Health"),
         ("khyal", "Khyal"),
+        ("ijazat", "Ijazat"),
         ("security", "Security"),
         ("kaam", "Kaam / Workspaces"),
         ("chats", "Chats / Goals"),
@@ -479,7 +482,7 @@ public static class UiLayout
     public const string InputBorder = "#CBD5E1";
     /// <summary>Vector icon kind per section id (drawn, never font glyphs).</summary>
     public static readonly string[] IconKinds =
-        { "home", "pairing", "otp", "health", "khyal", "security", "kaam", "chats",
+        { "home", "pairing", "otp", "health", "khyal", "ijazat", "security", "kaam", "chats",
           "settings", "log", "stop", "capcut", "chrome", "camera", "send",
           "check", "clock", "alert", "mail", "refresh", "trash", "save",
           "folder", "target", "calendar", "eye", "power", "info", "wifi",
@@ -551,6 +554,8 @@ public static class PlainActivity
             "care.folderReport" => "Folders ka size dekha",
             "care.backupRun" => "Backup chalaya",
             "care.backupConfigure" => "Backup set kiya",
+            "permission.status" => "Ijazat ki halat dekhi",
+            "permission.set" => "Ijazat badli",
             "health.repairApprove" => "PC repair ki approval di",
             _ when type.StartsWith("login.") => "Gmail login ka kaam kiya",
             _ when type.StartsWith("security.") => "Security ka kaam kiya",

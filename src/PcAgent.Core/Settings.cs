@@ -13,6 +13,145 @@ public sealed class AgentSettings
     [JsonPropertyName("startWithWindows")] public bool StartWithWindows { get; set; } = true;
     /// <summary>"ask" (default) or "normal". Neither skips sensitive approval.</summary>
     [JsonPropertyName("permissionMode")] public string PermissionMode { get; set; } = "ask";
+    /// <summary>Permission center (v0.5.0): category id -> ON/OFF.
+    /// Default sab ON (user ki ijazat 2026-12-24). Sirf app ke Ijazat
+    /// page se badalta hai; remote/chat se kabhi nahi. Hamesha-mana
+    /// kaam (login/access/password/payment/blackmail) is mein hai hi
+    /// nahi — woh PolicyGuard se hamesha mana hai.</summary>
+    [JsonPropertyName("permissions")]
+    public Dictionary<string, bool> Permissions { get; set; } = new();
+
+    /// <summary>User ki khud add ki hui ijazatein (Ijazat page se).</summary>
+    [JsonPropertyName("customPermissions")]
+    public List<CustomPermission> CustomPermissions { get; set; } = new();
+    /// <summary>User ke khud add kiye hue mana-kaam (Ijazat page se).</summary>
+    [JsonPropertyName("customForbidden")]
+    public List<CustomForbidden> CustomForbidden { get; set; } = new();
+
+    /// <summary>Category ON hai? Missing = default ON (user ijazat),
+    /// unknown category = OFF (fail closed). Custom ijazat apni
+    /// Enabled halat se.</summary>
+    public bool IsPermissionEnabled(string categoryId)
+    {
+        if (PermissionCatalog.IsKnown(categoryId))
+            return !Permissions.TryGetValue(categoryId, out var on) || on;
+        var custom = CustomPermissions.FirstOrDefault(c =>
+            c.Id == categoryId);
+        return custom?.Enabled ?? false;
+    }
+
+    /// <summary>Sirf local app UI se bulaya jata hai.</summary>
+    public bool SetPermission(string categoryId, bool enabled)
+    {
+        if (PermissionCatalog.IsKnown(categoryId))
+        {
+            Permissions[categoryId] = enabled;
+            return true;
+        }
+        var custom = CustomPermissions.FirstOrDefault(c =>
+            c.Id == categoryId);
+        if (custom is null) return false;
+        custom.Enabled = enabled;
+        return true;
+    }
+
+    private static string Clean(string? text, int max)
+    {
+        var value = (text ?? "").Trim();
+        return value.Length <= max ? value : value[..max].Trim();
+    }
+
+    /// <summary>Nayi custom ijazat add (sirf local app UI). Naam lazmi,
+    /// ek jaisa naam dobara nahi, had 50.</summary>
+    public CustomPermission? AddCustomPermission(
+        string label, string description, bool enabled)
+    {
+        label = Clean(label, 80);
+        if (label.Length == 0 || CustomPermissions.Count >= 50)
+            return null;
+        if (CustomPermissions.Any(c => string.Equals(
+                c.Label, label, StringComparison.OrdinalIgnoreCase)))
+            return null;
+        var entry = new CustomPermission
+        {
+            Id = "custom_" + Guid.NewGuid().ToString("N")[..8],
+            Label = label,
+            Description = Clean(description, 300),
+            Enabled = enabled,
+        };
+        CustomPermissions.Add(entry);
+        return entry;
+    }
+
+    public bool UpdateCustomPermission(string id, string label,
+        string description, bool enabled)
+    {
+        var entry = CustomPermissions.FirstOrDefault(c => c.Id == id);
+        label = Clean(label, 80);
+        if (entry is null || label.Length == 0) return false;
+        if (CustomPermissions.Any(c => c.Id != id && string.Equals(
+                c.Label, label, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        entry.Label = label;
+        entry.Description = Clean(description, 300);
+        entry.Enabled = enabled;
+        return true;
+    }
+
+    public bool RemoveCustomPermission(string id) =>
+        CustomPermissions.RemoveAll(c => c.Id == id) > 0;
+
+    /// <summary>Naya custom mana-kaam add (sirf local app UI).</summary>
+    public CustomForbidden? AddCustomForbidden(
+        string label, string description, string matchText)
+    {
+        label = Clean(label, 80);
+        if (label.Length == 0 || CustomForbidden.Count >= 50)
+            return null;
+        if (CustomForbidden.Any(f => string.Equals(
+                f.Label, label, StringComparison.OrdinalIgnoreCase)))
+            return null;
+        var entry = new CustomForbidden
+        {
+            Id = "custom_forbidden_" + Guid.NewGuid().ToString("N")[..8],
+            Label = label,
+            Description = Clean(description, 300),
+            MatchText = Clean(matchText, 200) is { Length: > 0 } m
+                ? m : label,
+        };
+        CustomForbidden.Add(entry);
+        return entry;
+    }
+
+    public bool UpdateCustomForbidden(string id, string label,
+        string description, string matchText)
+    {
+        var entry = CustomForbidden.FirstOrDefault(f => f.Id == id);
+        label = Clean(label, 80);
+        if (entry is null || label.Length == 0) return false;
+        if (CustomForbidden.Any(f => f.Id != id && string.Equals(
+                f.Label, label, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        entry.Label = label;
+        entry.Description = Clean(description, 300);
+        entry.MatchText = Clean(matchText, 200) is { Length: > 0 } m
+            ? m : label;
+        return true;
+    }
+
+    public bool RemoveCustomForbidden(string id) =>
+        CustomForbidden.RemoveAll(f => f.Id == id) > 0;
+
+    /// <summary>Task text kisi custom mana-kaam se milta hai?</summary>
+    public CustomForbidden? MatchCustomForbidden(string? text) =>
+        CustomForbidden.FirstOrDefault(f =>
+            PermissionCatalog.CustomTextMatches(f.MatchText, text) ||
+            PermissionCatalog.CustomTextMatches(f.Label, text));
+
+    /// <summary>Task text kisi custom ijazat se milta hai?</summary>
+    public CustomPermission? MatchCustomPermission(string? text) =>
+        CustomPermissions.FirstOrDefault(c =>
+            PermissionCatalog.CustomTextMatches(c.Label, text));
     [JsonPropertyName("relayUrl")] public string RelayUrl { get; set; } = "";
     [JsonPropertyName("deviceId")] public string DeviceId { get; set; } = "";
     [JsonPropertyName("deviceName")] public string DeviceName { get; set; } = "";
@@ -73,6 +212,41 @@ public sealed class AgentSettings
     public void Normalize()
     {
         PermissionMode = NormalizedPermissionMode;
+        // Permission center: sirf maloom categories rakho, missing
+        // default ON (user ijazat). Unknown id settings mein ghus
+        // jaye to hata do — woh koi ijazat nahi de sakta.
+        Permissions ??= new Dictionary<string, bool>();
+        var cleaned = new Dictionary<string, bool>();
+        foreach (var category in PermissionCatalog.All)
+            cleaned[category.Id] =
+                !Permissions.TryGetValue(category.Id, out var on) || on;
+        Permissions = cleaned;
+        // Custom entries saaf rakho: khali naam wali hatao, lambai
+        // had mein, id na ho to nayi id, had 50 har list.
+        CustomPermissions = (CustomPermissions ?? new())
+            .Where(c => !string.IsNullOrWhiteSpace(c.Label))
+            .Take(50).Select(c => new CustomPermission
+            {
+                Id = string.IsNullOrWhiteSpace(c.Id)
+                    ? "custom_" + Guid.NewGuid().ToString("N")[..8]
+                    : c.Id.Trim(),
+                Label = Clean(c.Label, 80),
+                Description = Clean(c.Description, 300),
+                Enabled = c.Enabled,
+            }).ToList();
+        CustomForbidden = (CustomForbidden ?? new())
+            .Where(f => !string.IsNullOrWhiteSpace(f.Label))
+            .Take(50).Select(f => new CustomForbidden
+            {
+                Id = string.IsNullOrWhiteSpace(f.Id)
+                    ? "custom_forbidden_" +
+                      Guid.NewGuid().ToString("N")[..8]
+                    : f.Id.Trim(),
+                Label = Clean(f.Label, 80),
+                Description = Clean(f.Description, 300),
+                MatchText = Clean(f.MatchText, 200) is { Length: > 0 } m
+                    ? m : Clean(f.Label, 80),
+            }).ToList();
         RelayUrl = (RelayUrl ?? "").Trim().TrimEnd('/');
         DeviceName = (DeviceName ?? "").Trim();
         LoginEmail = EmailUtil.Normalize(LoginEmail);

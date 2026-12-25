@@ -279,6 +279,22 @@ kul halat ka score (0–100) bhi likha hota hai.
 Chat mein aap kabhi bhi pooch sakte hain: "PC ka khyal kaisa hai?" —
 halat, score aur rozana report wahin mil jayegi.
 
+## Ijazat — kaun sa kaam agent kar sakti hai
+
+App mein **Ijazat** page hai: video editing, profiles/Pages dekhna,
+comments ka reply (policy rules ke mutabik), PC settings, shutdown/
+restart, files/folders, apps, Chrome/web, downloads/uploads aur
+system repair — sab pehle se **ON** hain, jaisi aap ne ijazat di
+thi. Koi category OFF kar dein to agent woh kaam nahi karegi aur
+saaf wajah batayegi. **Nayi ijazat** aur **naya mana-kaam** bhi
+wahin se khud add/edit/delete kar sakte hain. Hamesha mana kaam
+(account login, Page access dena, password/OTP, payment,
+blackmail) toggle se bhi ON nahi hota. Ijazat sirf app ke andar
+badalti hai — chat/voice se kabhi nahi, aur har tabdeeli log mein
+likhi jati hai. App double-click par foran khulti hai (splash
+pehle, baaki kaam background mein); doosri dafa click par wahi
+window saamne aa jati hai.
+
 ## Muse jaisa shell (chats, goals, schedules, approvals)
 
 App mein Muse jaisa mahaul bhi hai: har kaam ki apni **named chat** (apni
