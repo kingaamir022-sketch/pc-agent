@@ -91,7 +91,9 @@ public sealed class ActivityLog
     public List<RecentWorkItem> RecentWork(int count = 20)
     {
         var items = new List<RecentWorkItem>();
-        foreach (var line in ReadTail(Math.Max(1, count) * 2).Reverse())
+        var tail = ReadTail(Math.Max(1, count) * 2);
+        Array.Reverse(tail);
+        foreach (var line in tail)
         {
             if (items.Count >= count) break;
             try
