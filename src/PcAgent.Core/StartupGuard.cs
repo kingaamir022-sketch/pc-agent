@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace PcAgent.Core;
 
@@ -94,6 +95,65 @@ public sealed class StartupGuard
                 $"{Stamp()} startup begin safeMode={safe} ({reason})");
             return new StartupLaunchDecision(safe, reason);
         }
+    }
+
+    /// <summary>Har startup step startup.log mein likho (v0.5.3):
+    /// aakhri step hi crash ki jagah batata hai. Step naam chhota
+    /// saaf rakho (host_settings, host_identity, form_build...).</summary>
+    public void Step(string name)
+    {
+        lock (_lock)
+        {
+            var state = LoadState();
+            state.LastPhase = name;
+            state.UpdatedAt = Stamp();
+            SaveState(state);
+            AppendLine(StartupLogPath, $"{Stamp()} step {name}");
+        }
+    }
+
+    /// <summary>Aakhri record shuda step/phase (crash ki jagah).</summary>
+    public string LastStep
+    {
+        get { lock (_lock) return LoadState().LastPhase; }
+    }
+
+    /// <summary>Kharab file ko delete kiye baghair .bak mein hata do
+    /// (v0.5.3): data mehfooz, app default se khul jati hai. Wapas
+    /// .bak ka path, ya null agar file thi hi nahi / hata na saki.</summary>
+    public static string? QuarantineFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var dest = path + ".bak-" + stamp;
+            for (var i = 2; File.Exists(dest); i++)
+                dest = path + ".bak-" + stamp + "-" + i;
+            File.Move(path, dest);
+            return dest;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Crash dialog ke liye ek line asal wajah (v0.5.3):
+    /// kis step par, kya error. Secret kabhi nahi — email, lamba
+    /// token/hex/base64 aur user folder ka path hata diya jata hai.</summary>
+    public static string CrashDetailLine(Exception exception,
+        string phase)
+    {
+        var message = exception.Message ?? "";
+        message = Regex.Replace(message,
+            @"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", "[email]");
+        message = Regex.Replace(message,
+            @"[A-Za-z]:\\Users\\[^\\\s]+", "[user]");
+        message = Regex.Replace(message,
+            @"[A-Za-z0-9+/=_-]{24,}", "[chhupaya]");
+        message = new string(message
+            .Where(c => !char.IsControl(c)).ToArray()).Trim();
+        if (message.Length > 160) message = message[..160] + "…";
+        return $"Wajah: step={phase} " +
+            $"{exception.GetType().Name}: {message}";
     }
 
     /// <summary>Asli window nazar aa gayi: ab process tray mein rahe
@@ -193,7 +253,7 @@ public sealed class StartupGuard
     /// technical tafseel crash.log mein hoti hai, screen par sirf
     /// samajh aane wali baat.</summary>
     public static string RomanUrduCrashMessage(string phase,
-        bool appStillRunning)
+        bool appStillRunning, string? detailLine = null)
     {
         var where = phase switch
         {
@@ -213,6 +273,8 @@ public sealed class StartupGuard
                   "mode mein sirf Home khulega."
                 : "\"Dobara kholo\" dabayen to app safe mode mein " +
                   "dobara khulegi (sirf Home, bhaari cheezein band).") +
+            (string.IsNullOrWhiteSpace(detailLine)
+                ? "" : "\n\n" + detailLine) +
             "\n\nTafseel crash.log mein save ho gayi hai.";
     }
 

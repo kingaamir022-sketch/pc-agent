@@ -31,8 +31,31 @@ internal static class Theme
     public static readonly Color AmberBg = Color.FromArgb(254, 243, 199);
     public static readonly Color SlateBg = Color.FromArgb(241, 245, 249);
 
-    public static Font Font(float size, FontStyle style = FontStyle.Regular) =>
-        new("Segoe UI", size, style);
+    /// <summary>Font fail ho to default font (v0.5.3): font ki
+    /// wajah se window kabhi na ruke.</summary>
+    private static readonly Dictionary<(float, FontStyle), Font>
+        FontCache = new();
+
+    /// <summary>Cached shared font (audit: paint mein har dafa naya
+    /// Font GDI handle leak karta tha). Dispose NA karein.</summary>
+    public static Font Font(float size,
+        FontStyle style = FontStyle.Regular)
+    {
+        lock (FontCache)
+        {
+            if (FontCache.TryGetValue((size, style), out var cached))
+                return cached;
+            Font created;
+            try { created = new Font("Segoe UI", size, style); }
+            catch
+            {
+                created = new Font(FontFamily.GenericSansSerif,
+                    size, style);
+            }
+            FontCache[(size, style)] = created;
+            return created;
+        }
+    }
 
     /// <summary>Parent chain mein pehla opaque BackColor. Transparent
     /// parent par erase na karne se purani paint (dohra nav text, sab
@@ -64,7 +87,13 @@ internal static class Theme
     {
         var path = new GraphicsPath();
         var d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
-        if (d <= 0) { path.AddRectangle(r); return path; }
+        if (d <= 0)
+        {
+            // Zero/negative size paint crash na kare.
+            path.AddRectangle(new Rectangle(r.X, r.Y,
+                Math.Max(1, r.Width), Math.Max(1, r.Height)));
+            return path;
+        }
         path.AddArc(r.X, r.Y, d, d, 180, 90);
         path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
         path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
@@ -75,14 +104,25 @@ internal static class Theme
 
     public static void StyleTextBox(TextBox box, bool mono = false, float size = 11f)
     {
-        box.Font = mono ? new Font("Consolas", size, FontStyle.Bold) : Font(size);
+        try
+        {
+            box.Font = mono
+                ? new Font("Consolas", size, FontStyle.Bold)
+                : Font(size);
+        }
+        catch { box.Font = Font(size); }
         box.BorderStyle = BorderStyle.FixedSingle;
         box.BackColor = Color.White;
         box.ForeColor = Ink;
         box.Margin = new Padding(0, 4, 0, 12);
         box.Height = UiLayout.InputHeight;
-        box.Enter += (_, _) => box.BackColor = Color.FromArgb(239, 246, 255);
-        box.Leave += (_, _) => box.BackColor = Color.White;
+        if (box.Tag as string != "styled")
+        {
+            box.Tag = "styled";
+            box.Enter += (_, _) =>
+                box.BackColor = Color.FromArgb(239, 246, 255);
+            box.Leave += (_, _) => box.BackColor = Color.White;
+        }
     }
 
     public static void StyleList(ListBox list, int height)
@@ -96,6 +136,8 @@ internal static class Theme
         list.IntegralHeight = false;
         list.ItemHeight = Px(list, UiLayout.ListItemHeight);
         list.DrawMode = DrawMode.OwnerDrawFixed;
+        if (list.Tag as string == "styled") return;
+        list.Tag = "styled";
         list.DrawItem += (_, e) =>
         {
             if (e.Index < 0) return;
@@ -125,6 +167,8 @@ internal static class Theme
         combo.ItemHeight = Math.Max(1, Px(combo, UiLayout.InputHeight - 8));
         combo.DrawMode = DrawMode.OwnerDrawFixed;
         combo.FlatStyle = FlatStyle.Flat;
+        if (combo.Tag as string == "styled") return;
+        combo.Tag = "styled";
         combo.BackColor = Color.White;
         combo.ForeColor = Ink;
         combo.DrawItem += (_, e) =>
@@ -295,8 +339,8 @@ internal sealed class PageHero : Panel
             new RectangleF(tile.X + 13 * scale, tile.Y + 13 * scale,
                 30 * scale, 30 * scale),
             Color.White, 2.1f * scale);
-        using var titleFont = Theme.Font(17f, FontStyle.Bold);
-        using var subFont = Theme.Font(10.5f);
+        var titleFont = Theme.Font(17f, FontStyle.Bold);
+        var subFont = Theme.Font(10.5f);
         TextRenderer.DrawText(g, _title, titleFont,
             new Rectangle((int)(98 * scale), (int)(18 * scale),
                 Width - (int)(130 * scale),

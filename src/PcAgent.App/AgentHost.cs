@@ -79,8 +79,13 @@ public sealed class AgentHost : IDisposable
         SafeMode = safeMode;
         DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PcAgent");
-        Directory.CreateDirectory(DataDir);
+        try { Directory.CreateDirectory(DataDir); } catch { }
         StartupGuard = startupGuard ?? new StartupGuard(DataDir);
+        // Har step startup.log mein (v0.5.3): crash ho to aakhri
+        // step hi jagah bata dega. Har hissa apne andar mehfooz hai
+        // (kharab file .bak, DPAPI fail par default) taake window
+        // lazmi khule.
+        StartupGuard.Step("host_settings");
         Settings = AgentSettings.Load(SettingsPath);
         if (string.IsNullOrWhiteSpace(Settings.DeviceId))
             Settings.DeviceId = Guid.NewGuid().ToString();
@@ -93,19 +98,27 @@ public sealed class AgentHost : IDisposable
             persist: v =>
             {
                 Settings.EmergencyStopped = v;
-                Settings.Save(SettingsPath);
+                if (!Settings.Save(SettingsPath))
+                    StartupGuard.RecordError(
+                        new IOException(
+                            "STOP halat save nahi ho saki"),
+                        "stop_persist");
             });
 
+        StartupGuard.Step("host_identity");
         Identity = LoadOrCreateIdentity(Settings.DeviceId);
-        var secret = DpapiStore.LoadProtected(SecretPath);
+        StartupGuard.Step("host_pairing_secret");
+        var secret = LoadProtectedOrQuarantine(SecretPath);
         if (secret is { Length: 32 }) _sharedSecret = secret;
-        var token = DpapiStore.LoadProtected(TokenPath);
+        var token = LoadProtectedOrQuarantine(TokenPath);
         if (token is not null) DeviceToken = System.Text.Encoding.UTF8.GetString(token);
         if (IsPaired) Pairing.MarkPairedFromStorage();
 
+        StartupGuard.Step("host_logs");
         ActivityLog = new ActivityLog(Path.Combine(DataDir, "activity.jsonl"));
         Security = new SecurityMonitor(
             new SecurityLog(Path.Combine(DataDir, "security.jsonl")));
+        StartupGuard.Step("host_login");
         Login = new LoginService(
             new ProtectedJsonStore<LoginCredentialDocument>(
                 Path.Combine(DataDir, "login.bin"),
@@ -116,6 +129,7 @@ public sealed class AgentHost : IDisposable
                 Security.Record(evt, evt.Contains("fail") ||
                     evt.Contains("lock") ? "medium" : "info",
                     null, null, detail));
+        StartupGuard.Step("host_stores");
         Tasks = new TaskCheckpointManager(
             new ProtectedJsonStore<TaskStoreDocument>(
                 Path.Combine(DataDir, "tasks.bin"),
@@ -135,6 +149,7 @@ public sealed class AgentHost : IDisposable
                 DpapiStore.Protect, DpapiStore.Unprotect),
             logEvent: (evt, detail) =>
                 Security.Record(evt, "info", null, null, detail));
+        StartupGuard.Step("host_shell");
         Shell = new ShellManager(
             new ProtectedJsonStore<ShellStoreDocument>(
                 Path.Combine(DataDir, "shell.bin"),
@@ -161,6 +176,7 @@ public sealed class AgentHost : IDisposable
                 storePath: Path.Combine(DataDir, "comment-replies.json")),
         };
         // Health alert email band hai (SMTP hata diya gaya): email null.
+        StartupGuard.Step("host_health_care");
         Health = CommandDispatcher.CreateDefaultHealth(dispatcherOptions,
             email: null,
             stateStore: new ProtectedJsonStore<HealthStateDocument>(
@@ -172,14 +188,17 @@ public sealed class AgentHost : IDisposable
                 Path.Combine(DataDir, "care.bin"),
                 DpapiStore.Protect, DpapiStore.Unprotect));
         dispatcherOptions.Care = Care;
+        StartupGuard.Step("host_dispatcher");
         Dispatcher = new CommandDispatcher(dispatcherOptions);
         // Startup speed: crash recovery + khyal startup note window
         // khulne ke baad background mein (StartTransports), ctor mein
         // disk ka bhaari kaam UI ko na rokay.
         _envelopeProcessor = new EnvelopeProcessor(
             Dispatcher, () => _sharedSecret, DeviceId);
+        StartupGuard.Step("host_transports_create");
         Relay = new RelayClient(this);
         Loopback = new LoopbackServer(this);
+        StartupGuard.Step("host_ready");
         Stop.Changed += stopped =>
         {
             // Emergency STOP halts immediately, pauses running tasks at
@@ -199,17 +218,49 @@ public sealed class AgentHost : IDisposable
         };
     }
 
+    /// <summary>DPAPI file parho; file hai lekin khul nahi rahi
+    /// (kharab/DPAPI fail) to .bak mein mehfooz karke null do —
+    /// app khule, pairing/login dobara ho jayega (v0.5.3).</summary>
+    private byte[]? LoadProtectedOrQuarantine(string path)
+    {
+        var data = DpapiStore.LoadProtected(path);
+        if (data is null && File.Exists(path) &&
+            new FileInfo(path).Length > 0)
+        {
+            var bak = StartupGuard.QuarantineFile(path);
+            StartupGuard.RecordError(new InvalidOperationException(
+                Path.GetFileName(path) + " khul nahi saki, " +
+                (bak is null ? "hata bhi nahi saki" : ".bak mein rakh di")),
+                "host_dpapi_quarantine");
+        }
+        return data;
+    }
+
     private DeviceIdentity LoadOrCreateIdentity(string deviceId)
     {
         var rsa = RSA.Create(2048);
-        var stored = DpapiStore.LoadProtected(RsaPath);
+        var stored = LoadProtectedOrQuarantine(RsaPath);
         if (stored is not null)
         {
-            try { rsa.ImportPkcs8PrivateKey(stored, out _); }
-            catch { /* corrupt key: regenerate below */ }
-            return new DeviceIdentity(deviceId, rsa);
+            try
+            {
+                rsa.ImportPkcs8PrivateKey(stored, out _);
+                return new DeviceIdentity(deviceId, rsa);
+            }
+            catch
+            {
+                // Kharab key: .bak mein rakh kar nayi banao.
+                StartupGuard.QuarantineFile(RsaPath);
+                rsa.Dispose();
+                rsa = RSA.Create(2048);
+            }
         }
-        DpapiStore.SaveProtected(RsaPath, rsa.ExportPkcs8PrivateKey());
+        // DPAPI save fail ho to bhi app khule: is dafa ki pehchan
+        // memory mein rahegi, agli dafa phir koshish hogi.
+        StartupGuard.TryRun(
+            () => DpapiStore.SaveProtected(RsaPath,
+                rsa.ExportPkcs8PrivateKey()),
+            "host_identity_save");
         return new DeviceIdentity(deviceId, rsa);
     }
 
@@ -231,12 +282,14 @@ public sealed class AgentHost : IDisposable
         // boot check background mein saath chale — network/health
         // wait window ya online honay ko na rokay. Boot rule waisa
         // hi: masla ho to alert, resume fresh login ke baad.
+        StartupGuard.Step("loopback_start");
         try { Loopback.Start(); }
         catch (Exception ex)
         {
             Security.Record("transport_error", "medium", null, null,
                 "Loopback server start nahi hua: " + ex.Message);
         }
+        StartupGuard.Step("relay_start");
         StartupGuard.TryRun(() => Relay.Start(), "relay_start");
         _ = Task.Run(() =>
         {
@@ -261,14 +314,24 @@ public sealed class AgentHost : IDisposable
         {
             using var cts = new CancellationTokenSource(
                 TimeSpan.FromSeconds(90));
-            await Health.BootCheckAsync(cts.Token);
+            // Sakht deadline: boot check phanse to bhi health/care
+            // loop lazmi shuru hon (audit).
+            var boot = Health.BootCheckAsync(cts.Token);
+            if (await Task.WhenAny(boot,
+                    Task.Delay(TimeSpan.FromSeconds(95)))
+                    != boot)
+                Security.Record("health_boot_check_timeout",
+                    "medium", null, null,
+                    "Boot health check waqt par mukammal nahi hua.");
+            else
+                await boot;
         }
         catch (Exception ex)
         {
             Security.Record("health_boot_check_failed", "medium", null, null,
                 "Boot health check fail: " + ex.Message);
         }
-        StateChanged?.Invoke();
+        try { StateChanged?.Invoke(); } catch { }
         _ = HealthLoopAsync(_healthLoopCts.Token);
         // Khyal guardian foran pehla tick: check/backup/report jo
         // due hai woh shuru ho jaye (STOP par TickAsync khud rukta hai).
@@ -283,7 +346,7 @@ public sealed class AgentHost : IDisposable
         try
         {
             await Care.TickAsync(ct);
-            StateChanged?.Invoke();
+            try { StateChanged?.Invoke(); } catch { }
         }
         catch (OperationCanceledException) { /* band ho raha hai */ }
         catch (Exception ex)
@@ -732,14 +795,54 @@ public sealed class AgentHost : IDisposable
     }
 
     /// <summary>One-tap update: download installer asset, launch it, exit.</summary>
-    public async Task<string> DownloadAndLaunchUpdateAsync(string installerUrl)
+    public async Task<string> DownloadAndLaunchUpdateAsync(
+        string installerUrl)
     {
-        var dest = Path.Combine(Path.GetTempPath(), "PcAgent-Setup.exe");
-        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("PcAgent/" + AppVersion.Current);
-        var bytes = await http.GetByteArrayAsync(installerUrl);
-        await File.WriteAllBytesAsync(dest, bytes);
-        Process.Start(new ProcessStartInfo(dest) { UseShellExecute = true });
+        if (!Uri.TryCreate(installerUrl, UriKind.Absolute,
+                out var uri) || uri.Scheme != "https")
+            throw new InvalidOperationException(
+                "Update link mehfooz nahi hai.");
+        var dest = Path.Combine(Path.GetTempPath(),
+            "PcAgent-Setup-" + Guid.NewGuid().ToString("N")[..8] +
+            ".exe");
+        using var http = new HttpClient
+            { Timeout = TimeSpan.FromMinutes(10) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd(
+            "PcAgent/" + AppVersion.Current);
+        using var resp = await http.GetAsync(uri,
+            HttpCompletionOption.ResponseHeadersRead);
+        resp.EnsureSuccessStatusCode();
+        if (resp.Content.Headers.ContentLength is > 300_000_000)
+            throw new InvalidOperationException(
+                "Update file bohat bari hai.");
+        await using (var input =
+            await resp.Content.ReadAsStreamAsync())
+        await using (var output = File.Create(dest))
+        {
+            var buffer = new byte[128 * 1024];
+            long total = 0;
+            int read;
+            while ((read = await input.ReadAsync(buffer)) > 0)
+            {
+                total += read;
+                if (total > 300_000_000)
+                    throw new InvalidOperationException(
+                        "Update file bohat bari hai.");
+                await output.WriteAsync(buffer.AsMemory(0, read));
+            }
+        }
+        // Asal Windows program hai? MZ nishan check, HTML/error
+        // page kabhi launch nahi hogi.
+        var head = new byte[2];
+        await using (var fs = File.OpenRead(dest))
+            _ = await fs.ReadAsync(head);
+        if (head[0] != (byte)'M' || head[1] != (byte)'Z')
+            throw new InvalidOperationException(
+                "Download hui file asal installer nahi hai.");
+        if (Process.Start(new ProcessStartInfo(dest)
+                { UseShellExecute = true }) is null)
+            throw new InvalidOperationException(
+                "Installer chal nahi saka.");
         return dest;
     }
 
@@ -756,9 +859,9 @@ public sealed class AgentHost : IDisposable
         // Saaf exit ka nishan: agli start par crash ki peshkash
         // nahi aayegi. Crash/bijli par Dispose chalta hi nahi.
         try { Care.MarkCleanExit(); } catch { /* exit na ruke */ }
-        _healthLoopCts.Cancel();
-        Relay.Dispose();
-        Loopback.Dispose();
-        Identity.Dispose();
+        try { _healthLoopCts.Cancel(); } catch { }
+        try { Relay.Dispose(); } catch { }
+        try { Loopback.Dispose(); } catch { }
+        try { Identity.Dispose(); } catch { }
     }
 }

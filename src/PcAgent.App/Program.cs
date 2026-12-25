@@ -41,10 +41,36 @@ internal static class Program
                 restartAfterCrash ? TimeSpan.FromSeconds(15)
                     : TimeSpan.Zero))
         {
-            // App pehle se chal rahi hai (shayad tray mein chhupi):
-            // usi window ko saamne lao, doosri copy mat kholo.
-            try { showSignal.Set(); } catch { /* purani copy */ }
-            return;
+            if (!restartAfterCrash)
+            {
+                // App pehle se chal rahi hai (shayad tray mein
+                // chhupi): usi window ko saamne lao.
+                try { showSignal.Set(); } catch { /* purani copy */ }
+                return;
+            }
+            // "Dobara kholo" wali copy: purani copy 15 second mein
+            // band nahi hui. Khamoshi se marna nahi (v0.5.3, user:
+            // dobara kholo par kuch nahi aya) — saaf paigham do,
+            // Dobara kholo dabane par phir intezar karo.
+            var earlyGuard = new StartupGuard(Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.ApplicationData),
+                "PcAgent"));
+            while (true)
+            {
+                earlyGuard.RecordError(new TimeoutException(
+                    "Purani copy band nahi hui, nayi copy ruk gayi."),
+                    "restart_mutex_wait");
+                if (!ShowStandaloneCrashDialog(
+                        StartupGuard.RomanUrduCrashMessage(
+                            "restart_mutex_wait",
+                            appStillRunning: false,
+                            "Wajah: step=restart_mutex_wait " +
+                            "purani copy band nahi hui.")))
+                    return;
+                if (TryAcquireMutex(mutex, TimeSpan.FromSeconds(15)))
+                    break;
+            }
         }
 
         var dataDir = Path.Combine(
@@ -70,7 +96,8 @@ internal static class Program
         }
 
         CrashChoice ShowCrashDialog(string phase,
-            bool appStillRunning, bool allowContinue)
+            bool appStillRunning, bool allowContinue,
+            string? detailLine = null)
         {
             if (Interlocked.Exchange(ref dialogShowing, 1) == 1)
                 return CrashChoice.Continue;
@@ -81,7 +108,7 @@ internal static class Program
                 {
                     using var dialog = new CrashDialog(
                         StartupGuard.RomanUrduCrashMessage(
-                            phase, appStillRunning),
+                            phase, appStillRunning, detailLine),
                         allowContinue);
                     dialog.ShowDialog();
                     choice = dialog.Choice;
@@ -113,7 +140,7 @@ internal static class Program
             }
         }
 
-        void RestartInSafeMode()
+        bool RestartInSafeMode()
         {
             try
             {
@@ -125,11 +152,33 @@ internal static class Program
                 };
                 start.ArgumentList.Add("--restart-after-crash");
                 start.ArgumentList.Add("--safe-mode");
-                Process.Start(start);
+                guard.Step("restart_launch");
+                return Process.Start(start) is not null;
             }
             catch (Exception ex)
             {
                 guard.RecordError(ex, "restart_launch");
+                return false;
+            }
+        }
+
+        // Dialog + restart ek saath (v0.5.3): restart fail ho to
+        // dialog wahin dobara aaye wajah ke saath — "Dobara kholo"
+        // dabane par khamoshi kabhi nahi. True = nayi copy chal
+        // padi, ab is copy ko band hona hai.
+        bool CrashDialogWithRestart(string phase,
+            bool appStillRunning, bool allowContinue,
+            string? detailLine)
+        {
+            while (true)
+            {
+                var choice = ShowCrashDialog(phase, appStillRunning,
+                    allowContinue, detailLine);
+                if (choice != CrashChoice.Restart) return false;
+                if (RestartInSafeMode()) return true;
+                detailLine = "Wajah: step=restart_launch nayi copy " +
+                    "chal nahi saki, dobara try karein.";
+                allowContinue = true;
             }
         }
 
@@ -156,17 +205,11 @@ internal static class Program
         Application.ThreadException += (_, e) =>
         {
             guard.RecordCrash(e.Exception, "ui_thread");
-            var choice = ShowCrashDialog("ui_thread",
-                appStillRunning: true, allowContinue: true);
-            if (choice == CrashChoice.Restart)
-            {
-                RestartInSafeMode();
+            if (CrashDialogWithRestart("ui_thread",
+                    appStillRunning: true, allowContinue: true,
+                    StartupGuard.CrashDetailLine(e.Exception,
+                        guard.LastStep)))
                 ExitApp();
-            }
-            else if (choice == CrashChoice.Exit)
-            {
-                ExitApp();
-            }
             else
             {
                 try { form?.ShowWindowFromSecondLaunch(); }
@@ -180,12 +223,9 @@ internal static class Program
                     e.ExceptionObject);
             guard.RecordCrash(ex, "appdomain");
             if (e.IsTerminating)
-            {
-                var choice = ShowCrashDialog("startup",
-                    appStillRunning: false, allowContinue: false);
-                if (choice == CrashChoice.Restart)
-                    RestartInSafeMode();
-            }
+                CrashDialogWithRestart("startup",
+                    appStillRunning: false, allowContinue: false,
+                    StartupGuard.CrashDetailLine(ex, guard.LastStep));
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {
@@ -219,6 +259,7 @@ internal static class Program
         System.Threading.Timer? watchdog = null;
         try
         {
+            guard.Step("app_initialize");
             ApplicationConfiguration.Initialize();
 
             // Splash pehle: double-click ke foran baad kuch nazar
@@ -234,12 +275,14 @@ internal static class Program
                 }, "splash");
             }
 
+            guard.Step("host_create");
             host = new AgentHost(decision.SafeMode, guard);
             timing.Mark("host_ready");
             guard.TryRun(host.StartTransports, "start_transports",
                 safeModeNextLaunch: true);
             timing.Mark("transports_started");
 
+            guard.Step("form_create");
             form = new MainForm(host);
             timing.Mark("form_built");
             form.Shown += (_, _) =>
@@ -307,17 +350,12 @@ internal static class Program
                             "nahi aayi."),
                         "window_watchdog");
                     CloseSplash();
-                    var choice = ShowCrashDialog("window_watchdog",
-                        appStillRunning: true, allowContinue: true);
-                    if (choice == CrashChoice.Restart)
-                    {
-                        RestartInSafeMode();
+                    if (CrashDialogWithRestart("window_watchdog",
+                            appStillRunning: true,
+                            allowContinue: true,
+                            "Wajah: step=" + guard.LastStep +
+                            " window nazar nahi aayi."))
                         ExitApp();
-                    }
-                    else if (choice == CrashChoice.Exit)
-                    {
-                        ExitApp();
-                    }
                     else
                     {
                         try
@@ -330,6 +368,7 @@ internal static class Program
                     Timeout.InfiniteTimeSpan);
             }
 
+            guard.Step("window_run");
             using (host)
                 Application.Run(form);
 
@@ -341,10 +380,9 @@ internal static class Program
             // button (safe mode). Icon khamoshi se ghayb nahi hoga.
             guard.RecordCrash(ex, "startup");
             CloseSplash();
-            var choice = ShowCrashDialog("startup",
-                appStillRunning: false, allowContinue: false);
-            if (choice == CrashChoice.Restart)
-                RestartInSafeMode();
+            CrashDialogWithRestart("startup",
+                appStillRunning: false, allowContinue: false,
+                StartupGuard.CrashDetailLine(ex, guard.LastStep));
             try { host?.Dispose(); } catch { }
         }
         finally
@@ -353,6 +391,25 @@ internal static class Program
             CloseSplash();
             try { mutex.ReleaseMutex(); } catch { }
         }
+    }
+
+    /// <summary>Mutex se pehle wala dialog (restart copy ruki ho):
+    /// True = "Dobara kholo" dabaya, phir intezar karo.</summary>
+    private static bool ShowStandaloneCrashDialog(string message)
+    {
+        var restart = false;
+        var thread = new Thread(() =>
+        {
+            ApplicationConfiguration.Initialize();
+            using var dialog = new CrashDialog(message,
+                allowContinue: false);
+            dialog.ShowDialog();
+            restart = dialog.Choice == CrashChoice.Restart;
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        return restart;
     }
 
     private static bool TryAcquireMutex(Mutex mutex, TimeSpan wait)
@@ -384,14 +441,14 @@ internal static class Program
             MinimizeBox = false;
             TopMost = true;
             ShowInTaskbar = true;
-            ClientSize = new Size(520, 280);
+            ClientSize = new Size(540, 320);
             Font = new Font("Segoe UI", 11f);
 
             var label = new Label
             {
                 Text = message,
                 Location = new Point(24, 24),
-                Size = new Size(472, 170),
+                Size = new Size(492, 210),
             };
             Controls.Add(label);
 
@@ -402,7 +459,7 @@ internal static class Program
                 var button = new Button
                 {
                     Text = text,
-                    Location = new Point(x, 216),
+                    Location = new Point(x, 256),
                     Size = new Size(width, 40),
                 };
                 button.Click += (_, _) =>
@@ -437,9 +494,12 @@ internal sealed class SplashForm : Form
         BackColor = Color.FromArgb(11, 18, 38);
         ShowInTaskbar = false;
         TopMost = true;
+        Image? logoImage = null;
+        try { logoImage = Logo.CreateBitmap(96); }
+        catch { /* logo fail ho to bhi window khule */ }
         var logo = new PictureBox
         {
-            Image = Logo.CreateBitmap(96),
+            Image = logoImage,
             SizeMode = PictureBoxSizeMode.Zoom,
             Size = new Size(96, 96),
             Location = new Point(132, 36),

@@ -224,7 +224,7 @@ public sealed class AgentSettings
         // Custom entries saaf rakho: khali naam wali hatao, lambai
         // had mein, id na ho to nayi id, had 50 har list.
         CustomPermissions = (CustomPermissions ?? new())
-            .Where(c => !string.IsNullOrWhiteSpace(c.Label))
+            .Where(c => c is not null && !string.IsNullOrWhiteSpace(c.Label))
             .Take(50).Select(c => new CustomPermission
             {
                 Id = string.IsNullOrWhiteSpace(c.Id)
@@ -235,7 +235,7 @@ public sealed class AgentSettings
                 Enabled = c.Enabled,
             }).ToList();
         CustomForbidden = (CustomForbidden ?? new())
-            .Where(f => !string.IsNullOrWhiteSpace(f.Label))
+            .Where(f => f is not null && !string.IsNullOrWhiteSpace(f.Label))
             .Take(50).Select(f => new CustomForbidden
             {
                 Id = string.IsNullOrWhiteSpace(f.Id)
@@ -267,6 +267,16 @@ public sealed class AgentSettings
         // Critical-extreme-only rule: a stored "serious" from an older
         // version must never re-enable shutdown for serious problems.
         HealthShutdownSeverityThreshold = "critical";
+        if (!double.IsFinite(HealthCpuTempWarningC))
+            HealthCpuTempWarningC = 85;
+        if (!double.IsFinite(HealthCpuTempSeriousC))
+            HealthCpuTempSeriousC = 95;
+        if (!double.IsFinite(HealthCpuTempCriticalC))
+            HealthCpuTempCriticalC = 100;
+        if (!double.IsFinite(HealthDiskFreeCriticalPercent))
+            HealthDiskFreeCriticalPercent = 2;
+        if (!double.IsFinite(HealthBatteryCriticalPercent))
+            HealthBatteryCriticalPercent = 5;
         HealthCpuTempWarningC = Math.Clamp(HealthCpuTempWarningC, 50, 110);
         HealthCpuTempSeriousC = Math.Clamp(
             Math.Max(HealthCpuTempSeriousC, HealthCpuTempWarningC), 55, 115);
@@ -291,18 +301,32 @@ public sealed class AgentSettings
                 if (s is not null) { s.Normalize(); return s; }
             }
         }
-        catch { /* corrupt settings -> defaults, never crash on startup */ }
+        catch
+        {
+            // Kharab settings: .bak mein mehfooz karke default se
+            // khulo (v0.5.3) — data delete nahi, crash nahi.
+            StartupGuard.QuarantineFile(path);
+        }
         return new AgentSettings();
     }
 
-    public void Save(string path)
+    /// <summary>Save kabhi throw nahi karta (v0.5.3): disk/permission
+    /// masla app khulne se na rokay. True = save ho gaya.</summary>
+    public bool Save(string path)
     {
-        Normalize();
-        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonUtil.Options));
-        File.Move(tmp, path, overwrite: true);
+        try
+        {
+            Normalize();
+            var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp,
+                JsonSerializer.Serialize(this, JsonUtil.Options));
+            File.Move(tmp, path, overwrite: true);
+            return true;
+        }
+        catch { return false; }
     }
 }
 

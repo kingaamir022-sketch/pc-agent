@@ -91,8 +91,12 @@ public sealed class UpdateChecker
             http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             using var resp = await http.GetAsync(
                 $"https://api.github.com/repos/{Repo}/releases/latest", ct).ConfigureAwait(false);
-            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return ((int)resp.StatusCode, body);
+            var bytes = await resp.Content
+                .ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            if (bytes.Length > 2 * 1024 * 1024)
+                return (0, "");
+            return ((int)resp.StatusCode,
+                System.Text.Encoding.UTF8.GetString(bytes));
         }
         catch
         {
@@ -136,6 +140,12 @@ public sealed class UpdateChecker
         return result;
     }
 
+    private static string? Str(JsonElement root, string name) =>
+        root.ValueKind == JsonValueKind.Object &&
+        root.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String
+            ? value.GetString() : null;
+
     private UpdateCheckResult Failed(string current, DateTimeOffset now, string message) =>
         new(UpdateState.CheckFailed, current, null, null, null, message, now, false);
 
@@ -145,7 +155,7 @@ public sealed class UpdateChecker
         {
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
-            var tag = root.TryGetProperty("tag_name", out var t) ? t.GetString() : null;
+            var tag = Str(root, "tag_name");
             if (string.IsNullOrWhiteSpace(tag) || !SemVer.TryParse(tag, out _))
                 return Failed(current, now, "Release ka version samajh nahi aya.");
             string? installerUrl = null, installerName = null;
@@ -154,9 +164,8 @@ public sealed class UpdateChecker
             {
                 foreach (var asset in assets.EnumerateArray())
                 {
-                    var name = asset.TryGetProperty("name", out var n) ? n.GetString() : null;
-                    var url = asset.TryGetProperty("browser_download_url", out var u)
-                        ? u.GetString() : null;
+                    var name = Str(asset, "name");
+                    var url = Str(asset, "browser_download_url");
                     if (name is null || url is null) continue;
                     if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                     {
@@ -171,6 +180,12 @@ public sealed class UpdateChecker
                 }
             }
             var latest = tag.Trim().TrimStart('v', 'V');
+            if (SemVer.Compare(latest, current) > 0 &&
+                    installerUrl is null)
+                return Failed(current, now,
+                    "Naya version " + latest + " hai magar us ka " +
+                    "installer file nahi mila; thodi dair baad " +
+                    "dobara check karein.");
             return SemVer.Compare(latest, current) > 0
                 ? new UpdateCheckResult(UpdateState.UpdateAvailable, current, latest,
                     installerUrl, installerName,
@@ -179,7 +194,8 @@ public sealed class UpdateChecker
                     installerUrl, installerName,
                     "Aap ke paas sab se naya version hai.", now, false);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException
+            or InvalidOperationException)
         {
             return Failed(current, now, "GitHub jawab samajh nahi aya (bad JSON).");
         }

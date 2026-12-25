@@ -32,6 +32,10 @@ public static class PktTime
         utc.ToOffset(TimeSpan.FromHours(5));
     public static string Format(DateTimeOffset utc) =>
         ToPkt(utc).ToString("yyyy-MM-dd HH:mm:ss") + " PKT";
+    /// <summary>Kharab date string par crash nahi (audit).</summary>
+    public static string FormatSafe(string? utc) =>
+        DateTimeOffset.TryParse(utc, out var parsed)
+            ? Format(parsed) : "maloom nahi";
 }
 
 /// <summary>Append-only JSONL security log (separate from activity log).</summary>
@@ -46,13 +50,34 @@ public sealed class SecurityLog
         _path = path;
         if (path is not null)
         {
-            var dir = Path.GetDirectoryName(Path.GetFullPath(path));
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            try
+            {
+                var dir = Path.GetDirectoryName(
+                    Path.GetFullPath(path));
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+            }
+            catch { /* log folder na bane to bhi app khule */ }
             LoadRecent();
         }
     }
 
     public string? FilePath => _path;
+
+    private static string[] ReadTailLines(string path, int max)
+    {
+        using var fs = new FileStream(path, FileMode.Open,
+            FileAccess.Read, FileShare.ReadWrite);
+        var want = (long)max * 4096;
+        var start = Math.Max(0, fs.Length - want);
+        fs.Seek(start, SeekOrigin.Begin);
+        using var reader = new StreamReader(fs);
+        var lines = reader.ReadToEnd().Split('\n')
+            .Select(l => l.TrimEnd('\r'))
+            .Where(l => l.Length > 0).ToArray();
+        if (start > 0 && lines.Length > 0) lines = lines[1..];
+        return lines.Length <= max ? lines : lines[^max..];
+    }
 
     private void LoadRecent()
     {

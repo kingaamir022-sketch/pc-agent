@@ -359,6 +359,12 @@ public sealed class LoginService
         _logEvent = logEvent;
     }
 
+    private static LoginResult SaveFailed() => new(false,
+        "login_save_failed",
+        "Login save nahi ho saka (PC ki hifazati save band hai). " +
+        "App dobara khol kar phir try karein. " +
+        "(Login could not be saved on this PC.)");
+
     private void Log(string evt, string detail)
     {
         try { _logEvent?.Invoke(evt, detail); } catch { /* never crash on log */ }
@@ -380,8 +386,12 @@ public sealed class LoginService
 
     public string MaskedEmail => EmailUtil.Mask(Doc().Email);
 
-    private static byte[] Derive(string password, byte[] salt, int iterations) =>
-        Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations,
+    private static byte[] Derive(string password, byte[] salt,
+        int iterations) =>
+        Rfc2898DeriveBytes.Pbkdf2(
+            (password ?? "")[..Math.Min(256,
+                (password ?? "").Length)],
+            salt, Math.Clamp(iterations, 1, 1_000_000),
             HashAlgorithmName.SHA256, HashBytes);
 
     private void OpenSession(string email, DateTimeOffset now) =>
@@ -425,6 +435,9 @@ public sealed class LoginService
     private static LoginResult? ValidateNewPassword(string? password,
         string? confirm)
     {
+        if (password is not null && password.Length > 256)
+            return new LoginResult(false, "password_too_long",
+                "Password bohat lamba hai, chhota rakhein.");
         if (password is null || password.Length < MinPasswordLength)
             return new LoginResult(false, "password_too_short",
                 $"Password kam az kam {MinPasswordLength} haroof ka rakhein. " +
@@ -457,7 +470,7 @@ public sealed class LoginService
             if (ValidateNewPassword(password, confirm) is { } invalid)
                 return invalid;
             var salt = RandomNumberGenerator.GetBytes(SaltBytes);
-            _store.Save(new LoginCredentialDocument
+            if (!_store.Save(new LoginCredentialDocument
             {
                 Email = normalized,
                 SaltB64 = Convert.ToBase64String(salt),
@@ -465,7 +478,8 @@ public sealed class LoginService
                     Derive(password!, salt, Pbkdf2Iterations)),
                 Iterations = Pbkdf2Iterations,
                 CreatedAtUtc = now.ToString("o"),
-            });
+            }))
+                return SaveFailed();
             _failedAttempts = 0;
             LockoutUntil = null;
             OpenSession(normalized, now);
@@ -497,7 +511,8 @@ public sealed class LoginService
                 expected = Convert.FromBase64String(doc.HashB64);
                 salt = Convert.FromBase64String(doc.SaltB64);
             }
-            catch (FormatException)
+            catch (Exception ex) when (ex is FormatException
+                or ArgumentNullException)
             {
                 return new LoginResult(false, "login_not_configured",
                     "Login data kharab hai. App se login reset karke dobara " +
@@ -533,7 +548,8 @@ public sealed class LoginService
     {
         lock (_lock)
         {
-            _store.Save(new LoginCredentialDocument());
+            if (!_store.Save(new LoginCredentialDocument()))
+                return SaveFailed();
             Session.Revoke();
             _failedAttempts = 0;
             LockoutUntil = null;
@@ -565,7 +581,8 @@ public sealed class LoginService
                 expected = Convert.FromBase64String(doc.HashB64);
                 salt = Convert.FromBase64String(doc.SaltB64);
             }
-            catch (FormatException)
+            catch (Exception ex) when (ex is FormatException
+                or ArgumentNullException)
             {
                 return new LoginResult(false, "login_not_configured",
                     "Login data kharab hai. App se login reset karke dobara " +
@@ -577,7 +594,7 @@ public sealed class LoginService
             if (!currentOk)
                 return RegisterFailure(now, "login_password_change_failed");
             var newSalt = RandomNumberGenerator.GetBytes(SaltBytes);
-            _store.Save(new LoginCredentialDocument
+            if (!_store.Save(new LoginCredentialDocument
             {
                 Email = doc.Email,
                 SaltB64 = Convert.ToBase64String(newSalt),
@@ -585,7 +602,8 @@ public sealed class LoginService
                     Derive(newPassword!, newSalt, Pbkdf2Iterations)),
                 Iterations = Pbkdf2Iterations,
                 CreatedAtUtc = doc.CreatedAtUtc,
-            });
+            }))
+                return SaveFailed();
             _failedAttempts = 0;
             LockoutUntil = null;
             // Password just entered = fresh login session.

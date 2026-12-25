@@ -317,7 +317,11 @@ public sealed class CommandDispatcher
 
         // Pairing/settings/Gmail-login are local-only; password/OTP
         // material in remote params is refused (never travels in chat).
-        var localOnlyError = OriginGate.LocalOnlyViolation(command, out var localOnlyMessage);
+        var localOnlyMessage = "";
+        var localOnlyError = local
+            ? null
+            : OriginGate.LocalOnlyViolation(command,
+                out localOnlyMessage);
         if (localOnlyError is not null)
         {
             setCategory(localOnlyError);
@@ -665,7 +669,7 @@ public sealed class CommandDispatcher
                         pausedReason = t.PausedReason,
                         pausedAtUtc = t.PausedAtUtc,
                         pausedAtPkt = t.PausedAtUtc is null ? null
-                            : PktTime.Format(DateTimeOffset.Parse(t.PausedAtUtc)),
+                            : PktTime.FormatSafe(t.PausedAtUtc),
                         pendingApproval = t.PendingApproval,
                     }).ToList(),
                     activeWorkspaceId = _opt.Workspaces.ActiveWorkspaceId,
@@ -1076,6 +1080,9 @@ public sealed class CommandDispatcher
             case CommandTypes.FileWrite:
             {
                 var b64 = ReqString(p, "contentBase64", allowEmpty: true);
+                if (b64.Length > FileOps.MaxReadBytes * 4 / 3 + 1024)
+                    throw new AgentException(ErrorCodes.TooLarge,
+                        "file.write exceeds 4 MiB cap.");
                 byte[] content;
                 try { content = Convert.FromBase64String(b64); }
                 catch (FormatException) { throw Invalid("contentBase64 is not valid base64"); }
@@ -1556,7 +1563,7 @@ public sealed class CommandDispatcher
         updatedAtUtc = t.UpdatedAtUtc,
         pausedAtUtc = t.PausedAtUtc,
         pausedAtPkt = t.PausedAtUtc is null ? null
-            : PktTime.Format(DateTimeOffset.Parse(t.PausedAtUtc)),
+            : PktTime.FormatSafe(t.PausedAtUtc),
         resumedAtUtc = t.ResumedAtUtc,
         approvedStepIndexes = t.ApprovedStepIndexes,
         approvedSensitive = t.ApprovedSensitive,
@@ -1605,7 +1612,7 @@ public sealed class CommandDispatcher
         scheduleId = s.ScheduleId, title = s.Title, kind = s.Kind,
         timePkt = s.TimePkt, dayOfWeek = s.DayOfWeek,
         intervalMinutes = s.IntervalMinutes, nextRunUtc = s.NextRunUtc,
-        nextRunPkt = PktTime.Format(DateTimeOffset.Parse(s.NextRunUtc)),
+        nextRunPkt = PktTime.FormatSafe(s.NextRunUtc),
         commandType = s.CommandType, approvedScope = s.ApprovedScope,
         sensitive = s.Sensitive, cancelled = s.Cancelled,
         lastRunUtc = s.LastRunUtc, missedRuns = s.MissedRuns,
@@ -1852,12 +1859,13 @@ public sealed class EnvelopeProcessor
         if (!string.Equals(env.DeviceId, _deviceId, StringComparison.OrdinalIgnoreCase))
             return (null, "wrong_device");
 
-        var replayError = _replay.TryAccept(env.Id, env.Ts);
-        if (replayError is not null) return (null, replayError);
-
         string plaintext;
         try { plaintext = EnvelopeCrypto.Decrypt(env, secret); }
         catch { return (null, "decrypt_failed"); }
+        // Replay sirf MAC/decrypt ke BAAD: unauthenticated metadata
+        // asal envelope ki Id poison nahi kar sakta.
+        var replayError = _replay.TryAccept(env.Id, env.Ts);
+        if (replayError is not null) return (null, replayError);
 
         CommandObj? command;
         try

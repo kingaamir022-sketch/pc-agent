@@ -73,42 +73,97 @@ public sealed class ProtectedJsonStore<T> where T : new()
         _path = path;
         _protect = protect ?? (b => b);
         _unprotect = unprotect ?? (b => b);
-        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        try
+        {
+            var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+        }
+        catch { /* folder na bane to bhi app khule (v0.5.3) */ }
     }
 
     public string FilePath => _path;
+    /// <summary>Kharab file .bak mein gayi ho to us ka path.</summary>
+    public string? QuarantinedPath { get; private set; }
+    /// <summary>Aakhri load/save error (type+message, secret nahi).</summary>
+    public string? LastError { get; private set; }
 
     public T Load()
     {
         lock (_lock)
         {
             if (_cache is not null) return _cache;
-            try
+            for (var attempt = 0; attempt < 3; attempt++)
             {
-                if (File.Exists(_path))
+                try
                 {
-                    var plain = _unprotect(File.ReadAllBytes(_path));
-                    var doc = JsonSerializer.Deserialize<T>(
-                        Encoding.UTF8.GetString(plain), JsonUtil.Options);
-                    if (doc is not null) { _cache = doc; return doc; }
+                    if (File.Exists(_path))
+                    {
+                        if (new FileInfo(_path).Length >
+                                64 * 1024 * 1024)
+                            throw new InvalidDataException(
+                                "state file bohat bari hai");
+                        var plain = _unprotect(
+                            File.ReadAllBytes(_path));
+                        var doc = JsonSerializer.Deserialize<T>(
+                            Encoding.UTF8.GetString(plain),
+                            JsonUtil.Options);
+                        if (doc is not null)
+                        {
+                            _cache = doc;
+                            return doc;
+                        }
+                    }
+                    break;
+                }
+                catch (IOException ex)
+                {
+                    // File lock/AV scan = kharab NAHI: dobara try,
+                    // quarantine bilkul nahi (audit critical).
+                    LastError = ex.GetType().Name + ": " +
+                        ex.Message;
+                    if (attempt < 2) Thread.Sleep(150);
+                }
+                catch (Exception ex)
+                {
+                    // Asal kharab/DPAPI-fail: .bak mehfooz, default.
+                    LastError = ex.GetType().Name + ": " +
+                        ex.Message;
+                    QuarantinedPath =
+                        StartupGuard.QuarantineFile(_path);
+                    break;
                 }
             }
-            catch { /* corrupt/foreign file -> start empty, never crash */ }
             _cache = new T();
             return _cache;
         }
     }
 
-    public void Save(T doc)
+    /// <summary>Save kabhi throw nahi karta (v0.5.3): DPAPI/disk
+    /// fail ho to false, app chalti rahe. Login setup is false ko
+    /// dekh kar saaf mana karta hai, jhooti kamyabi nahi.</summary>
+    public bool Save(T doc)
     {
         lock (_lock)
         {
-            _cache = doc;
-            var json = JsonSerializer.Serialize(doc, JsonUtil.Options);
-            var tmp = _path + ".tmp";
-            File.WriteAllBytes(tmp, _protect(Encoding.UTF8.GetBytes(json)));
-            File.Move(tmp, _path, overwrite: true);
+            try
+            {
+                var json = JsonSerializer.Serialize(doc,
+                    JsonUtil.Options);
+                var tmp = _path + ".tmp";
+                File.WriteAllBytes(tmp,
+                    _protect(Encoding.UTF8.GetBytes(json)));
+                File.Move(tmp, _path, overwrite: true);
+                // Cache sirf kamyab save ke baad: fail par memory
+                // mein jhooti "save ho gaya" halat nahi.
+                _cache = doc;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.GetType().Name + ": " + ex.Message;
+                return false;
+            }
         }
     }
 
@@ -118,9 +173,20 @@ public sealed class ProtectedJsonStore<T> where T : new()
         lock (_lock)
         {
             var doc = Load();
+            // Aadhi mutation save-fail par cache mein na rahe:
+            // pehle copy, fail par wapas.
+            T? backup = default;
+            try
+            {
+                backup = JsonSerializer.Deserialize<T>(
+                    JsonSerializer.Serialize(doc, JsonUtil.Options),
+                    JsonUtil.Options);
+            }
+            catch { }
             mutate(doc);
-            Save(doc);
-            return doc;
+            if (!Save(doc) && backup is not null)
+                _cache = backup;
+            return _cache!;
         }
     }
 }
@@ -241,6 +307,9 @@ public sealed class TaskCheckpointManager
     private readonly Func<DateTimeOffset> _clock;
     private readonly Action<string, string>? _logEvent;
 
+    private static double Finite(double value) =>
+        double.IsFinite(value) ? Math.Max(0, value) : 0;
+
     public TaskCheckpointManager(ProtectedJsonStore<TaskStoreDocument> store,
         Func<DateTimeOffset>? clock = null,
         Action<string, string>? logEvent = null)
@@ -297,7 +366,7 @@ public sealed class TaskCheckpointManager
             CommandType = CheckpointRedactor.Clean(s.CommandType, 64),
             Sensitive = s.Sensitive,
             Source = CheckpointRedactor.Clean(s.Source, 64),
-            CostCredits = Math.Max(0, s.CostCredits),
+            CostCredits = Finite(s.CostCredits),
             OutputPath = CheckpointRedactor.Clean(s.OutputPath, 500),
             PolicyChecklist = CheckpointRedactor.CleanList(s.PolicyChecklist, 30),
         }).ToList();
@@ -316,7 +385,7 @@ public sealed class TaskCheckpointManager
             // sensitive/cost beyond this need fresh login + approval.
             ApprovedStepIndexes = cleanSteps.Select(s => s.Index).ToList(),
             ApprovedSensitive = approvedSensitive,
-            ApprovedCostCredits = Math.Max(0, approvedCostCredits),
+            ApprovedCostCredits = Finite(approvedCostCredits),
             ScopeNote = CheckpointRedactor.Clean(scopeNote, 500),
             CreatedAtUtc = now.ToString("o"),
             UpdatedAtUtc = now.ToString("o"),
@@ -469,7 +538,7 @@ public sealed class TaskCheckpointManager
                     "stepAction begin|complete|fail|uncertain mein se ho.");
         }
         if (source is not null) step.Source = CheckpointRedactor.Clean(source, 64);
-        if (costCredits is not null) step.CostCredits = Math.Max(0, costCredits.Value);
+        if (costCredits is not null) step.CostCredits = Finite(costCredits.Value);
         if (outputPath is not null)
             step.OutputPath = CheckpointRedactor.Clean(outputPath, 500);
         if (policyChecklist is not null)
@@ -626,13 +695,14 @@ public sealed class TaskCheckpointManager
     /// <summary>Record credit spend against the approved budget.</summary>
     public void RecordSpend(string taskId, double credits)
     {
-        if (credits <= 0) return;
+        if (!double.IsFinite(credits) || credits <= 0) return;
         _store.Update(doc =>
         {
             var task = doc.Tasks.FirstOrDefault(t =>
                 string.Equals(t.TaskId, taskId, StringComparison.OrdinalIgnoreCase));
             if (task is null) return;
-            task.SpentCostCredits += credits;
+            task.SpentCostCredits =
+                Finite(task.SpentCostCredits) + credits;
             Touch(task, _clock());
         });
     }

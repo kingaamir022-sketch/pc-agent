@@ -87,6 +87,17 @@ public sealed class ShellRunner
             throw new AgentException(ErrorCodes.Timeout,
                 $"Shell command timed out after {timeoutMs} ms and was killed.");
         }
+        // Grandchild pipe pakray rakhe to hamesha intezar nahi:
+        // streams ki bhi 5 second hadd.
+        var streams = Task.WhenAll(stdoutTask, stderrTask);
+        if (await Task.WhenAny(streams,
+                Task.Delay(TimeSpan.FromSeconds(5)))
+                .ConfigureAwait(false) != streams)
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            throw new AgentException(ErrorCodes.Timeout,
+                "Shell band ho gaya magar output band nahi hua.");
+        }
         var (stdout, outTrunc) = await stdoutTask.ConfigureAwait(false);
         var (stderr, errTrunc) = await stderrTask.ConfigureAwait(false);
         return new ShellResult(proc.ExitCode, stdout, stderr, outTrunc || errTrunc);

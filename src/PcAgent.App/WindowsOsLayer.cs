@@ -211,15 +211,22 @@ public sealed class WindowsOsLayer : IOsLayer
         int durationMs, CancellationToken ct)
     {
         Send(MouseAt(fromX, fromY, MouseMoveFlag), MouseAt(fromX, fromY, MouseLeftDown));
-        int steps = Math.Max(1, durationMs / 20);
-        for (int i = 1; i <= steps; i++)
+        try
         {
-            int x = fromX + (toX - fromX) * i / steps;
-            int y = fromY + (toY - fromY) * i / steps;
-            Send(MouseAt(x, y, MouseMoveFlag));
-            await Task.Delay(20, ct);
+            int steps = Math.Max(1, durationMs / 20);
+            for (int i = 1; i <= steps; i++)
+            {
+                int x = fromX + (toX - fromX) * i / steps;
+                int y = fromY + (toY - fromY) * i / steps;
+                Send(MouseAt(x, y, MouseMoveFlag));
+                await Task.Delay(20, ct);
+            }
         }
-        Send(MouseAt(toX, toY, MouseLeftUp));
+        finally
+        {
+            // Cancel/error par bhi button chhute (audit).
+            try { Send(MouseAt(toX, toY, MouseLeftUp)); } catch { }
+        }
     }
 
     public Task MouseScrollAsync(int? x, int? y, int deltaY, int deltaX, CancellationToken ct)
@@ -330,9 +337,12 @@ public sealed class WindowsOsLayer : IOsLayer
             try { result = action(); }
             catch (Exception ex) { error = ex; }
         });
+        thread.IsBackground = true;
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        thread.Join();
+        if (!thread.Join(TimeSpan.FromSeconds(10)))
+            throw new AgentException(ErrorCodes.Timeout,
+                "Clipboard 10 second mein jawab nahi de raha.");
         if (error is not null)
             throw new AgentException(ErrorCodes.OsError, "Clipboard fail: " + error.Message);
         return result!;
@@ -701,17 +711,29 @@ public sealed class WindowsOsLayer : IOsLayer
                     throw new AgentException(ErrorCodes.OsError, "PC sleep nahi hua.");
                 break;
             case "restart":
-                Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 5")
-                    { UseShellExecute = false, CreateNoWindow = true });
+                RunShutdownExe("/r /t 5");
                 break;
             case "shutdown":
-                Process.Start(new ProcessStartInfo("shutdown.exe", "/s /t 5")
-                    { UseShellExecute = false, CreateNoWindow = true });
+                RunShutdownExe("/s /t 5");
                 break;
             default:
                 throw new AgentException(ErrorCodes.InvalidCommand, "Unknown power action: " + action);
         }
         return Task.CompletedTask;
+    }
+
+    private static void RunShutdownExe(string args)
+    {
+        using var proc = Process.Start(
+            new ProcessStartInfo("shutdown.exe", args)
+            { UseShellExecute = false, CreateNoWindow = true })
+            ?? throw new AgentException(ErrorCodes.OsError,
+                "shutdown.exe chal nahi saka.");
+        if (!proc.WaitForExit(10000) || proc.ExitCode != 0)
+            throw new AgentException(ErrorCodes.OsError,
+                "PC band/restart ka hukum qabool nahi hua " +
+                "(exit " + (proc.HasExited
+                    ? proc.ExitCode.ToString() : "timeout") + ").");
     }
 
     // ---------------- security ----------------

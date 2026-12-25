@@ -543,7 +543,8 @@ public sealed class HealthMonitor
     {
         _alertCooldownUntil[key] = Now + TimeSpan.FromMinutes(30);
         _cooldownSeverityRank[key] =
-            findings.Max(f => HealthSeverities.Rank(f.Severity));
+            findings.Count == 0 ? 0
+                : findings.Max(f => HealthSeverities.Rank(f.Severity));
     }
 
     // ---------------- timing ----------------
@@ -565,7 +566,7 @@ public sealed class HealthMonitor
             {
                 _alertCount++;
                 bool last = _alertCount >= TotalAlerts;
-                _countdownEndsAt = last ? next + FinalCountdown : null;
+                _countdownEndsAt = last ? Now + FinalCountdown : null;
                 _nextAlertAt = last ? null : next + AlertInterval;
                 if (last) _state = "countdown";
                 var alert = BuildAlert(_alertCount, Extreme(_findings),
@@ -895,7 +896,7 @@ public sealed class HealthMonitor
             lastShutdownSeverity = doc.LastShutdownSeverity,
             lastShutdownAtUtc = doc.LastShutdownAtUtc,
             lastShutdownAtPkt = doc.LastShutdownAtUtc is null ? null
-                : PktTime.Format(DateTimeOffset.Parse(doc.LastShutdownAtUtc)),
+                : PktTime.FormatSafe(doc.LastShutdownAtUtc),
             pausedTaskIdsAtShutdown = doc.PausedTaskIdsAtShutdown,
             completedReportTaskIdsAtShutdown =
                 doc.CompletedReportTaskIdsAtShutdown,

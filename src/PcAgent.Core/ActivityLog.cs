@@ -17,8 +17,13 @@ public sealed class ActivityLog
     public ActivityLog(string path)
     {
         _path = path;
-        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        try
+        {
+            var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+        }
+        catch { /* log folder na bane to bhi app khule */ }
     }
 
     public string FilePath => _path;

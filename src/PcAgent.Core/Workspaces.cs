@@ -62,8 +62,15 @@ public sealed class WorkspaceManager
         try { _logEvent?.Invoke(evt, detail); } catch { /* never crash on log */ }
     }
 
-    public string FolderPath(WorkspaceRecord workspace) =>
-        Path.Combine(_dataDir, "workspaces", workspace.FolderName);
+    public string FolderPath(WorkspaceRecord workspace)
+    {
+        // Kharab FolderName root se bahir na jaye (audit traversal).
+        var name = Path.GetFileName(
+            (workspace.FolderName ?? "").Trim());
+        if (string.IsNullOrWhiteSpace(name) || name is "." or "..")
+            name = "workspace-" + workspace.WorkspaceId;
+        return Path.Combine(_dataDir, "workspaces", name);
+    }
 
     public WorkspaceRecord Create(string name, string contextSummary)
     {

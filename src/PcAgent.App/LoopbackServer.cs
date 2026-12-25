@@ -25,26 +25,83 @@ public sealed class LoopbackServer : IDisposable
     private readonly AgentHost _host;
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
+    private readonly SemaphoreSlim _handlers = new(16, 16);
+    public bool IsListening => _listener is { IsListening: true };
+    public string StatusText { get; private set; } =
+        "Loopback band hai";
 
     public LoopbackServer(AgentHost host) => _host = host;
 
     public void Start()
     {
-        _listener = new HttpListener();
-        _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
-        _listener.Start();
+        if (IsListening) return;
+        try { _cts?.Cancel(); } catch { }
+        try { _listener?.Close(); } catch { }
         _cts = new CancellationTokenSource();
-        _ = Task.Run(() => LoopAsync(_cts.Token));
+        var token = _cts.Token;
+        _ = Task.Run(() => StartWithRetryAsync(token), token);
     }
 
-    private async Task LoopAsync(CancellationToken ct)
+    /// <summary>Port bandha ho to khamosh dead nahi: har 10 second
+    /// dobara try, halat StatusText mein saaf (v0.5.3 audit).</summary>
+    private async Task StartWithRetryAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested && _listener is { IsListening: true })
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                _listener = new HttpListener();
+                _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+                _listener.Start();
+                StatusText = "Loopback chal raha hai";
+                await LoopAsync(_listener, ct);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex)
+            {
+                StatusText = "Loopback port bandha hai, dobara " +
+                    "try ho raha hai (" + ex.GetType().Name + ")";
+                _host.Security.Record("loopback_unavailable",
+                    "medium", null, null, StatusText);
+            }
+            try { _listener?.Close(); } catch { }
+            try { await Task.Delay(TimeSpan.FromSeconds(10), ct); }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    private async Task LoopAsync(HttpListener listener,
+        CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && listener.IsListening)
         {
             HttpListenerContext context;
-            try { context = await _listener.GetContextAsync(); }
-            catch { break; }
-            _ = Task.Run(() => HandleAsync(context), ct);
+            try { context = await listener.GetContextAsync(); }
+            catch (Exception ex)
+            {
+                if (ct.IsCancellationRequested) return;
+                // Ek exception par loop hamesha band nahi: upar
+                // retry wala hissa listener dobara banayega.
+                throw new InvalidOperationException(
+                    "Loopback listener ruk gaya: " +
+                    ex.GetType().Name, ex);
+            }
+            _ = Task.Run(async () =>
+            {
+                if (!await _handlers.WaitAsync(
+                        TimeSpan.FromSeconds(5)))
+                {
+                    try
+                    {
+                        await RespondErrorAsync(context, 503,
+                            "busy");
+                    }
+                    catch { }
+                    return;
+                }
+                try { await HandleAsync(context); }
+                finally { _handlers.Release(); }
+            });
         }
     }
 
@@ -146,7 +203,9 @@ public sealed class LoopbackServer : IDisposable
             await RespondErrorAsync(context, 400, ErrorCodes.InvalidCommand);
             return;
         }
-        var code = root.TryGetProperty("code", out var c) ? c.GetString() : null;
+        var code = root.TryGetProperty("code", out var c) &&
+            c.ValueKind == JsonValueKind.String
+            ? c.GetString() : null;
         if (!root.TryGetProperty("payload", out var payloadEl) ||
             payloadEl.ValueKind != JsonValueKind.Object)
         {
@@ -154,7 +213,20 @@ public sealed class LoopbackServer : IDisposable
             await RespondErrorAsync(context, 400, "payload_required");
             return;
         }
-        var wire = payloadEl.Deserialize<PairingPayloadWire>(JsonUtil.Options);
+        PairingPayloadWire? wire;
+        try
+        {
+            wire = payloadEl.Deserialize<PairingPayloadWire>(
+                JsonUtil.Options);
+        }
+        catch
+        {
+            _host.Security.FailedPairing(sourceIp,
+                "Loopback /pair payload kharab tha.");
+            await RespondErrorAsync(context, 400,
+                ErrorCodes.InvalidCommand);
+            return;
+        }
         if (wire is null || string.IsNullOrWhiteSpace(code))
         {
             _host.Security.FailedPairing(sourceIp, "Loopback /pair code/payload ghalat tha.");
@@ -186,13 +258,29 @@ public sealed class LoopbackServer : IDisposable
         catch { return null; }
     }
 
-    private static async Task<string?> ReadBodyAsync(HttpListenerRequest request)
+    /// <summary>Streaming cap + 30s hadd: chunked bara body memory
+    /// nahi bhar sakta, aadha body bhej kar rukne wala client
+    /// handler hamesha nahi phansayega.</summary>
+    private static async Task<string?> ReadBodyAsync(
+        HttpListenerRequest request)
     {
-        if (request.ContentLength64 > EnvelopeCrypto.MaxEnvelopeBytes) return null;
-        using var reader = new StreamReader(request.InputStream, Encoding.UTF8);
-        var body = await reader.ReadToEndAsync();
-        return Encoding.UTF8.GetByteCount(body) > EnvelopeCrypto.MaxEnvelopeBytes
-            ? null : body;
+        if (request.ContentLength64 >
+                EnvelopeCrypto.MaxEnvelopeBytes)
+            return null;
+        using var cts = new CancellationTokenSource(
+            TimeSpan.FromSeconds(30));
+        using var ms = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        int read;
+        while ((read = await request.InputStream.ReadAsync(
+                   buffer, cts.Token)) > 0)
+        {
+            if (ms.Length + read >
+                    EnvelopeCrypto.MaxEnvelopeBytes)
+                return null;
+            ms.Write(buffer, 0, read);
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     private static async Task RespondJsonAsync(HttpListenerContext context, int status, object payload) =>
@@ -204,11 +292,21 @@ public sealed class LoopbackServer : IDisposable
     private static async Task RespondRawAsync(HttpListenerContext context, int status, string json)
     {
         var bytes = Encoding.UTF8.GetBytes(json);
-        context.Response.StatusCode = status;
-        context.Response.ContentType = "application/json";
-        context.Response.ContentLength64 = bytes.Length;
-        await context.Response.OutputStream.WriteAsync(bytes);
-        context.Response.Close();
+        try
+        {
+            context.Response.StatusCode = status;
+            context.Response.ContentType = "application/json";
+            context.Response.ContentLength64 = bytes.Length;
+            using var cts = new CancellationTokenSource(
+                TimeSpan.FromSeconds(30));
+            await context.Response.OutputStream.WriteAsync(
+                bytes, cts.Token);
+        }
+        finally
+        {
+            try { context.Response.Close(); }
+            catch { try { context.Response.Abort(); } catch { } }
+        }
     }
 
     public void Dispose()

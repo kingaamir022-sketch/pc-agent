@@ -19,7 +19,9 @@ public sealed class ReplayCache
     public string? TryAccept(string envelopeId, long ts)
     {
         var now = _clock();
-        var envTime = DateTimeOffset.FromUnixTimeSeconds(ts);
+        DateTimeOffset envTime;
+        try { envTime = DateTimeOffset.FromUnixTimeSeconds(ts); }
+        catch { return "stale_timestamp"; }
         if ((now - envTime).Duration() > MaxClockSkew)
             return "stale_timestamp";
         // opportunistic cleanup

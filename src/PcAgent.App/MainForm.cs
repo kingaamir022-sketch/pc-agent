@@ -14,7 +14,7 @@ namespace PcAgent.App;
 public sealed class MainForm : Form
 {
     private readonly AgentHost _host;
-    private readonly NotifyIcon _tray;
+    private readonly NotifyIcon? _tray;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private bool _exiting;
     private UpdateCheckResult? _lastUpdate;
@@ -111,6 +111,9 @@ public sealed class MainForm : Form
     private RoundedButton? _careCheckButton;
     private RoundedButton? _careDeepButton;
     private bool _careCheckRunning;
+    private bool _careFolderReportRunning;
+    private bool _updateRunning;
+    private bool _quickRunning;
     private Control? _careCrashCard;
     private readonly TextBox _careBackupFolders = new();
     private readonly TextBox _careBackupDest = new();
@@ -216,7 +219,8 @@ public sealed class MainForm : Form
     {
         _host = host;
         Text = "PC Agent — apne PC ka control";
-        Icon = Logo.CreateIcon(64);
+        // Icon/logo fail ho to bhi window khule (v0.5.3).
+        try { Icon = Logo.CreateIcon(64); } catch { }
         // v0.4.1 paint/clipping fix (user video, 150% scaling):
         // AutoScaleMode.Dpi bounds scale NAHI kar raha tha — font pt
         // mein hai is liye DPI se barh gaya, lekin har control ki
@@ -264,21 +268,24 @@ public sealed class MainForm : Form
             _exiting = true;
             Close();
         });
+        Icon? trayIcon = null;
+        try { trayIcon = Logo.CreateIcon(32); }
+        catch { try { trayIcon = SystemIcons.Application; } catch { } }
         _tray = new NotifyIcon
         {
-            Icon = Logo.CreateIcon(32),
+            Icon = trayIcon,
             Text = "PC Agent",
             Visible = true,
             ContextMenuStrip = trayMenu,
         };
-        _tray.DoubleClick += (_, _) => ShowWindow();
+        _tray!.DoubleClick += (_, _) => ShowWindow();
 
         _host.Health.AlertRaised += alert => SafeBeginInvoke(() =>
         {
             System.Media.SystemSounds.Exclamation.Play();
             ShowWindow();
             ShowSection("health");
-            _tray.ShowBalloonTip(15000, "PC Agent Health Alert",
+            _tray?.ShowBalloonTip(15000, "PC Agent Health Alert",
                 alert.RomanUrduText, ToolTipIcon.Warning);
             RefreshUi();
         });
@@ -292,7 +299,7 @@ public sealed class MainForm : Form
                 SafeBeginInvoke(() =>
                 {
                     var alert = SecurityAlertBuilder.Build(ev);
-                    _tray.ShowBalloonTip(10000, "PC Agent Security Alert",
+                    _tray?.ShowBalloonTip(10000, "PC Agent Security Alert",
                         alert.RomanUrduText, ToolTipIcon.Warning);
                     RefreshUi();
                 });
@@ -330,6 +337,7 @@ public sealed class MainForm : Form
 
     private void LoadSafely()
     {
+        _host.StartupGuard.Step("form_load");
         {
             // Pehli dafa poora tree asal DPI par scale karo (logical
             // design px -> physical px), phir window screen mein fit.
@@ -344,6 +352,7 @@ public sealed class MainForm : Form
             FitWindowToScreen();
             ApplyResponsive(force: true);
             RegisterHotKey(Handle, HotkeyId, 0x0002 | 0x0001 | 0x0004, (uint)Keys.S);
+            _host.StartupGuard.Step("form_refresh");
             RefreshUi();
             ScrollPageToTop("home");
             // v0.5.1: baaki pages splash ke baad background mein
@@ -358,6 +367,11 @@ public sealed class MainForm : Form
                         _prebuildQueue.Enqueue(id);
                 _prebuildTimer.Tick += (_, _) =>
                 {
+                    if (IsDisposed || Disposing)
+                    {
+                        _prebuildTimer.Stop();
+                        return;
+                    }
                     if (_prebuildQueue.Count == 0)
                     {
                         _prebuildTimer.Stop();
@@ -388,11 +402,18 @@ public sealed class MainForm : Form
     {
         FormClosing += (_, e) =>
         {
+            if (e.CloseReason is CloseReason.WindowsShutDown
+                    or CloseReason.TaskManagerClosing)
+            {
+                _exiting = true;
+                try { _host.Care.MarkCleanExit(); } catch { }
+                return;
+            }
             if (!_exiting)
             {
                 e.Cancel = true;
                 Hide();
-                _tray.ShowBalloonTip(3000, "PC Agent",
+                _tray?.ShowBalloonTip(3000, "PC Agent",
                     "PC Agent tray mein chal raha hai. STOP ke liye Ctrl+Alt+Shift+S.",
                     ToolTipIcon.Info);
             }
@@ -405,9 +426,16 @@ public sealed class MainForm : Form
         };
         FormClosed += (_, _) =>
         {
-            UnregisterHotKey(Handle, HotkeyId);
-            _tray.Visible = false;
-            _tray.Dispose();
+            try { _refreshTimer.Stop(); _refreshTimer.Dispose(); }
+            catch { }
+            try { _prebuildTimer.Stop(); _prebuildTimer.Dispose(); }
+            catch { }
+            try { UnregisterHotKey(Handle, HotkeyId); } catch { }
+            if (_tray is not null)
+            {
+                _tray.Visible = false;
+                _tray.Dispose();
+            }
         };
     }
 
@@ -496,7 +524,7 @@ public sealed class MainForm : Form
         var brand = new BufferedPanel { Dock = DockStyle.Top, Height = UiLayout.BrandHeight, BackColor = Color.Transparent };
         var logo = new PictureBox
         {
-            Image = Logo.CreateBitmap(128),
+            Image = Logo.CreateBitmapSafe(128),
             SizeMode = PictureBoxSizeMode.Zoom,
             Size = new Size(48, 48),
             Location = new Point(20, 20),
@@ -700,6 +728,31 @@ public sealed class MainForm : Form
         _ => UiLayout.PageSubtitle(id),
     };
 
+    private void ResetConfirmChanged(object? sender, EventArgs e)
+    {
+        if (_resetButton is not null)
+            _resetButton.Enabled = _resetConfirm.Checked;
+    }
+
+    private void ChatsSelectionChanged(object? sender, EventArgs e)
+    {
+        if (_chatsList.SelectedItem is string line &&
+            line.Contains('|'))
+        {
+            _selectedChatId = line.Split('|')[0].Trim();
+            _threadSignature = "";
+            RefreshChatThread();
+        }
+    }
+
+    private void ProactiveChanged(object? sender, EventArgs e) =>
+        _host.StartupGuard.TryRun(() =>
+            _host.Shell.ConfigureProactiveLocal(
+                _proactiveEnabled.Checked,
+                _host.Shell.Proactive.QuietStartPkt,
+                _host.Shell.Proactive.QuietEndPkt),
+            "proactive_toggle");
+
     /// <summary>Page switch — ek dum, beech ki khali/overlap halat
     /// kabhi nazar nahi (v0.5.1, user video: click par header purana,
     /// nav selection dair se, content safed/gray khali dabay, kai
@@ -759,17 +812,30 @@ public sealed class MainForm : Form
         // (3) Atomic switch: visibility ek saath, phir synchronous
         // paint — beech ki koi halat screen par aati hi nahi.
         _sectionHost.SuspendLayout();
-        foreach (var (key, panel) in _sections)
-            panel.Visible = key == id;
-        _currentSection = id;
-        if (id == "home") ScrollPageToTop(id);
-        _sectionHost.ResumeLayout(true);
+        try
+        {
+            foreach (var (key, panel) in _sections)
+                panel.Visible = key == id;
+            _currentSection = id;
+            if (id == "home") ScrollPageToTop(id);
+        }
+        finally { _sectionHost.ResumeLayout(true); }
         shown.PerformLayout();
         _sectionHost.Refresh();
         _header.Refresh();
         _sidebar.Refresh();
         if (id == "khyal" && !_careFolderReportFetched)
             _ = RefreshCareFolderReportAsync();
+    }
+
+    /// <summary>Dynamic host saaf karo purane controls dispose
+    /// karke (GDI leak na ho, audit P1).</summary>
+    private static void ClearDispose(Control host)
+    {
+        var old = host.Controls.Cast<Control>().ToArray();
+        host.Controls.Clear();
+        foreach (var control in old)
+            try { control.Dispose(); } catch { }
     }
 
     private void ScrollPageToTop(string id)
@@ -907,12 +973,16 @@ public sealed class MainForm : Form
             _timelineSignature = "";
             _taskCardsSignature = "";
             _threadSignature = "";
-            ResumeLayout(true);
+            _careSolvedSignature = "";
             // Content pages ko nayi padding/width par fit karo.
             foreach (var page in _sections.Values)
                 if (page.Visible) page.PerformLayout();
         }
-        finally { _applyingResponsive = false; }
+        finally
+        {
+            try { ResumeLayout(true); } catch { }
+            _applyingResponsive = false;
+        }
     }
 
     private static void ReflowGrid(TableLayoutPanel grid,
@@ -1369,7 +1439,24 @@ public sealed class MainForm : Form
     /// ko dair se kholta tha.</summary>
     private void BuildSections()
     {
-        BuildHome();
+        // Home banna fail ho to bhi saada window lazmi khule
+        // (v0.5.3): khali Home + wajah, baaki pages click par.
+        try { BuildHome(); }
+        catch (Exception ex)
+        {
+            _host.StartupGuard.RecordError(ex, "build_home",
+                safeModeNextLaunch: true);
+            try
+            {
+                var (panel, stack) = NewSection("home");
+                var note = new WrapLabel(
+                    "Home page banne mein masla aaya: " +
+                    StartupGuard.CrashDetailLine(ex, "build_home") +
+                    "\nBaaki pages side se khol sakte hain.", 11.5f);
+                stack.Controls.Add(note);
+            }
+            catch { /* window phir bhi khulegi */ }
+        }
     }
 
     /// <summary>Page mehfooz banao (v0.5.2): exception app ko na
@@ -1493,7 +1580,7 @@ public sealed class MainForm : Form
         };
         var heroLogo = new PictureBox
         {
-            Image = Logo.CreateBitmap(192),
+            Image = Logo.CreateBitmapSafe(192),
             SizeMode = PictureBoxSizeMode.Zoom,
             Size = new Size(84, 84),
             Location = new Point(24, 24),
@@ -1632,6 +1719,14 @@ public sealed class MainForm : Form
 
     private async Task QuickActionAsync(string id)
     {
+        if (_quickRunning) return;
+        _quickRunning = true;
+        try { await QuickActionCoreAsync(id); }
+        finally { _quickRunning = false; }
+    }
+
+    private async Task QuickActionCoreAsync(string id)
+    {
         try
         {
             _quickStatus.Text = "Kaam ho raha hai...";
@@ -1676,8 +1771,11 @@ public sealed class MainForm : Form
                     {
                         using var ms = new MemoryStream(
                             Convert.FromBase64String(b64));
-                        _shotPreview.Image?.Dispose();
-                        _shotPreview.Image = Image.FromStream(ms);
+                        using var decoded = Image.FromStream(ms);
+                        var copy = new Bitmap(decoded);
+                        var old = _shotPreview.Image;
+                        _shotPreview.Image = copy;
+                        old?.Dispose();
                         _shotPreview.Visible = true;
                         _quickStatus.Text = "Screenshot tayyar hai, neeche dekhein.";
                     }
@@ -1721,7 +1819,7 @@ public sealed class MainForm : Form
         pairButton.Click += (_, _) =>
         {
             var message = _host.PairWithRelayCode(_relayCodeBox.Text.Trim());
-            MessageBox.Show(message, "PC Agent Pairing");
+            MessageBox.Show(this, message, "PC Agent Pairing");
             RefreshUi();
         };
         Row(step1, pairButton);
@@ -1753,7 +1851,7 @@ public sealed class MainForm : Form
             variant: "danger", icon: "trash");
         unpairButton.Click += (_, _) =>
         {
-            if (MessageBox.Show("Pakka unpair karna hai? Muse phir PC control nahi kar sakega.",
+            if (MessageBox.Show(this, "Pakka unpair karna hai? Muse phir PC control nahi kar sakega.",
                     "PC Agent", MessageBoxButtons.YesNo) == DialogResult.Yes)
             {
                 _host.Unpair();
@@ -1849,7 +1947,7 @@ public sealed class MainForm : Form
                 _setupPwBox.Text, _setupConfirmBox.Text);
             _setupPwBox.Clear();
             _setupConfirmBox.Clear();
-            MessageBox.Show(msg, "PC Agent Login");
+            MessageBox.Show(this, msg, "PC Agent Login");
             RefreshUi();
         };
         Row(setup, setupBtn);
@@ -1874,7 +1972,7 @@ public sealed class MainForm : Form
         {
             var msg = _host.LoginLocal(_loginEmailBox.Text, _loginPwBox.Text);
             _loginPwBox.Clear();
-            MessageBox.Show(msg, "PC Agent Login");
+            MessageBox.Show(this, msg, "PC Agent Login");
             RefreshUi();
         };
         Row(login, _loginButton);
@@ -1889,7 +1987,7 @@ public sealed class MainForm : Form
             icon: "power");
         logout.Click += (_, _) =>
         {
-            MessageBox.Show(_host.LogoutLocal(), "PC Agent Login");
+            MessageBox.Show(this, _host.LogoutLocal(), "PC Agent Login");
             RefreshUi();
         };
         Row(logged, logout);
@@ -1912,7 +2010,7 @@ public sealed class MainForm : Form
             _curPwBox.Clear();
             _newPwBox.Clear();
             _newConfirmBox.Clear();
-            MessageBox.Show(msg, "PC Agent Login");
+            MessageBox.Show(this, msg, "PC Agent Login");
             RefreshUi();
         };
         Row(change, RightButton(changeBtn));
@@ -1938,12 +2036,12 @@ public sealed class MainForm : Form
         _resetButton = Primary("Purana Login Khatam Karo (Reset)",
             variant: "danger", icon: "alert");
         _resetButton.Enabled = false;
-        _resetConfirm.CheckedChanged += (_, _) =>
-            _resetButton.Enabled = _resetConfirm.Checked;
+        _resetConfirm.CheckedChanged -= ResetConfirmChanged;
+        _resetConfirm.CheckedChanged += ResetConfirmChanged;
         Row(reset, _resetConfirm);
         _resetButton.Click += (_, _) =>
         {
-            if (MessageBox.Show(
+            if (MessageBox.Show(this, 
                     "Pakka reset karna hai? Purana login khatam ho " +
                     "jayega aur naya Gmail+password setup karna parega.",
                     "PC Agent Login — Reset", MessageBoxButtons.YesNo,
@@ -1953,7 +2051,7 @@ public sealed class MainForm : Form
             _resetConfirm.Checked = false;
             _setupEmailBox.Clear();
             _loginEmailBox.Clear();
-            MessageBox.Show(msg, "PC Agent Login");
+            MessageBox.Show(this, msg, "PC Agent Login");
             RefreshUi();
         };
         Row(reset, _resetButton);
@@ -1971,14 +2069,14 @@ public sealed class MainForm : Form
         var watching = Primary("Mein dekh raha hoon", icon: "eye");
         watching.Click += async (_, _) =>
         {
-            MessageBox.Show(await _host.RespondHealthLocalAsync("watching"),
+            MessageBox.Show(this, await _host.RespondHealthLocalAsync("watching"),
                 "PC Agent Health");
             RefreshUi();
         };
         var dont = Primary("Band mat karo", variant: "success", icon: "check");
         dont.Click += async (_, _) =>
         {
-            MessageBox.Show(await _host.RespondHealthLocalAsync("dont_shutdown"),
+            MessageBox.Show(this, await _host.RespondHealthLocalAsync("dont_shutdown"),
                 "PC Agent Health");
             RefreshUi();
         };
@@ -1987,12 +2085,12 @@ public sealed class MainForm : Form
             variant: "danger", icon: "power");
         now.Click += async (_, _) =>
         {
-            if (MessageBox.Show(
+            if (MessageBox.Show(this, 
                     "Kaam checkpoint karke PC abhi band kar dein?",
                     "PC Agent Health", MessageBoxButtons.YesNo) ==
                 DialogResult.Yes)
             {
-                MessageBox.Show(
+                MessageBox.Show(this, 
                     await _host.RespondHealthLocalAsync("shutdown_now"),
                     "PC Agent Health");
                 RefreshUi();
@@ -2020,7 +2118,7 @@ public sealed class MainForm : Form
         Theme.StyleNumber(_healthCountdown);
         Row(opts, FormRow("Aakhri countdown (second)",
             _healthCountdown, UiLayout.NumberInputWidth));
-        _healthThreshold.Items.AddRange(new object[]
+        if (_healthThreshold.Items.Count == 0) _healthThreshold.Items.AddRange(new object[]
         {
             "Sirf bohat bade khatray par",
         });
@@ -2131,7 +2229,7 @@ public sealed class MainForm : Form
         browseDest.Click += (_, _) => BrowseCareBackupDestination();
         Row(backup, browseDest);
         Theme.StyleCombo(_careBackupSchedule);
-        _careBackupSchedule.Items.AddRange(new object[]
+        if (_careBackupSchedule.Items.Count == 0) _careBackupSchedule.Items.AddRange(new object[]
         {
             "Rozana (har roz)", "Hafta (har haftay)",
         });
@@ -2311,6 +2409,8 @@ public sealed class MainForm : Form
 
     private async Task RefreshCareFolderReportAsync()
     {
+        if (_careFolderReportRunning) return;
+        _careFolderReportRunning = true;
         try
         {
             var json = System.Text.Json.JsonSerializer.Serialize(
@@ -2340,6 +2440,7 @@ public sealed class MainForm : Form
                 "Documents/Desktop ka size maloom nahi ho saka: " +
                 ex.Message);
         }
+        finally { _careFolderReportRunning = false; }
     }
 
     /// <summary>WrapLabel text + height dono set (text badle to
@@ -2492,7 +2593,7 @@ public sealed class MainForm : Form
             {
                 _careSolvedSignature = solvedSignature;
                 _careSolvedHost.SuspendLayout();
-                _careSolvedHost.Controls.Clear();
+                ClearDispose(_careSolvedHost);
                 var width = Math.Max(Theme.Px(this, 320),
                     _careSolvedHost.ClientSize.Width);
                 if (width <= Theme.Px(this, 320) &&
@@ -2683,7 +2784,7 @@ public sealed class MainForm : Form
         _customIjazatSignature = signature;
 
         _customPermHost.SuspendLayout();
-        _customPermHost.Controls.Clear();
+        ClearDispose(_customPermHost);
         _customPermHost.RowStyles.Clear();
         if (_host.Settings.CustomPermissions.Count == 0)
             Row(_customPermHost, new WrapLabel(
@@ -2725,7 +2826,7 @@ public sealed class MainForm : Form
                 icon: "trash");
             delete.Click += (_, _) =>
             {
-                if (MessageBox.Show(
+                if (MessageBox.Show(this, 
                         $"\"{captured.Label}\" ijazat delete kar dein?",
                         "PC Agent Ijazat", MessageBoxButtons.YesNo) ==
                     DialogResult.Yes)
@@ -2740,7 +2841,7 @@ public sealed class MainForm : Form
         _customPermHost.ResumeLayout();
 
         _customForbidHost.SuspendLayout();
-        _customForbidHost.Controls.Clear();
+        ClearDispose(_customForbidHost);
         _customForbidHost.RowStyles.Clear();
         if (_host.Settings.CustomForbidden.Count == 0)
             Row(_customForbidHost, new WrapLabel(
@@ -2773,7 +2874,7 @@ public sealed class MainForm : Form
                 icon: "trash");
             delete.Click += (_, _) =>
             {
-                if (MessageBox.Show(
+                if (MessageBox.Show(this, 
                         $"\"{captured.Label}\" mana-kaam delete kar dein?",
                         "PC Agent Ijazat", MessageBoxButtons.YesNo) ==
                     DialogResult.Yes)
@@ -2847,7 +2948,7 @@ public sealed class MainForm : Form
                 line.Contains('|'))
             {
                 var taskId = line.Split('|')[0].Trim();
-                if (MessageBox.Show("Yeh ruka hua kaam hata dein? Checkpoint delete ho jayega.",
+                if (MessageBox.Show(this, "Yeh ruka hua kaam hata dein? Checkpoint delete ho jayega.",
                         "PC Agent", MessageBoxButtons.YesNo) == DialogResult.Yes)
                 {
                     _host.Tasks.DeleteLocal(taskId);
@@ -2872,9 +2973,9 @@ public sealed class MainForm : Form
             {
                 var created = _host.Workspaces.Create(_workspaceNameBox.Text, "");
                 _workspaceNameBox.Clear();
-                MessageBox.Show("Workspace ban gaya: " + created.Name, "PC Agent");
+                MessageBox.Show(this, "Workspace ban gaya: " + created.Name, "PC Agent");
             }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "PC Agent"); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "PC Agent"); }
             RefreshUi();
         };
         var switchWs = Primary("Chune hue par jao (Switch)",
@@ -2884,7 +2985,7 @@ public sealed class MainForm : Form
             if (_workspacesList.SelectedItem is string line && line.Contains('|'))
             {
                 try { _host.Workspaces.Switch(line.Split('|')[0].Trim()); }
-                catch (Exception ex) { MessageBox.Show(ex.Message, "PC Agent"); }
+                catch (Exception ex) { MessageBox.Show(this, ex.Message, "PC Agent"); }
                 RefreshUi();
             }
         };
@@ -2894,7 +2995,7 @@ public sealed class MainForm : Form
             if (_workspacesList.SelectedItem is string line && line.Contains('|'))
             {
                 try { _host.Workspaces.Archive(line.Split('|')[0].Trim()); }
-                catch (Exception ex) { MessageBox.Show(ex.Message, "PC Agent"); }
+                catch (Exception ex) { MessageBox.Show(this, ex.Message, "PC Agent"); }
                 RefreshUi();
             }
         };
@@ -2965,15 +3066,8 @@ public sealed class MainForm : Form
             Theme.SuccessBg);
         Row(card, FieldLabel("Chats (chunein to upar thread badal jayega):"));
         Theme.StyleList(_chatsList, 110);
-        _chatsList.SelectedIndexChanged += (_, _) =>
-        {
-            if (_chatsList.SelectedItem is string line && line.Contains('|'))
-            {
-                _selectedChatId = line.Split('|')[0].Trim();
-                _threadSignature = "";
-                RefreshChatThread();
-            }
-        };
+        _chatsList.SelectedIndexChanged -= ChatsSelectionChanged;
+        _chatsList.SelectedIndexChanged += ChatsSelectionChanged;
         Row(card, _chatsList);
         Row(card, FieldLabel("Goals (progress):"));
         Theme.StyleList(_goalsList, 110);
@@ -2995,10 +3089,8 @@ public sealed class MainForm : Form
         _proactiveEnabled.Text =
             "Proactive check-in (subah/dopahar/shaam, quiet hours ka khayal)";
         _proactiveEnabled.Checked = _host.Shell.Proactive.Enabled;
-        _proactiveEnabled.CheckedChanged += (_, _) =>
-            _host.Shell.ConfigureProactiveLocal(_proactiveEnabled.Checked,
-                _host.Shell.Proactive.QuietStartPkt,
-                _host.Shell.Proactive.QuietEndPkt);
+        _proactiveEnabled.CheckedChanged -= ProactiveChanged;
+        _proactiveEnabled.CheckedChanged += ProactiveChanged;
         Row(card, _proactiveEnabled);
     }
 
@@ -3015,7 +3107,7 @@ public sealed class MainForm : Form
         var perm = Card(stack, "Permission",
             "Sensitive kaam par hamesha pehle approval hoga",
             "security", Theme.AmberBg);
-        _permissionMode.Items.AddRange(new object[]
+        if (_permissionMode.Items.Count == 0) _permissionMode.Items.AddRange(new object[]
         {
             "Sensitive kaam par pehle approval (ask)",
             "Sensitive kaam par phir bhi approval (normal)",
@@ -3101,17 +3193,32 @@ public sealed class MainForm : Form
 
     private void SaveSettings()
     {
-        _host.Settings.StartWithWindows = _startWithWindows.Checked;
-        _host.Settings.PermissionMode = _permissionMode.SelectedIndex == 1 ? "normal" : "ask";
-        _host.Settings.RelayUrl = _relayUrlBox.Text.Trim();
-        _host.Settings.HealthAutoShutdownEnabled = _healthAutoShutdown.Checked;
-        _host.Settings.HealthAlertIntervalMinutes = (int)_healthInterval.Value;
-        _host.Settings.HealthFinalCountdownSeconds = (int)_healthCountdown.Value;
+        // Sirf bane hue page ki values parho (audit P0): na bana
+        // page khali controls se Relay URL/health values mita deta
+        // tha.
+        if (_sections.ContainsKey("settings"))
+        {
+            _host.Settings.StartWithWindows =
+                _startWithWindows.Checked;
+            _host.Settings.PermissionMode =
+                _permissionMode.SelectedIndex == 1
+                    ? "normal" : "ask";
+            _host.Settings.RelayUrl = _relayUrlBox.Text.Trim();
+        }
+        if (_sections.ContainsKey("health"))
+        {
+            _host.Settings.HealthAutoShutdownEnabled =
+                _healthAutoShutdown.Checked;
+            _host.Settings.HealthAlertIntervalMinutes =
+                (int)_healthInterval.Value;
+            _host.Settings.HealthFinalCountdownSeconds =
+                (int)_healthCountdown.Value;
+        }
         // Critical-extreme-only rule: never "serious".
         _host.Settings.HealthShutdownSeverityThreshold = "critical";
         _host.SaveSettings();
         _host.Relay.Start();
-        MessageBox.Show("Settings save ho gayi.", "PC Agent");
+        MessageBox.Show(this, "Settings save ho gayi.", "PC Agent");
         RefreshUi();
     }
 
@@ -3125,7 +3232,7 @@ public sealed class MainForm : Form
     private void EmergencyStop()
     {
         _host.Stop.Stop();
-        _tray.ShowBalloonTip(5000, "PC Agent STOP",
+        _tray?.ShowBalloonTip(5000, "PC Agent STOP",
             "Sab remote commands band hain. Dobara ON sirf is PC se hoga.",
             ToolTipIcon.Warning);
         RefreshUi();
@@ -3155,9 +3262,8 @@ public sealed class MainForm : Form
             // Peeche chhupi window ko saamne lane ke liye TopMost
             // ek pal ke liye ON, phir wapas OFF.
             TopMost = true;
-            BringToFront();
-            Activate();
-            TopMost = false;
+            try { BringToFront(); Activate(); }
+            finally { TopMost = false; }
             Focus();
         }
         catch { }
@@ -3193,6 +3299,25 @@ public sealed class MainForm : Form
     /// bhaari refresh — har page ki lists/log har 3 second parhna
     /// UI ko rok kar page switch blank/ghost karta tha (v0.5.1).</summary>
     private void RefreshUi(string? forSection = null)
+    {
+        // Refresh fail ho to page-switch aadha na rahe, dialog na
+        // aaye: log + agli tick par dobara (audit P1).
+        _host.StartupGuard.TryRun(
+            () => RefreshUiCore(forSection), "refresh_ui",
+            onError: (_, _) =>
+            {
+                // Aadha rebuild signature ki wajah se hamesha
+                // atka na rahe: agli tick dobara try karegi.
+                _threadSignature = "";
+                _stepsSignature = "";
+                _taskCardsSignature = "";
+                _timelineSignature = "";
+                _customIjazatSignature = "";
+                _careSolvedSignature = "";
+            });
+    }
+
+    private void RefreshUiCore(string? forSection = null)
     {
         if (IsDisposed) return;
         var page = forSection ?? _currentSection;
@@ -3250,9 +3375,12 @@ public sealed class MainForm : Form
         RefreshLoginUi(loginSnap);
         // Ijazat toggles settings se sync (tabdeeli event na chale).
         _syncingPermissions = true;
+        try
+        {
         foreach (var (id, toggle) in _permissionToggles)
             toggle.Checked = _host.Settings.IsPermissionEnabled(id);
-        _syncingPermissions = false;
+        }
+        finally { _syncingPermissions = false; }
         if (page == "ijazat" && _sections.ContainsKey("ijazat"))
             RefreshCustomIjazatUi();
         _healthLabel.Text = _host.Health.SummaryText();
@@ -3270,7 +3398,7 @@ public sealed class MainForm : Form
             : "Abhi pair nahi hai. Relay code likhein ya direct code bana kar Muse ko dein.";
         _stopButton.Enabled = !stopped;
         _reenableButton.Enabled = stopped;
-        _tray.Text = stopped
+        if (_tray is not null) _tray.Text = stopped
             ? "PC Agent — STOP"
             : _host.Relay.IsConnected
                 ? "PC Agent — online (session active)"
@@ -3394,7 +3522,7 @@ public sealed class MainForm : Form
         var chatId = CurrentChatId();
         if (chatId is null)
         {
-            MessageBox.Show("Abhi koi chat nahi hai.", "PC Agent Chat");
+            MessageBox.Show(this, "Abhi koi chat nahi hai.", "PC Agent Chat");
             return;
         }
         try
@@ -3404,7 +3532,7 @@ public sealed class MainForm : Form
             _threadSignature = "";
             RefreshChatThread();
         }
-        catch (Exception ex) { MessageBox.Show(ex.Message, "PC Agent Chat"); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "PC Agent Chat"); }
     }
 
     private void RefreshChatThread()
@@ -3417,7 +3545,7 @@ public sealed class MainForm : Form
         if (signature == _threadSignature) return;
         _threadSignature = signature;
         _threadHost.SuspendLayout();
-        _threadHost.Controls.Clear();
+        ClearDispose(_threadHost);
         var width = Math.Max(Theme.Px(this, 320),
             _threadHost.ClientSize.Width - Theme.Px(this, 24));
         if (messages.Count == 0)
@@ -3486,7 +3614,7 @@ public sealed class MainForm : Form
         if (signature == _stepsSignature) return;
         _stepsSignature = signature;
         _stepsHost.SuspendLayout();
-        _stepsHost.Controls.Clear();
+        ClearDispose(_stepsHost);
         var width = Math.Max(Theme.Px(this, 320),
             _stepsHost.ClientSize.Width);
         if (width <= Theme.Px(this, 320) &&
@@ -3616,7 +3744,7 @@ public sealed class MainForm : Form
         if (signature == _taskCardsSignature) return;
         _taskCardsSignature = signature;
         _taskCardsHost.SuspendLayout();
-        _taskCardsHost.Controls.Clear();
+        ClearDispose(_taskCardsHost);
         var width = Math.Max(Theme.Px(this, 320),
             _taskCardsHost.ClientSize.Width);
         if (width <= Theme.Px(this, 320) &&
@@ -3665,7 +3793,7 @@ public sealed class MainForm : Form
         if (signature == _timelineSignature) return;
         _timelineSignature = signature;
         _timelineHost.SuspendLayout();
-        _timelineHost.Controls.Clear();
+        ClearDispose(_timelineHost);
         var width = Math.Max(Theme.Px(this, 320),
             _timelineHost.ClientSize.Width);
         if (width <= Theme.Px(this, 320) &&
@@ -3723,12 +3851,12 @@ public sealed class MainForm : Form
             {
                 var decided = _host.Shell.DecideApproval(approvalId, approve,
                     freshSession: _host.LoginSession.IsFresh(), local: true);
-                MessageBox.Show(
+                MessageBox.Show(this, 
                     approve ? "Approve ho gaya: " + decided.Action
                             : "Deny ho gaya: " + decided.Action,
                     "PC Agent Approval");
             }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "PC Agent"); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "PC Agent"); }
             RefreshUi();
         }
     }
@@ -3750,21 +3878,29 @@ public sealed class MainForm : Form
             else
             {
                 _updateBanner.Visible = false;
-                if (!silent) MessageBox.Show(_lastUpdate.Message, "PC Agent Update");
+                if (!silent) MessageBox.Show(this, _lastUpdate.Message, "PC Agent Update");
             }
         }
         catch (Exception ex)
         {
             if (!silent)
-                MessageBox.Show("Update check fail: " + ex.Message, "PC Agent Update");
+                MessageBox.Show(this, "Update check fail: " + ex.Message, "PC Agent Update");
         }
     }
 
     private async Task UpdateNowAsync()
     {
+        if (_updateRunning) return;
+        _updateRunning = true;
+        try { await UpdateNowCoreAsync(); }
+        finally { _updateRunning = false; }
+    }
+
+    private async Task UpdateNowCoreAsync()
+    {
         if (_lastUpdate?.InstallerUrl is null)
         {
-            MessageBox.Show("Installer link nahi mila; pehle Update Check karein.",
+            MessageBox.Show(this, "Installer link nahi mila; pehle Update Check karein.",
                 "PC Agent Update");
             return;
         }
@@ -3777,7 +3913,7 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Update download fail: " + ex.Message, "PC Agent Update");
+            MessageBox.Show(this, "Update download fail: " + ex.Message, "PC Agent Update");
         }
     }
 
@@ -3813,20 +3949,20 @@ public sealed class MainForm : Form
             {
                 var path = result.Data?["path"]?.GetValue<string>();
                 var sha = result.Data?["sha256"]?.GetValue<string>();
-                MessageBox.Show(
+                MessageBox.Show(this, 
                     $"Saboot export ho gaya:\n{path}\nSHA-256: {sha}\n\n" +
                     "Yeh zip FIA Cyber Crime Wing / platform report ke saath bhej sakte hain.",
                     "PC Agent Evidence");
             }
             else
             {
-                MessageBox.Show("Evidence export fail: " + result.Error?.Message,
+                MessageBox.Show(this, "Evidence export fail: " + result.Error?.Message,
                     "PC Agent Evidence");
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Evidence export fail: " + ex.Message, "PC Agent Evidence");
+            MessageBox.Show(this, "Evidence export fail: " + ex.Message, "PC Agent Evidence");
         }
     }
 }

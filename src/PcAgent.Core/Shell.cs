@@ -118,8 +118,14 @@ public sealed class ShellManager
         _store = store;
         _rootDir = rootDir;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
-        Directory.CreateDirectory(Path.Combine(_rootDir, "chats"));
-        EnsureMainChatAndSeedMemory();
+        // Startup kabhi na ruke (v0.5.3): folder/seed/DPAPI-save
+        // fail ho to shell khali halat se khul jaye.
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(_rootDir, "chats"));
+        }
+        catch { }
+        try { EnsureMainChatAndSeedMemory(); } catch { }
     }
 
     private DateTimeOffset Now => _clock();
@@ -405,15 +411,19 @@ public sealed class ShellManager
     public DateTimeOffset ComputeNextRun(ShellSchedule s, DateTimeOffset fromUtc)
     {
         if (s.Kind == "interval")
-            return fromUtc.AddMinutes(s.IntervalMinutes);
+            return fromUtc.AddMinutes(
+                Math.Clamp(s.IntervalMinutes, 1, 60 * 24 * 365));
         var pkt = fromUtc.ToOffset(TimeSpan.FromHours(5));
-        var parts = s.TimePkt.Split(':');
+        var time = NormalizeTime(s.TimePkt ?? "");
+        var parts = time.Split(':');
         var candidate = new DateTimeOffset(pkt.Year, pkt.Month, pkt.Day,
             int.Parse(parts[0]), int.Parse(parts[1]), 0, TimeSpan.FromHours(5));
         if (s.Kind == "weekly")
         {
-            while ((int)candidate.DayOfWeek != s.DayOfWeek ||
-                   candidate <= pkt)
+            var day = Math.Clamp(s.DayOfWeek, 0, 6);
+            for (var i = 0; i < 8 &&
+                     ((int)candidate.DayOfWeek != day ||
+                      candidate <= pkt); i++)
                 candidate = candidate.AddDays(1);
             return candidate.ToUniversalTime();
         }

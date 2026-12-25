@@ -688,7 +688,7 @@ TestAsync("update: cache TTL, force-fresh, stale cache, failure keeps last known
         fetches++;
         return Task.FromResult(fail
             ? (0, "")
-            : (200, """{"tag_name":"v0.2.0","assets":[]}"""));
+            : (200, """{"tag_name":"v0.2.0","assets":[{"name":"PC-Agent-Setup.exe","browser_download_url":"https://example.com/setup.exe"}]}"""));
     }, clock: () => now);
 
     var first = await checker.CheckAsync("0.1.0");
@@ -792,9 +792,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.5.2)", () =>
+Test("version: assembly version comes from /VERSION (0.5.3)", () =>
 {
-    AssertEq("0.5.2", AppVersion.Current);
+    AssertEq("0.5.3", AppVersion.Current);
 });
 
 
@@ -3409,7 +3409,7 @@ Test("startup: splash pehle, lazy pages, relay boot-check se pehle", () =>
     var boot = host[host.IndexOf("BootCheckThenStartAsync")..];
     Assert(boot.IndexOf("Relay.Start()") >= 0 &&
            boot.IndexOf("Relay.Start()") <
-           boot.IndexOf("await Health.BootCheckAsync"),
+           boot.IndexOf("Health.BootCheckAsync"),
         "relay health check ka intezar na kare");
 });
 
@@ -3732,6 +3732,243 @@ Test("startup v0.5.2: global handler, watchdog, prebuild mehfooz", () =>
            host.Contains("if (!SafeMode)"),
         "safe mode mein care/health band");
 });
+
+// ---------- v0.5.3 startup asal wajah fix ----------
+
+Test("startup v0.5.3: kharab settings/login/activity par bhi khule, .bak mehfooz", () =>
+{
+    var dir = TempDir("startup-corrupt");
+    // Kharab settings.json -> default + .bak (delete nahi).
+    var settingsPath = Path.Combine(dir, "settings.json");
+    File.WriteAllText(settingsPath, "{ yah json nahi hai !!!");
+    var settings = AgentSettings.Load(settingsPath);
+    Assert(settings.StartWithWindows, "default settings se khula");
+    Assert(!File.Exists(settingsPath), "kharab file hati");
+    Assert(Directory.GetFiles(dir, "settings.json.bak-*").Length == 1,
+        ".bak mehfooz hai");
+    Assert(settings.Save(settingsPath), "nayi settings save");
+    // Kharab login.bin + DPAPI unprotect fail -> quarantine,
+    // IsConfigured false (dobara setup), crash nahi.
+    var loginPath = Path.Combine(dir, "login.bin");
+    File.WriteAllBytes(loginPath, new byte[] { 1, 2, 3, 4 });
+    var loginStore = new ProtectedJsonStore<LoginCredentialDocument>(
+        loginPath,
+        protect: b => b,
+        unprotect: _ => throw new InvalidOperationException(
+            "DPAPI unprotect failed"));
+    var login = new LoginService(loginStore);
+    Assert(!login.IsConfigured, "login dobara setup mangega");
+    Assert(loginStore.QuarantinedPath is not null &&
+           File.Exists(loginStore.QuarantinedPath),
+        "login .bak mehfooz");
+    // DPAPI protect fail par setup saaf mana, jhooti kamyabi nahi.
+    var failStore = new ProtectedJsonStore<LoginCredentialDocument>(
+        Path.Combine(dir, "login2.bin"),
+        protect: _ => throw new InvalidOperationException(
+            "DPAPI protect failed"),
+        unprotect: b => b);
+    var failLogin = new LoginService(failStore);
+    var setup = failLogin.SetupLocal("aamir@gmail.com",
+        "password123", "password123");
+    Assert(!setup.Ok && setup.ErrorCode == "login_save_failed",
+        "save fail par saaf mana: " + setup.Message);
+    // Kharab activity/security lines: parhna crash na kare.
+    var activityPath = Path.Combine(dir, "activity.jsonl");
+    File.WriteAllText(activityPath,
+        "kharab line\n{\"timeUtc\":\"x\"}\n");
+    var activity = new ActivityLog(activityPath);
+    Assert(activity.RecentWork(5).Count >= 0, "activity parha gaya");
+    var securityPath = Path.Combine(dir, "security.jsonl");
+    File.WriteAllText(securityPath, "kharab\n{\"bad\":\n");
+    var security = new SecurityLog(securityPath);
+    Assert(security is not null, "security kharab lines par bhi bana");
+    // Settings save disk fail (path ek file hai) -> false, throw nahi.
+    var blocker = Path.Combine(dir, "blocker");
+    File.WriteAllText(blocker, "x");
+    Assert(!settings.Save(Path.Combine(blocker, "settings.json")),
+        "save fail par false");
+});
+
+Test("startup v0.5.3: step log aakhri step, crash wajah line secret baghair", () =>
+{
+    var dir = TempDir("startup-steps");
+    var guard = new StartupGuard(dir);
+    guard.BeginLaunch();
+    guard.Step("host_settings");
+    guard.Step("host_identity");
+    guard.Step("form_create");
+    AssertEq("form_create", guard.LastStep);
+    var log = File.ReadAllText(guard.StartupLogPath);
+    Assert(log.Contains("step host_settings") &&
+           log.Contains("step form_create"), log);
+    var detail = StartupGuard.CrashDetailLine(
+        new InvalidOperationException(
+            "fail kingaamir022@gmail.com token " +
+            "abcdefghijklmnopqrstuvwxyz0123456789 " +
+            @"C:\Users\SR\AppData\PcAgent"),
+        "host_identity");
+    Assert(detail.Contains("step=host_identity") &&
+           detail.Contains("InvalidOperationException"), detail);
+    Assert(!detail.Contains("kingaamir022") &&
+           !detail.Contains("abcdefghijklmnopqrstuvwxyz") &&
+           !detail.Contains("SR"), "secret/email/path nahi: " + detail);
+    var msg = StartupGuard.RomanUrduCrashMessage(
+        "startup", appStillRunning: false, detail);
+    Assert(msg.Contains("Wajah:") && msg.Contains("Dobara kholo"),
+        msg);
+});
+
+Test("startup v0.5.3: restart fail par dialog wahin, har step mehfooz", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var root = dir!.FullName;
+    string Read(params string[] parts) =>
+        File.ReadAllText(Path.Combine(new[] { root }.Concat(parts)
+            .ToArray()));
+    var program = Read("src", "PcAgent.App", "Program.cs");
+    // Restart fail = dialog loop, khamoshi nahi; mutex ruki copy
+    // bhi paigham dikhaye.
+    Assert(program.Contains("CrashDialogWithRestart"),
+        "restart dialog loop");
+    Assert(program.Contains("restart_mutex_wait") &&
+           program.Contains("ShowStandaloneCrashDialog"),
+        "ruki copy ka paigham");
+    Assert(program.Contains("CrashDetailLine"),
+        "dialog mein asal wajah");
+    Assert(program.Contains("guard.Step(\"host_create\")") &&
+           program.Contains("guard.Step(\"form_create\")") &&
+           program.Contains("guard.Step(\"window_run\")"),
+        "program steps log");
+    var host = Read("src", "PcAgent.App", "AgentHost.cs");
+    foreach (var step in new[] { "host_settings", "host_identity",
+                 "host_pairing_secret", "host_logs", "host_login",
+                 "host_stores", "host_shell", "host_health_care",
+                 "host_dispatcher", "host_ready", "relay_start",
+                 "loopback_start" })
+        Assert(host.Contains($"Step(\"{step}\")"), "host step " + step);
+    Assert(host.Contains("LoadProtectedOrQuarantine"),
+        "DPAPI kharab file .bak");
+    var mainForm = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(mainForm.Contains("build_home") &&
+           mainForm.Contains("try { Icon = Logo.CreateIcon(64); }"),
+        "home/icon fallback, window lazmi");
+    var theme = Read("src", "PcAgent.App", "Theme.cs");
+    Assert(theme.Contains("GenericSansSerif"), "font fallback");
+});
+
+
+Test("audit v0.5.3: store lock quarantine nahi, save fail cache jhoota nahi", () =>
+{
+    var dir = TempDir("audit-store");
+    var path = Path.Combine(dir, "login.bin");
+    var good = new ProtectedJsonStore<LoginCredentialDocument>(path);
+    Assert(good.Save(new LoginCredentialDocument
+        { Email = "aamir@gmail.com" }));
+    // File lock (AV scan jaisa): quarantine NAHI, data mehfooz.
+    using (var locked = new FileStream(path, FileMode.Open,
+               FileAccess.Read, FileShare.None))
+    {
+        var store = new ProtectedJsonStore<LoginCredentialDocument>(
+            path);
+        var doc = store.Load();
+        Assert(store.QuarantinedPath is null,
+            "lock par quarantine nahi");
+    }
+    Assert(File.Exists(path), "asal file wahin hai");
+    // Save fail: cache mein naya data nahi aata.
+    var fail = new ProtectedJsonStore<LoginCredentialDocument>(
+        Path.Combine(dir, "x.bin"),
+        protect: _ => throw new InvalidOperationException("dpapi"),
+        unprotect: b => b);
+    Assert(!fail.Save(new LoginCredentialDocument
+        { Email = "aamir@gmail.com" }));
+    AssertEq("", fail.Load().Email);
+});
+
+Test("audit v0.5.3: settings null entry STOP na khole, schedule/workspace mehfooz", () =>
+{
+    var dir = TempDir("audit-settings");
+    var path = Path.Combine(dir, "settings.json");
+    File.WriteAllText(path,
+        "{\"emergencyStopped\":true,\"customPermissions\":[null]," +
+        "\"customForbidden\":[null]}");
+    var settings = AgentSettings.Load(path);
+    Assert(settings.EmergencyStopped,
+        "null entry par STOP barqarar");
+    Assert(File.Exists(path), "settings quarantine nahi hui");
+    // Kharab schedule: infinite loop/crash nahi.
+    var shell = new ShellManager(
+        new ProtectedJsonStore<ShellStoreDocument>(
+            Path.Combine(dir, "shell.bin")), dir);
+    var next = shell.ComputeNextRun(new ShellSchedule
+    {
+        Kind = "weekly", TimePkt = "25:99", DayOfWeek = 99,
+    }, DateTimeOffset.UtcNow);
+    Assert(next > DateTimeOffset.UtcNow.AddDays(-1), "next run mila");
+    var interval = shell.ComputeNextRun(new ShellSchedule
+    {
+        Kind = "interval", IntervalMinutes = -5,
+    }, DateTimeOffset.UtcNow);
+    Assert(interval > DateTimeOffset.UtcNow, "interval clamp");
+    // Workspace traversal band.
+    var ws = new WorkspaceManager(
+        new ProtectedJsonStore<WorkspaceStoreDocument>(
+            Path.Combine(dir, "ws.bin")), dir);
+    var folder = ws.FolderPath(new WorkspaceRecord
+    {
+        WorkspaceId = "x", FolderName = "../../bahir",
+    });
+    Assert(folder.StartsWith(Path.Combine(dir, "workspaces")),
+        folder);
+    // Replay extreme ts crash nahi.
+    var replay = new ReplayCache();
+    AssertEq("stale_timestamp",
+        replay.TryAccept("id", long.MaxValue));
+    // Kharab date crash nahi.
+    AssertEq("maloom nahi", PktTime.FormatSafe("kharab-date"));
+    AssertEq("maloom nahi", PktTime.FormatSafe(null));
+});
+
+Test("audit v0.5.3: tray order, save-settings built-only, relay/loopback hadd", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    string Read(params string[] parts) =>
+        File.ReadAllText(Path.Combine(new[] { root }.Concat(parts)
+            .ToArray()));
+    var mainForm = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(mainForm.Contains("NotifyIcon? _tray") &&
+           mainForm.Contains("if (_tray is not null) _tray.Text"),
+        "tray null crash fix (asal startup wajah)");
+    Assert(mainForm.Contains("_sections.ContainsKey(\"settings\")") &&
+           mainForm.Contains("_sections.ContainsKey(\"health\")"),
+        "save sirf bane page ki values");
+    Assert(mainForm.Contains("new Bitmap(decoded)"),
+        "screenshot stream dispose fix");
+    Assert(mainForm.Contains("CloseReason.WindowsShutDown"),
+        "windows shutdown par cancel nahi");
+    var relay = Read("src", "PcAgent.App", "RelayClient.cs");
+    Assert(relay.Contains("CancelAfter(TimeSpan.FromSeconds(15))") &&
+           relay.Contains("CancelAfter(TimeSpan.FromSeconds(20))") &&
+           relay.Contains("_queuedCommands"),
+        "relay connect/send hadd + queue hadd");
+    var loopback = Read("src", "PcAgent.App", "LoopbackServer.cs");
+    Assert(loopback.Contains("StartWithRetryAsync") &&
+           loopback.Contains("_handlers"),
+        "loopback retry + handler hadd");
+    var host = Read("src", "PcAgent.App", "AgentHost.cs");
+    Assert(host.Contains("Task.WhenAny(boot") &&
+           host.Contains("head[0] != (byte)'M'"),
+        "boot deadline + installer MZ check");
+});
+
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)

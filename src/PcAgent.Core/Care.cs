@@ -742,7 +742,11 @@ public sealed class CareManager
     }
 
     public void DisableBackupLocal() =>
-        _store.Update(d => d.Backup.Enabled = false);
+        _store.Update(d =>
+        {
+            d.Backup ??= new CareBackupConfig();
+            d.Backup.Enabled = false;
+        });
 
     private bool BackupDue(CareBackupConfig b)
     {
@@ -781,7 +785,11 @@ public sealed class CareManager
                 : "Backup nahi ho saka: " + detail;
             _store.Update(d =>
             {
-                d.Backup.LastRunUtc = NowUtc;
+                d.Backup ??= new CareBackupConfig();
+                d.SolvedLog ??= new();
+                // Fail par poora hafta intezar nahi: LastRun sirf
+                // kamyabi par, fail par jald dobara try hoga.
+                if (ok) d.Backup.LastRunUtc = NowUtc;
                 d.Backup.LastResult = text;
                 if (ok) d.SolvedLog.Add(new CareLogEntry(NowUtc, text));
                 d.SolvedLog = d.SolvedLog.TakeLast(100).ToList();

@@ -87,6 +87,14 @@ internal static class Logo
         g.Restore(state);
     }
 
+    /// <summary>Logo fail ho to saada khali bitmap: window
+    /// lazmi khule (v0.5.3 audit).</summary>
+    public static Bitmap CreateBitmapSafe(int size)
+    {
+        try { return CreateBitmap(size); }
+        catch { return new Bitmap(Math.Max(1, size), Math.Max(1, size)); }
+    }
+
     public static Icon CreateIcon(int size = 64)
     {
         using var bmp = CreateBitmap(size);

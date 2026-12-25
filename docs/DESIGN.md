@@ -257,3 +257,29 @@ band. Har prebuild page alag mehfooz (fail ho to rollback, click par
 dobara try, baaki app chalti rahe). Doosri double-click tray mein
 chhupi window ko bhi lazmi saamne laye; window abhi bani na ho to
 darkhwast yaad rahe.
+
+## v0.5.3 — startup asal wajah fix (2026-12-25)
+
+"Dobara kholo" dabane par bhi kuch nahi aya: crash Home/window se
+pehle (host banne mein) ya restart path mein tha, aur restart copy
+purani copy ke band na honay par khamoshi se mar sakti thi. Ab har
+startup step startup.log mein likha jata hai (aakhri step = crash ki
+jagah), crash dialog mein asal wajah ki ek saaf line aati hai
+(secret/email/path baghair), kharab settings/login/activity/DPAPI
+files .bak mein mehfooz karke app default se khulti hai (login
+dobara setup mangta hai), DPAPI save fail par jhooti kamyabi nahi,
+logo/icon/font fail par fallback, Home fail par saada window, aur
+restart fail ho to dialog wajah ke saath wahin rehta hai.
+
+Poora audit (user order: har problem find+solve, phir hi update):
+asal startup wajah MainForm mein tray bannay se pehle RefreshUi ka
+_tray.Text tha (har launch NullReference). Saath: SaveSettings sirf
+bane page ki values, screenshot bitmap copy, RefreshUi mehfooz,
+MessageBox owner, timers band, Windows shutdown cancel nahi, paint
+font cache, relay connect/auth/send hadd + queue hadd + burned code
+clear, loopback port retry + body streaming cap + handler hadd,
+store lock par quarantine nahi + save-fail par cache jhoota nahi,
+settings null entry par STOP barqarar, replay MAC ke baad, health
+countdown asal waqt se, kharab date/schedule/workspace mehfooz,
+login iterations hadd, update installer MZ/size/https check, boot
+deadline, clipboard/drag/power/ShellRunner hadd.
