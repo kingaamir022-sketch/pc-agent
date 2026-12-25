@@ -35,10 +35,15 @@ public sealed class ActivityLog
         [JsonPropertyName("category")] public string? Category { get; set; }
         /// <summary>"chat" | "voice" | "local" — where the command came from.</summary>
         [JsonPropertyName("origin")] public string? Origin { get; set; }
+        /// <summary>Asal kaam ka saaf naam (task title / app naam).
+        /// Sirf mehfooz label — script, password, file content,
+        /// typed text kabhi nahi (v0.5.1 recent-work fix).</summary>
+        [JsonPropertyName("label")] public string? Label { get; set; }
     }
 
     public void Append(string commandId, string type, bool ok, string? errorCode,
-        long durationMs, string? category = null, string? origin = null)
+        long durationMs, string? category = null, string? origin = null,
+        string? label = null)
     {
         var entry = new Entry
         {
@@ -50,6 +55,8 @@ public sealed class ActivityLog
             DurationMs = durationMs,
             Category = category is null ? null : Sanitize(category, 64),
             Origin = origin is null ? null : Sanitize(origin, 16),
+            Label = string.IsNullOrWhiteSpace(label)
+                ? null : Sanitize(label.Trim(), 80),
         };
         var line = JsonSerializer.Serialize(entry, JsonUtil.Options);
         lock (_lock)
@@ -73,7 +80,21 @@ public sealed class ActivityLog
             try
             {
                 if (!File.Exists(_path)) return Array.Empty<string>();
-                var lines = File.ReadAllLines(_path);
+                // v0.5.1: poori file har refresh par parhna UI ko
+                // rokta tha (page switch blank/ghost). Sirf aakhri
+                // hissa parho — har line ke liye generous jagah.
+                using var fs = new FileStream(_path, FileMode.Open,
+                    FileAccess.Read, FileShare.ReadWrite);
+                var want = (long)Math.Max(1, maxLines) * 1024;
+                var start = Math.Max(0, fs.Length - want);
+                fs.Seek(start, SeekOrigin.Begin);
+                using var reader = new StreamReader(fs);
+                var text = reader.ReadToEnd();
+                var lines = text.Split('\n')
+                    .Select(l => l.TrimEnd('\r'))
+                    .Where(l => l.Length > 0).ToArray();
+                if (start > 0 && lines.Length > 0)
+                    lines = lines[1..]; // pehli adhoori line chhor do
                 return lines.Length <= maxLines ? lines : lines[^maxLines..];
             }
             catch { return Array.Empty<string>(); }
@@ -105,7 +126,7 @@ public sealed class ActivityLog
                 var pkt = DateTimeOffset.TryParse(entry.TimeUtc, out var at)
                     ? PktTime.Format(at) : "";
                 items.Add(new RecentWorkItem(entry.TimeUtc, pkt, entry.Type,
-                    entry.Ok, PlainActivity.Describe(entry.Type, entry.Ok)));
+                    entry.Ok, PlainActivity.Describe(entry.Type, entry.Ok, entry.Label)));
             }
             catch { /* corrupt line: skip */ }
         }

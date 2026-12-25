@@ -87,10 +87,10 @@ public sealed class MainForm : Form
     private readonly ChipLabel _heroChipRelay = new();
     private readonly ChipLabel _heroChipLogin = new();
     private readonly WrapLabel _quickStatus = new("", 11f, bold: true);
-    private readonly FlowLayoutPanel _stepsHost = new();
+    private readonly BufferedFlowLayoutPanel _stepsHost = new();
     private string _stepsSignature = "";
     private readonly PictureBox _shotPreview = new();
-    private readonly FlowLayoutPanel _threadHost = new();
+    private readonly BufferedFlowLayoutPanel _threadHost = new();
     private readonly TextBox _composerBox = new();
     private string _threadSignature = "";
     private string? _selectedChatId;
@@ -125,7 +125,7 @@ public sealed class MainForm : Form
     private string? _careBackupSignature;
     private bool _careFolderReportFetched;
     private readonly WrapLabel _careDailyReport = new("", 11f);
-    private readonly FlowLayoutPanel _careSolvedHost = new();
+    private readonly BufferedFlowLayoutPanel _careSolvedHost = new();
     private string _careSolvedSignature = "";
     private readonly WrapLabel _homeCareScore = new("", 12f, bold: true);
     private readonly WrapLabel _homeCareReport = new("", 10.5f, muted: true);
@@ -157,9 +157,9 @@ public sealed class MainForm : Form
     private string? _editingCustomForbidId;
     private string _customIjazatSignature = "";
     private SecurityStatusSnapshot? _securitySnapshot;
-    private readonly FlowLayoutPanel _taskCardsHost = new();
+    private readonly BufferedFlowLayoutPanel _taskCardsHost = new();
     private string _taskCardsSignature = "";
-    private readonly FlowLayoutPanel _timelineHost = new();
+    private readonly BufferedFlowLayoutPanel _timelineHost = new();
     private string _timelineSignature = "";
     private string _logFilter = "sab";
     private readonly Dictionary<string, FilterChip> _logChips = new();
@@ -171,16 +171,20 @@ public sealed class MainForm : Form
     private PictureBox _brandLogo = new();
     private Label _brandTitle = new();
     private Label _brandSub = new();
-    private FlowLayoutPanel _navHost = new();
+    private BufferedFlowLayoutPanel _navHost = new();
     private Panel _sidebarBottom = new();
     private Label _sidebarHint = new();
-    private FlowLayoutPanel _headerChips = new();
+    private BufferedFlowLayoutPanel _headerChips = new();
     private readonly ToolTip _toolTip = new();
     private readonly List<(TableLayoutPanel Grid, Control[] Items,
         int MaxCols, string Kind)> _responsiveGrids = new();
     private readonly List<(TableLayoutPanel Row, Label Label,
         Control[] Controls)> _formRows = new();
     private UiLayout.SidebarMode? _appliedMode;
+    private string _currentSection = "home";
+    private readonly System.Windows.Forms.Timer _prebuildTimer = new()
+        { Interval = 40 };
+    private readonly Queue<string> _prebuildQueue = new();
     private Panel _header = new();
     private double _appliedScale = 1.0;
     private bool _treeScaled;
@@ -315,6 +319,23 @@ public sealed class MainForm : Form
             ApplyResponsive(force: true);
             RegisterHotKey(Handle, HotkeyId, 0x0002 | 0x0001 | 0x0004, (uint)Keys.S);
             RefreshUi();
+            ScrollPageToTop("home");
+            // v0.5.1: baaki pages splash ke baad background mein
+            // ek-ek karke tayyar — click par page banana hi 7-second
+            // blank/ghost ki jad tha. UI har tick ke darmiyan saans
+            // leti hai, window foran khulti rehti hai.
+            foreach (var id in UiLayout.PrebuildOrder)
+                if (!_sections.ContainsKey(id)) _prebuildQueue.Enqueue(id);
+            _prebuildTimer.Tick += (_, _) =>
+            {
+                if (_prebuildQueue.Count == 0)
+                {
+                    _prebuildTimer.Stop();
+                    return;
+                }
+                EnsureSection(_prebuildQueue.Dequeue());
+            };
+            _prebuildTimer.Start();
             _ = CheckUpdateAsync(silent: true);
             _ = RefreshSecurityAsync();
         };
@@ -430,8 +451,8 @@ public sealed class MainForm : Form
         {
             Image = Logo.CreateBitmap(128),
             SizeMode = PictureBoxSizeMode.Zoom,
-            Size = new Size(52, 52),
-            Location = new Point(20, 24),
+            Size = new Size(48, 48),
+            Location = new Point(20, 20),
             BackColor = Color.Transparent,
         };
         var title = new Label
@@ -440,8 +461,8 @@ public sealed class MainForm : Form
             Font = Theme.Font(18f, FontStyle.Bold),
             ForeColor = Color.White,
             AutoSize = false,
-            Size = new Size(UiLayout.SidebarWidth - 96, UiLayout.BrandTitleHeight),
-            Location = new Point(84, 22),
+            Size = new Size(UiLayout.SidebarWidth - 92, UiLayout.BrandTitleHeight),
+            Location = new Point(80, 12),
             BackColor = Color.Transparent,
         };
         var sub = new Label
@@ -450,8 +471,8 @@ public sealed class MainForm : Form
             Font = Theme.Font(9.5f),
             ForeColor = Color.FromArgb(165, 200, 240),
             AutoSize = false,
-            Size = new Size(UiLayout.SidebarWidth - 96, UiLayout.BrandSubHeight),
-            Location = new Point(86, 22 + UiLayout.BrandTitleHeight),
+            Size = new Size(UiLayout.SidebarWidth - 92, UiLayout.BrandSubHeight),
+            Location = new Point(82, 12 + UiLayout.BrandTitleHeight),
             BackColor = Color.Transparent,
         };
         brand.Controls.Add(logo);
@@ -460,7 +481,7 @@ public sealed class MainForm : Form
         _brand = brand; _brandLogo = logo;
         _brandTitle = title; _brandSub = sub;
 
-        var navHost = new FlowLayoutPanel
+        var navHost = new BufferedFlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.TopDown,
@@ -508,8 +529,7 @@ public sealed class MainForm : Form
         };
         var hint = new Label
         {
-            Text = "Sab band karo · Ctrl+Alt+Shift+S\n" +
-                   $"v{AppVersion.Current} · Kharcha: 0",
+            Text = $"Ctrl+Alt+Shift+S · v{AppVersion.Current} · Kharcha: 0",
             Font = Theme.Font(9f),
             ForeColor = Color.FromArgb(165, 200, 240),
             Dock = DockStyle.Top,
@@ -561,19 +581,19 @@ public sealed class MainForm : Form
         titles.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _sectionTitle.Font = Theme.Font(21f, FontStyle.Bold);
         _sectionTitle.ForeColor = Theme.Ink;
-        _sectionTitle.AutoSize = false;
-        _sectionTitle.Height = UiLayout.HeaderTitleHeight;
+        _sectionTitle.AutoSize = true;
+        _sectionTitle.MinimumSize = new Size(0, UiLayout.HeaderTitleHeight);
         _sectionTitle.Dock = DockStyle.Fill;
         _sectionTitle.Margin = new Padding(0);
         _sectionSubtitle.Font = Theme.Font(10f);
         _sectionSubtitle.ForeColor = Theme.Muted;
-        _sectionSubtitle.AutoSize = false;
-        _sectionSubtitle.Height = UiLayout.HeaderSubtitleHeight;
+        _sectionSubtitle.AutoSize = true;
+        _sectionSubtitle.MinimumSize = new Size(0, UiLayout.HeaderSubtitleHeight);
         _sectionSubtitle.Dock = DockStyle.Fill;
         _sectionSubtitle.Margin = new Padding(2, 0, 0, 0);
         titles.Controls.Add(_sectionTitle, 0, 0);
         titles.Controls.Add(_sectionSubtitle, 0, 1);
-        var chips = new FlowLayoutPanel
+        var chips = new BufferedFlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
@@ -633,16 +653,22 @@ public sealed class MainForm : Form
         _ => UiLayout.PageSubtitle(id),
     };
 
+    /// <summary>Page switch — ek dum, beech ki khali/overlap halat
+    /// kabhi nazar nahi (v0.5.1, user video: click par header purana,
+    /// nav selection dair se, content safed/gray khali dabay, kai
+    /// second baad page, purana+neya overlap).
+    /// Tartib: (1) nav selection + header FORAN badal kar paint,
+    /// (2) naya page tayyar karo — is dauran purana page saaf
+    /// dikhta rehta hai, khali dabay kabhi nahi, (3) data refresh +
+    /// layout pehle, phir visibility ek saath badal kar usi frame
+    /// mein poora paint. Pages background mein pehle se tayyar hote
+    /// hain, is liye aam tor par sab kuch ek hi frame mein hota hai.</summary>
     private void ShowSection(string id)
     {
-        EnsureSection(id);
-        // Page switch par purana page ghost/overlap na kare: layout
-        // suspend karke visibility badlo, phir poora host + header +
-        // sidebar invalidate (double-buffer ke saath saaf paint).
-        _sectionHost.SuspendLayout();
-        foreach (var (key, panel) in _sections)
-            panel.Visible = key == id;
-        _sectionHost.ResumeLayout(true);
+        if (id == _currentSection &&
+            _sections.TryGetValue(id, out var already) && already.Visible)
+            return;
+        // (1) Nav + header foran.
         foreach (var (key, btn) in _nav)
         {
             btn.Selected = key == id;
@@ -650,16 +676,42 @@ public sealed class MainForm : Form
         }
         _sectionTitle.Text = NavItems.First(n => n.Id == id).Title;
         _sectionSubtitle.Text = PageSubtitleLocal(id);
-        if (_sections.TryGetValue(id, out var shown))
-        {
-            shown.PerformLayout();
-            shown.Invalidate(true);
-        }
-        _sectionHost.Invalidate(true);
-        _header.Invalidate(true);
-        _sidebar.Invalidate(true);
+        _sidebar.Refresh();
+        _header.Refresh();
+        // (2) Page tayyar (prebuilt ho to foran; na ho to purana
+        // page saaf dikhta rehta hai, naya peeche banta hai).
+        EnsureSection(id);
+        if (!_sections.TryGetValue(id, out var shown)) return;
+        // Data + layout switch se PEHLE, taake naya page pehli paint
+        // mein hi poora aur sahi aaye.
+        RefreshUi(id);
+        shown.PerformLayout();
+        // (3) Atomic switch: visibility ek saath, phir synchronous
+        // paint — beech ki koi halat screen par aati hi nahi.
+        _sectionHost.SuspendLayout();
+        foreach (var (key, panel) in _sections)
+            panel.Visible = key == id;
+        _currentSection = id;
+        if (id == "home") ScrollPageToTop(id);
+        _sectionHost.ResumeLayout(true);
+        shown.PerformLayout();
+        _sectionHost.Refresh();
+        _header.Refresh();
+        _sidebar.Refresh();
         if (id == "khyal" && !_careFolderReportFetched)
             _ = RefreshCareFolderReportAsync();
+    }
+
+    private void ScrollPageToTop(string id)
+    {
+        if (!_sections.TryGetValue(id, out var page)) return;
+        try
+        {
+            page.AutoScrollPosition = Point.Empty;
+            page.VerticalScroll.Value = page.VerticalScroll.Minimum;
+            page.HorizontalScroll.Value = page.HorizontalScroll.Minimum;
+        }
+        catch { /* scroll set na ho to page waisa hi rehne do */ }
     }
 
     // ---------- v0.3.2 responsive auto-fit ----------
@@ -687,7 +739,7 @@ public sealed class MainForm : Form
         if (_applyingResponsive || ClientSize.Width <= 0 ||
             _sidebar.Width == 0) return;
         var scale = DeviceDpi / 96.0;
-        var key = ClientSize.Width * 1000 + DeviceDpi;
+        var key = ClientSize.Width * 100000 + ClientSize.Height * 10 + DeviceDpi;
         if (!force && key == _lastResponsiveKey) return;
         _lastResponsiveKey = key;
         _applyingResponsive = true;
@@ -704,21 +756,27 @@ public sealed class MainForm : Form
                 _sidebar.Width = r.SidebarPx;
             _brandTitle.Visible = !compact;
             _brandSub.Visible = !compact;
-            _brand.Height = Px(UiLayout.BrandHeight);
-            _brandLogo.Size = new Size(Px(52), Px(52));
+            // v0.5.1 sidebar fit: 11 nav items bina scroll fit
+            // (1080p 150% par bhi), Activity Log STOP se kata nahi,
+            // STOP/ON hamesha alag saaf jagah par.
+            var fit = UiLayout.SidebarFit(ClientSize.Height, scale,
+                NavItems.Length, compact);
+            _brand.Height = Px(fit.BrandHeight);
+            var brandCompact = fit.BrandHeight < UiLayout.BrandHeight;
+            _brandSub.Visible = !compact && !brandCompact;
+            _brandLogo.Size = new Size(Px(brandCompact ? 40 : 48),
+                Px(brandCompact ? 40 : 48));
             _brandLogo.Location = compact
-                ? new Point(Math.Max(0, (r.SidebarPx - Px(52)) / 2), Px(24))
-                : new Point(Px(20), Px(24));
-            // Brand text poori bachi hui chauraai le, height font se
-            // barhi — "PC Agent" / "apne PC ka control" kata nahi.
-            _brandTitle.Location = new Point(Px(84), Px(20));
+                ? new Point(Math.Max(0, (r.SidebarPx - Px(48)) / 2), Px(20))
+                : new Point(Px(20), Px(20));
+            _brandTitle.Location = new Point(Px(80), Px(brandCompact ? 8 : 12));
             _brandTitle.Size = new Size(
-                Math.Max(Px(80), r.SidebarPx - Px(96)),
+                Math.Max(Px(80), r.SidebarPx - Px(92)),
                 Px(UiLayout.BrandTitleHeight));
-            _brandSub.Location = new Point(Px(86),
-                Px(20 + UiLayout.BrandTitleHeight));
+            _brandSub.Location = new Point(Px(82),
+                Px(12 + UiLayout.BrandTitleHeight));
             _brandSub.Size = new Size(
-                Math.Max(Px(80), r.SidebarPx - Px(96)),
+                Math.Max(Px(80), r.SidebarPx - Px(92)),
                 Px(UiLayout.BrandSubHeight));
             _navHost.Padding = new Padding(Px(compact ? 8 : 12),
                 Px(12), Px(compact ? 8 : 12), 0);
@@ -726,30 +784,36 @@ public sealed class MainForm : Form
             {
                 btn.Compact = compact;
                 btn.Width = r.SidebarPx - Px(compact ? 16 : 24);
+                btn.Height = Px(fit.NavItemHeight);
+                btn.Margin = new Padding(0, Px(fit.NavMargin), 0,
+                    Px(fit.NavMargin));
                 btn.Invalidate();
             }
             _sidebarBottom.Padding = new Padding(Px(compact ? 8 : 16),
                 Px(8), Px(compact ? 8 : 16), Px(16));
-            _sidebarBottom.Height = Px(compact
-                ? UiLayout.SidebarBottomCompactHeight
-                : UiLayout.SidebarBottomHeight);
-            _sidebarHint.Height = Px(UiLayout.SidebarHintHeight);
+            _sidebarBottom.Height = Px(fit.BottomHeight);
+            _stopButton.Height = Px(fit.StopHeight);
+            _reenableButton.Height = Px(fit.ReenableHeight);
+            _sidebarHint.Height = Px(Math.Max(1, fit.HintHeight));
             _stopButton.Font = Theme.Font(compact ? 13f : 16f,
                 FontStyle.Bold);
             _toolTip.SetToolTip(_stopButton, "STOP — sab band karo");
             _reenableButton.Text = compact ? "ON" : "Dobara ON Karo";
             _toolTip.SetToolTip(_reenableButton, "Dobara ON Karo");
-            _sidebarHint.Visible = !compact;
+            _sidebarHint.Visible = !compact && fit.HintHeight > 0;
             _headerChips.Visible = r.HeaderChipsVisible;
             _sectionSubtitle.Visible = r.HeaderSubtitleVisible;
             _sectionTitle.Font = Theme.Font(
                 compact ? (float)UiLayout.CompactPageTitlePt : 21f,
                 FontStyle.Bold);
             _header.Height = Px(UiLayout.HeaderHeight);
-            _sectionTitle.Height = Px(UiLayout.HeaderTitleHeight);
-            _sectionSubtitle.Height = Px(UiLayout.HeaderSubtitleHeight);
+            _sectionTitle.MinimumSize = new Size(0,
+                Px(UiLayout.HeaderTitleHeight));
+            _sectionSubtitle.MinimumSize = new Size(0,
+                Px(UiLayout.HeaderSubtitleHeight));
             foreach (var list in AllControls(this).OfType<ListBox>())
-                list.ItemHeight = Px(UiLayout.ListItemHeight);
+                if (list.ItemHeight != Px(UiLayout.ListItemHeight))
+                    list.ItemHeight = Px(UiLayout.ListItemHeight);
             foreach (var (grid, items, maxCols, kind) in _responsiveGrids)
             {
                 var cols = kind switch
@@ -923,7 +987,17 @@ public sealed class MainForm : Form
                 (int)Math.Round(UiLayout.CardPadding * 2 * scale);
             if (cardW > 200)
                 foreach (var label in AllControls(page).OfType<WrapLabel>())
-                    label.FitWidth(cardW);
+                {
+                    // Card heading wali label tang jagah mein hai —
+                    // us ki asal chauraai parent se lo, warna height
+                    // kam naap kar subtitle kat jata tha (v0.5.1).
+                    var parentW = label.Parent?.ClientSize.Width ?? 0;
+                    var w = parentW > 80
+                        ? Math.Min(cardW, parentW -
+                            (int)Math.Round(4 * scale))
+                        : cardW;
+                    if (w > 60) label.FitWidth(w);
+                }
         }
         page.Resize += (_, _) => Fit();
         page.VisibleChanged += (_, _) => { if (page.Visible) Fit(); };
@@ -956,63 +1030,75 @@ public sealed class MainForm : Form
             BackColor = Color.Transparent,
         };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        var header = new Panel
+        // v0.5.1: heading/subtitle WrapLabel hain, height font se
+        // banti hai — fixed height par har card ka subtitle neeche
+        // se kata tha (video: Kaam ki ijazat, Connection, Kul
+        // halat, Login halat... sab).
+        var header = new TableLayoutPanel
         {
-            Height = subtitle is null
-                ? UiLayout.CardHeaderNoSubHeight
-                : UiLayout.CardHeaderHeight,
+            ColumnCount = 2,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Color.Transparent,
             Margin = new Padding(0, 0, 0, 10),
+            MinimumSize = new Size(0, subtitle is null
+                ? UiLayout.CardHeaderNoSubHeight
+                : UiLayout.CardHeaderHeight),
         };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 54f));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         var tileColor = tile ?? Theme.PrimaryBg;
         var ink = tile is null ? Theme.Primary
             : tile == Theme.SuccessBg ? Theme.Success
             : tile == Theme.DangerBg ? Theme.Danger
             : tile == Theme.AmberBg ? Theme.Amber : Theme.Primary;
         card.Accent = ink;
-        header.Paint += (_, e) =>
+        var iconHost = new BufferedPanel
+        {
+            Width = UiLayout.CardHeaderIconTile + 14,
+            Height = UiLayout.CardHeaderIconTile + 4,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0),
+        };
+        iconHost.Paint += (_, e) =>
         {
             var g = e.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            var r = new Rectangle(0, 2, UiLayout.CardHeaderIconTile,
-                UiLayout.CardHeaderIconTile);
-            using var path = Theme.Rounded(r, 11);
+            var sc = Theme.Scale(iconHost);
+            var r = new Rectangle(0, (int)(2 * sc),
+                (int)(UiLayout.CardHeaderIconTile * sc),
+                (int)(UiLayout.CardHeaderIconTile * sc));
+            using var path = Theme.Rounded(r, (int)(11 * sc));
             using (var b = new SolidBrush(tileColor)) g.FillPath(b, path);
-            Icons.Draw(g, icon, new RectangleF(9, 11, 22, 22), ink, 1.9f);
+            Icons.Draw(g, icon,
+                new RectangleF((float)(9 * sc), (float)(11 * sc),
+                    (float)(22 * sc), (float)(22 * sc)), ink,
+                (float)(1.9 * sc));
         };
-        var heading = new Label
+        var texts = new TableLayoutPanel
         {
-            Text = title,
-            Font = Theme.Font(14f, FontStyle.Bold),
-            ForeColor = Theme.Ink,
-            AutoSize = false,
-            Size = new Size(720, UiLayout.CardHeadingHeight),
-            Anchor = AnchorStyles.Top | AnchorStyles.Left |
-                AnchorStyles.Right,
-            Location = new Point(54, subtitle is null ? 9 : 4),
+            ColumnCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Color.Transparent,
+            Margin = new Padding(0),
+            Dock = DockStyle.Fill,
         };
-        header.Controls.Add(heading);
-        header.Resize += (_, _) => heading.Width =
-            Math.Max(Theme.Px(header, 120),
-                header.Width - Theme.Px(header, 58));
+        texts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        var heading = new WrapLabel(title, 14f, bold: true)
+        { Margin = new Padding(0) };
+        texts.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        texts.Controls.Add(heading, 0, 0);
         if (subtitle is not null)
         {
-            var sub = new Label
-            {
-                Text = subtitle,
-                Font = Theme.Font(9.5f),
-                ForeColor = Theme.Muted,
-                AutoSize = false,
-                Location = new Point(54, 4 + UiLayout.CardHeadingHeight),
-                Height = UiLayout.CardSubHeight,
-                BackColor = Color.Transparent,
-            };
-            header.Resize += (_, _) => sub.Width =
-                Math.Max(Theme.Px(header, 120),
-                    header.Width - Theme.Px(header, 58));
-            header.Controls.Add(sub);
+            var sub = new WrapLabel(subtitle, 9.5f, muted: true)
+            { Margin = new Padding(0) };
+            texts.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            texts.Controls.Add(sub, 0, 1);
         }
+        header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        header.Controls.Add(iconHost, 0, 0);
+        header.Controls.Add(texts, 1, 0);
         Row(body, header);
         card.Controls.Add(body);
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1137,35 +1223,36 @@ public sealed class MainForm : Form
     /// <summary>Numbered step header (1-2-3) step cards ke liye.</summary>
     private static Panel StepHeader(int number, string title, string subtitle)
     {
-        var host = new Panel
+        var host = new TableLayoutPanel
         {
-            Height = UiLayout.StepHeaderHeight, BackColor = Color.Transparent,
-            Margin = new Padding(0, 0, 0, 6),
-        };
-        host.Controls.Add(new StepBadge
-        {
-            Number = number, Location = new Point(0, 6),
-        });
-        host.Controls.Add(new Label
-        {
-            Text = title, Font = Theme.Font(12.5f, FontStyle.Bold),
-            ForeColor = Theme.Ink, AutoSize = false,
-            Size = new Size(720, UiLayout.StepTitleHeight),
-            Anchor = AnchorStyles.Top | AnchorStyles.Left |
-                AnchorStyles.Right,
-            Location = new Point(46, 4), BackColor = Color.Transparent,
-        });
-        var sub = new Label
-        {
-            Text = subtitle, Font = Theme.Font(9.5f),
-            ForeColor = Theme.Muted, AutoSize = false,
-            Location = new Point(46, 4 + UiLayout.StepTitleHeight),
-            Height = UiLayout.StepSubHeight,
+            ColumnCount = 2,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 6),
+            MinimumSize = new Size(0, UiLayout.StepHeaderHeight),
         };
-        host.Resize += (_, _) => sub.Width = Math.Max(
-            Theme.Px(host, 120), host.Width - Theme.Px(host, 50));
-        host.Controls.Add(sub);
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46f));
+        host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        host.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        host.Controls.Add(new StepBadge { Number = number }, 0, 0);
+        var texts = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0),
+            Dock = DockStyle.Fill,
+        };
+        texts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        texts.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        texts.Controls.Add(new WrapLabel(title, 12.5f, bold: true)
+            { Margin = new Padding(0) }, 0, 0);
+        texts.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        texts.Controls.Add(new WrapLabel(subtitle, 9.5f, muted: true)
+            { Margin = new Padding(0) }, 0, 1);
+        host.Controls.Add(texts, 1, 0);
         return host;
     }
 
@@ -1218,25 +1305,66 @@ public sealed class MainForm : Form
     private void EnsureSection(string id)
     {
         if (_sections.ContainsKey(id)) return;
-        switch (id)
+        var gridStart = _responsiveGrids.Count;
+        var rowStart = _formRows.Count;
+        // Building ke dauran maujooda page saaf dikhta rahe: host
+        // layout suspend, naya page hidden banta hai, koi khali
+        // dabay/overlap paint nahi hota.
+        _sectionHost.SuspendLayout();
+        try
         {
-            case "pairing": BuildPairing(); break;
-            case "login": BuildLogin(); break;
-            case "health": BuildHealth(); break;
-            case "khyal": BuildKhyal(); break;
-            case "ijazat": BuildIjazat(); break;
-            case "security": BuildSecurity(); break;
-            case "kaam": BuildKaam(); break;
-            case "chats": BuildChats(); break;
-            case "settings": BuildSettings(); break;
-            case "log": BuildLog(); break;
-            default: return;
+            switch (id)
+            {
+                case "pairing": BuildPairing(); break;
+                case "login": BuildLogin(); break;
+                case "health": BuildHealth(); break;
+                case "khyal": BuildKhyal(); break;
+                case "ijazat": BuildIjazat(); break;
+                case "security": BuildSecurity(); break;
+                case "kaam": BuildKaam(); break;
+                case "chats": BuildChats(); break;
+                case "settings": BuildSettings(); break;
+                case "log": BuildLog(); break;
+                default: return;
+            }
+            // Baad mein bana page bhi asal DPI par scale ho.
+            if (_treeScaled && _sections.TryGetValue(id, out var panel))
+            {
+                ScaleControl(panel, _appliedScale);
+                ApplyResponsiveToNew(panel, gridStart, rowStart);
+                panel.PerformLayout();
+            }
         }
-        // Baad mein bana page bhi asal DPI par scale ho.
-        if (_treeScaled && _sections.TryGetValue(id, out var panel))
-            ScaleControl(panel, _appliedScale);
-        ApplyResponsive(force: true);
-        RefreshUi();
+        finally { _sectionHost.ResumeLayout(false); }
+    }
+
+    /// <summary>Naye bane page ke grids/form-rows ko maujooda screen
+    /// ke hisaab se bichhao — poori app ka responsive dobara chalana
+    /// purane page ko jhalka deta tha.</summary>
+    private void ApplyResponsiveToNew(Panel page, int gridStart,
+        int rowStart)
+    {
+        var scale = DeviceDpi / 96.0;
+        var r = UiLayout.ResponsiveFor(ClientSize.Width, scale);
+        for (var i = gridStart; i < _responsiveGrids.Count; i++)
+        {
+            var (grid, items, maxCols, kind) = _responsiveGrids[i];
+            var cols = kind switch
+            {
+                "tiles" => UiLayout.ColumnsFor(items.Length, r.TileColumns),
+                "quick" => UiLayout.ColumnsFor(items.Length, r.QuickColumns),
+                _ => UiLayout.ColumnsFor(items.Length, r.ButtonColumns),
+            };
+            ReflowGrid(grid, items, Math.Min(cols, maxCols));
+        }
+        for (var i = rowStart; i < _formRows.Count; i++)
+        {
+            var (row, label, controls) = _formRows[i];
+            ReflowFormRow(row, label, controls, r.FormStacked);
+        }
+        foreach (var list in AllControls(page).OfType<ListBox>())
+            list.ItemHeight = (int)Math.Round(
+                UiLayout.ListItemHeight * scale);
     }
 
     private void BuildHome()
@@ -1275,30 +1403,30 @@ public sealed class MainForm : Form
         };
         _heroDevice.Font = Theme.Font(22f, FontStyle.Bold);
         _heroDevice.ForeColor = Color.White;
-        _heroDevice.AutoSize = false;
-        _heroDevice.Size = new Size(640, UiLayout.HeroDeviceHeight);
+        _heroDevice.AutoSize = true;
+        _heroDevice.MinimumSize = new Size(0, UiLayout.HeroDeviceHeight);
         _heroDevice.Anchor = AnchorStyles.Top | AnchorStyles.Left |
             AnchorStyles.Right;
         _heroDevice.Location = new Point(128, 22);
         _heroDevice.BackColor = Color.Transparent;
         _heroOnline.Font = Theme.Font(11.5f, FontStyle.Bold);
         _heroOnline.ForeColor = Color.FromArgb(134, 239, 172);
-        _heroOnline.AutoSize = false;
-        _heroOnline.Size = new Size(640, UiLayout.HeroOnlineHeight);
+        _heroOnline.AutoSize = true;
+        _heroOnline.MinimumSize = new Size(0, UiLayout.HeroOnlineHeight);
         _heroOnline.Anchor = AnchorStyles.Top | AnchorStyles.Left |
             AnchorStyles.Right;
         _heroOnline.Location = new Point(128, 22 + UiLayout.HeroDeviceHeight);
         _heroOnline.BackColor = Color.Transparent;
         _heroMeta.Font = Theme.Font(10f);
         _heroMeta.ForeColor = Color.FromArgb(165, 200, 240);
-        _heroMeta.AutoSize = false;
-        _heroMeta.Size = new Size(640, UiLayout.HeroMetaHeight);
+        _heroMeta.AutoSize = true;
+        _heroMeta.MinimumSize = new Size(0, UiLayout.HeroMetaHeight);
         _heroMeta.Anchor = AnchorStyles.Top | AnchorStyles.Left |
             AnchorStyles.Right;
         _heroMeta.Location = new Point(128,
             22 + UiLayout.HeroDeviceHeight + UiLayout.HeroOnlineHeight);
         _heroMeta.BackColor = Color.Transparent;
-        var heroChips = new FlowLayoutPanel
+        var heroChips = new BufferedFlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
@@ -1542,7 +1670,9 @@ public sealed class MainForm : Form
     {
         Theme.StyleTextBox(box);
         box.UseSystemPasswordChar = true;
-        box.PlaceholderText = placeholder;
+        // Label pehle se bata raha hai — placeholder dohra nahi
+        // (v0.5.1 video: password placeholder dohra nazar aata tha).
+        box.PlaceholderText = "";
         var show = new CheckBox
         {
             Text = "Dikhayen",
@@ -1780,27 +1910,25 @@ public sealed class MainForm : Form
         Row(opts, _healthAutoShutdown);
         _healthInterval.Minimum = 1;
         _healthInterval.Maximum = 60;
-        _healthInterval.Value = _host.Settings.HealthAlertIntervalMinutes;
-        _healthInterval.Height = UiLayout.InputHeight;
-        _healthInterval.Font = Theme.Font(11f);
+        _healthInterval.Value = Math.Clamp(
+            _host.Settings.HealthAlertIntervalMinutes, 1, 60);
+        Theme.StyleNumber(_healthInterval);
         Row(opts, FormRow("Alerts ke darmiyan waqt (minute)",
             _healthInterval, UiLayout.NumberInputWidth));
         _healthCountdown.Minimum = 30;
         _healthCountdown.Maximum = 600;
-        _healthCountdown.Value = _host.Settings.HealthFinalCountdownSeconds;
-        _healthCountdown.Height = UiLayout.InputHeight;
-        _healthCountdown.Font = Theme.Font(11f);
+        _healthCountdown.Value = Math.Clamp(
+            _host.Settings.HealthFinalCountdownSeconds, 30, 600);
+        Theme.StyleNumber(_healthCountdown);
         Row(opts, FormRow("Aakhri countdown (second)",
             _healthCountdown, UiLayout.NumberInputWidth));
-        _healthThreshold.DropDownStyle = ComboBoxStyle.DropDownList;
         _healthThreshold.Items.AddRange(new object[]
         {
-            "critical — sirf bohat bade khatray par",
+            "Sirf bohat bade khatray par",
         });
         _healthThreshold.SelectedIndex = 0;
         _healthThreshold.Enabled = false;
-        _healthThreshold.Height = UiLayout.InputHeight;
-        _healthThreshold.Font = Theme.Font(11f);
+        Theme.StyleCombo(_healthThreshold);
         Row(opts, FormRow("Auto-shutdown kab hoga", _healthThreshold));
         var save = Primary("Health Settings Save Karo", icon: "save");
         save.Click += (_, _) => SaveSettings();
@@ -1845,9 +1973,9 @@ public sealed class MainForm : Form
             "khyal", Theme.SuccessBg);
         _careScoreValue.Font = Theme.Font(34f, FontStyle.Bold);
         _careScoreValue.ForeColor = Theme.Ink;
-        _careScoreValue.AutoSize = false;
-        _careScoreValue.Height = UiLayout.CareScoreHeight;
-        _careScoreValue.Text = "—";
+        _careScoreValue.AutoSize = true;
+        _careScoreValue.MinimumSize = new Size(0, UiLayout.CareScoreHeight);
+        _careScoreValue.Text = "Maloom nahi";
         Row(score, _careScoreValue);
         Row(score, _careScoreWords);
         Row(score, _careScoreMeta);
@@ -1904,14 +2032,12 @@ public sealed class MainForm : Form
             variant: "secondary", icon: "folder");
         browseDest.Click += (_, _) => BrowseCareBackupDestination();
         Row(backup, browseDest);
-        _careBackupSchedule.DropDownStyle = ComboBoxStyle.DropDownList;
+        Theme.StyleCombo(_careBackupSchedule);
         _careBackupSchedule.Items.AddRange(new object[]
         {
             "Rozana (har roz)", "Hafta (har haftay)",
         });
         _careBackupSchedule.SelectedIndex = 0;
-        _careBackupSchedule.Height = UiLayout.InputHeight;
-        _careBackupSchedule.Font = Theme.Font(11f);
         Row(backup, FormRow("Backup kab ho", _careBackupSchedule));
         var saveBackup = Primary("Backup Save Karo", icon: "save");
         saveBackup.Click += (_, _) => SaveCareBackup();
@@ -2152,7 +2278,7 @@ public sealed class MainForm : Form
                         System.Text.Json.JsonValueKind.Number
                 ? scoreEl.GetInt32() : (int?)null;
             var scoreWords = S(root, "scoreWords");
-            _careScoreValue.Text = score is { } sc ? sc + "/100" : "—";
+            _careScoreValue.Text = score is { } sc ? sc + "/100" : "Maloom nahi";
             SetWrap(_careScoreWords, scoreWords);
             SetWrap(_careScoreMeta,
                 "Aakhri halka check: " +
@@ -2300,7 +2426,7 @@ public sealed class MainForm : Form
         {
             // Care status na parha ja sakay to page khali nahi girna
             // chahiye; score par saaf maloom nahi.
-            _careScoreValue.Text = "—";
+            _careScoreValue.Text = "Maloom nahi";
             SetWrap(_careScoreWords, "Halat maloom nahi");
         }
     }
@@ -2791,16 +2917,14 @@ public sealed class MainForm : Form
         var perm = Card(stack, "Permission",
             "Sensitive kaam par hamesha pehle approval hoga",
             "security", Theme.AmberBg);
-        _permissionMode.DropDownStyle = ComboBoxStyle.DropDownList;
         _permissionMode.Items.AddRange(new object[]
         {
-            "ask — sensitive kaam par pehle approval",
-            "normal — sensitive kaam par phir bhi approval",
+            "Sensitive kaam par pehle approval (ask)",
+            "Sensitive kaam par phir bhi approval (normal)",
         });
         _permissionMode.SelectedIndex =
             _host.Settings.NormalizedPermissionMode == "normal" ? 1 : 0;
-        _permissionMode.Height = UiLayout.InputHeight;
-        _permissionMode.Font = Theme.Font(11f);
+        Theme.StyleCombo(_permissionMode);
         Row(perm, FormRow("Permission mode", _permissionMode));
 
         var startup = Card(stack, "Startup",
@@ -2823,7 +2947,7 @@ public sealed class MainForm : Form
         var card = Card(stack, "Kya kya hua",
             "Password ya file ka content kabhi log mein nahi aata",
             "log");
-        var chips = new FlowLayoutPanel
+        var chips = new BufferedFlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false, AutoSize = true,
@@ -2872,7 +2996,8 @@ public sealed class MainForm : Form
         _logBox.BorderStyle = BorderStyle.FixedSingle;
         _logBox.BackColor = Color.FromArgb(15, 23, 42);
         _logBox.ForeColor = Color.FromArgb(203, 225, 255);
-        _logBox.ScrollBars = ScrollBars.Vertical;
+        _logBox.WordWrap = false;
+        _logBox.ScrollBars = ScrollBars.Both;
         Row(raw, _logBox);
     }
 
@@ -2921,9 +3046,13 @@ public sealed class MainForm : Form
     /// saamne (Program ka named-event signal yahan aata hai).</summary>
     public void ShowWindowFromSecondLaunch() => ShowWindow();
 
-    private void RefreshUi()
+    /// <summary>Sirf maujooda (ya switch honay walay) page ka
+    /// bhaari refresh — har page ki lists/log har 3 second parhna
+    /// UI ko rok kar page switch blank/ghost karta tha (v0.5.1).</summary>
+    private void RefreshUi(string? forSection = null)
     {
         if (IsDisposed) return;
+        var page = forSection ?? _currentSection;
         var stopped = _host.Stop.IsStopped;
         _chipPair.SetState(_host.IsPaired ? "Pair hai" : "Pair nahi",
             _host.IsPaired);
@@ -2958,10 +3087,9 @@ public sealed class MainForm : Form
             bad: !stopped && !_host.Relay.IsConnected && _host.IsPaired);
         _heroChipLogin.SetState(loginSnap.LoggedIn
             ? "Login hai" : "Login nahi", loginSnap.LoggedIn);
-        RefreshSteps();
-        // Lazy pages: jo page bana hi nahi, us ka bhaari refresh
-        // (log parhna, care halat, task cards) startup/UI ko na rokay.
-        if (_sections.ContainsKey("chats")) RefreshChatThread();
+        if (page == "home") RefreshSteps();
+        if (page == "chats" && _sections.ContainsKey("chats"))
+            RefreshChatThread();
         _homeSummary.Text = stopped
             ? "STOP mode hai — sab remote commands band hain. Dobara ON bayein " +
               "taraf walay haray button se hoga, sirf is PC se."
@@ -2982,13 +3110,18 @@ public sealed class MainForm : Form
         foreach (var (id, toggle) in _permissionToggles)
             toggle.Checked = _host.Settings.IsPermissionEnabled(id);
         _syncingPermissions = false;
-        if (_sections.ContainsKey("ijazat"))
+        if (page == "ijazat" && _sections.ContainsKey("ijazat"))
             RefreshCustomIjazatUi();
         _healthLabel.Text = _host.Health.SummaryText();
         RefreshTiles();
-        if (_sections.ContainsKey("khyal")) RefreshCareUi();
-        if (_sections.ContainsKey("kaam")) RefreshTaskCards();
-        if (_sections.ContainsKey("log")) RefreshTimeline();
+        // Home care card + Khyal page dono ko care halat chahiye.
+        if ((page is "home" or "khyal") &&
+            _sections.ContainsKey("khyal")) RefreshCareUi();
+        else if (page == "home") RefreshHomeCareOnly();
+        if (page == "kaam" && _sections.ContainsKey("kaam"))
+            RefreshTaskCards();
+        if (page == "log" && _sections.ContainsKey("log"))
+            RefreshTimeline();
         _pairingLabel.Text = _host.IsPaired
             ? $"Pair hai: {_host.Settings.ControllerName}  (Device: {_host.Settings.DeviceName})"
             : "Abhi pair nahi hai. Relay code likhein ya direct code bana kar Muse ko dein.";
@@ -2999,89 +3132,106 @@ public sealed class MainForm : Form
             : _host.Relay.IsConnected
                 ? "PC Agent — online (session active)"
                 : "PC Agent";
-        var tail = _host.ActivityLog.ReadTail(60);
-        var text = string.Join(Environment.NewLine, tail);
-        if (_logBox.Text != text)
+        // Lists sirf apne page par, aur sirf jab data badla ho —
+        // har 3 second Clear/Add se scroll/selection udta aur rows
+        // overlap jhalakte thay (v0.5.1 video).
+        if (page == "log")
         {
-            _logBox.Text = text;
-            _logBox.SelectionStart = _logBox.Text.Length;
-            _logBox.ScrollToCaret();
+            var tail = _host.ActivityLog.ReadTail(60);
+            var text = string.Join(Environment.NewLine, tail);
+            if (_logBox.Text != text)
+            {
+                var atBottom = _logBox.SelectionStart >=
+                    _logBox.Text.Length - 2;
+                _logBox.Text = text;
+                if (atBottom)
+                {
+                    _logBox.SelectionStart = _logBox.Text.Length;
+                    _logBox.ScrollToCaret();
+                }
+            }
         }
-        _pausedTasksList.BeginUpdate();
-        _pausedTasksList.Items.Clear();
-        foreach (var t in _host.Tasks.Paused())
-            _pausedTasksList.Items.Add(
+        if (page == "kaam")
+        {
+            FillList(_pausedTasksList, _host.Tasks.Paused().Select(t =>
                 $"{t.TaskId} | {t.Title} — step {t.CurrentStepIndex + 1}/{t.Steps.Count}" +
-                $" ({t.PausedReason})");
-        if (_pausedTasksList.Items.Count == 0)
-            _pausedTasksList.Items.Add("Koi ruka hua kaam nahi hai.");
-        _pausedTasksList.EndUpdate();
-        _workspacesList.BeginUpdate();
-        _workspacesList.Items.Clear();
-        foreach (var w in _host.Workspaces.List(includeArchived: true))
-            _workspacesList.Items.Add(
-                $"{w.WorkspaceId} | {w.Name}" +
-                (w.WorkspaceId == _host.Workspaces.ActiveWorkspaceId ? "  (active)" : "") +
-                (w.Archived ? "  (archive)" : ""));
-        if (_workspacesList.Items.Count == 0)
-            _workspacesList.Items.Add("Abhi koi workspace nahi hai.");
-        _workspacesList.EndUpdate();
-        _connectorsList.BeginUpdate();
-        _connectorsList.Items.Clear();
-        foreach (var c in _host.Connectors.List())
-            _connectorsList.Items.Add(
+                $" ({t.PausedReason})").DefaultIfEmpty(
+                "Koi ruka hua kaam nahi hai."));
+            FillList(_workspacesList,
+                _host.Workspaces.List(includeArchived: true).Select(w =>
+                    $"{w.WorkspaceId} | {w.Name}" +
+                    (w.WorkspaceId == _host.Workspaces.ActiveWorkspaceId
+                        ? "  (active)" : "") +
+                    (w.Archived ? "  (archive)" : "")).DefaultIfEmpty(
+                    "Abhi koi workspace nahi hai."));
+            FillList(_connectorsList, _host.Connectors.List().Select(c =>
                 $"{c.Platform} | {c.Label} | {c.AccountLabelMasked} | " +
-                $"{c.LoginRoute} | kharcha: {c.CostTier}");
-        if (_connectorsList.Items.Count == 0)
-            _connectorsList.Items.Add("Abhi koi connector register nahi hai.");
-        _connectorsList.EndUpdate();
-        _chatsList.BeginUpdate();
-        _chatsList.Items.Clear();
-        foreach (var c in _host.Shell.ListChats())
-            _chatsList.Items.Add($"{c.ChatId} | {c.Name}" +
-                (c.IsMain ? " (main)" : ""));
-        _chatsList.EndUpdate();
-        _goalsList.BeginUpdate();
-        _goalsList.Items.Clear();
-        foreach (var g in _host.Shell.ListGoals())
-            _goalsList.Items.Add(
+                $"{c.LoginRoute} | kharcha: {c.CostTier}").DefaultIfEmpty(
+                "Abhi koi connector register nahi hai."));
+        }
+        if (page == "chats")
+        {
+            FillList(_chatsList, _host.Shell.ListChats().Select(c =>
+                $"{c.ChatId} | {c.Name}" + (c.IsMain ? " (main)" : "")));
+            FillList(_goalsList, _host.Shell.ListGoals().Select(g =>
                 $"{g.Title} — {g.CompletedCount}" +
                 (g.TotalCount > 0 ? $"/{g.TotalCount}" : "") +
                 (g.NextStep.Length > 0 ? $" | agla: {g.NextStep}" : "") +
-                (g.BlockedOn.Length > 0 ? $" | ruka: {g.BlockedOn}" : ""));
-        if (_goalsList.Items.Count == 0)
-            _goalsList.Items.Add("Abhi koi goal nahi hai.");
-        _goalsList.EndUpdate();
-        _schedulesList.BeginUpdate();
-        _schedulesList.Items.Clear();
-        foreach (var s in _host.Shell.ListSchedules())
-            _schedulesList.Items.Add(
-                $"{s.Title} — {s.Kind} {s.TimePkt} PKT");
-        if (_schedulesList.Items.Count == 0)
-            _schedulesList.Items.Add("Abhi koi schedule nahi hai.");
-        _schedulesList.EndUpdate();
-        _approvalsList.BeginUpdate();
-        _approvalsList.Items.Clear();
-        foreach (var a in _host.Shell.ListApprovals())
-            _approvalsList.Items.Add(
+                (g.BlockedOn.Length > 0 ? $" | ruka: {g.BlockedOn}" : ""))
+                .DefaultIfEmpty("Abhi koi goal nahi hai."));
+            FillList(_schedulesList, _host.Shell.ListSchedules().Select(x =>
+                $"{x.Title} — {x.Kind} {x.TimePkt} PKT").DefaultIfEmpty(
+                "Abhi koi schedule nahi hai."));
+            FillList(_approvalsList, _host.Shell.ListApprovals().Select(a =>
                 $"{a.ApprovalId} | {a.Action} — {a.Detail}" +
-                (a.Sensitive ? " (sensitive)" : ""));
-        if (_approvalsList.Items.Count == 0)
-            _approvalsList.Items.Add("Koi pending approval nahi hai.");
-        _approvalsList.EndUpdate();
-        _memoryList.BeginUpdate();
-        _memoryList.Items.Clear();
-        foreach (var m in _host.Shell.ListMemory())
-            _memoryList.Items.Add($"{m.Key}: {m.Value}");
-        _memoryList.EndUpdate();
-        var events = _host.Security.Recent(20);
-        _securityList.BeginUpdate();
-        _securityList.Items.Clear();
-        foreach (var ev in events)
-            _securityList.Items.Add(
-                $"{ev.TimePkt} [{ev.Severity}] {ev.Category}" +
-                (ev.SourceIp is null ? "" : $" IP {ev.SourceIp}") + $" — {ev.Detail}");
-        _securityList.EndUpdate();
+                (a.Sensitive ? " (sensitive)" : "")).DefaultIfEmpty(
+                "Koi pending approval nahi hai."));
+            FillList(_memoryList, _host.Shell.ListMemory().Select(m =>
+                $"{m.Key}: {m.Value}"));
+        }
+        if (page == "security")
+        {
+            // Saaf Roman Urdu khulasa, duplicate jama — raw English
+            // technical text yahan nahi (v0.5.1).
+            var lines = SecurityAlertSummary.Lines(
+                _host.Security.Recent(40));
+            FillList(_securityList, lines.Count > 0 ? lines
+                : new List<string>
+                    { "Abhi koi security alert nahi hai. PC mehfooz hai." });
+        }
+    }
+
+    /// <summary>List sirf tab dobara bharo jab items badle hon;
+    /// selection aur scroll jagah barqarar rahe.</summary>
+    private static void FillList(ListBox list, IEnumerable<string> items)
+    {
+        var next = items.ToList();
+        if (list.Items.Count == next.Count &&
+            list.Items.Cast<string>().SequenceEqual(next))
+            return;
+        var selected = list.SelectedItem as string;
+        var top = list.TopIndex;
+        list.BeginUpdate();
+        list.Items.Clear();
+        foreach (var item in next) list.Items.Add(item);
+        if (selected is not null)
+        {
+            var idx = next.IndexOf(selected);
+            if (idx >= 0) list.SelectedIndex = idx;
+        }
+        if (top >= 0 && top < list.Items.Count)
+            list.TopIndex = top;
+        list.EndUpdate();
+    }
+
+    /// <summary>Khyal page abhi bana nahi (prebuild se pehle Home):
+    /// Home care card par saaf halat, khali/kata nahi.</summary>
+    private void RefreshHomeCareOnly()
+    {
+        SetWrap(_homeCareScore, "Kul halat: Khyal page par dekhein");
+        SetWrap(_homeCareReport,
+            "Har cheez ki halat, backup aur rozana report Khyal " +
+            "page par hai.");
     }
 
     private string? CurrentChatId()
@@ -3221,21 +3371,26 @@ public sealed class MainForm : Form
                         ? local.ToString("HH:mm")
                         : local.ToString("dd/MM HH:mm");
                 }
-                entries.Add((PlainActivity.Describe(type, ok), time, ok));
+                var label = root.TryGetProperty("label", out var lb)
+                    ? lb.GetString() : null;
+                entries.Add((PlainActivity.Describe(type, ok, label),
+                    time, ok));
             }
             catch { /* kharab line chhor dein */ }
         }
         entries.Reverse(); // sab se naya kaam sab se upar
         if (entries.Count == 0)
             entries.Add(("Abhi koi kaam nahi hua", "", true));
-        for (var i = 0; i < entries.Count; i++)
+        var grouped = PlainActivity.GroupConsecutive(entries);
+        for (var i = 0; i < grouped.Count; i++)
         {
             _stepsHost.Controls.Add(new StepRow
             {
-                StepText = entries[i].Text,
-                TimeText = entries[i].Time,
-                Ok = entries[i].Ok,
-                IsLast = i == entries.Count - 1,
+                StepText = PlainActivity.WithCount(
+                    grouped[i].Text, grouped[i].Count),
+                TimeText = grouped[i].Time,
+                Ok = grouped[i].Ok,
+                IsLast = i == grouped.Count - 1,
                 Width = width,
                 Height = Theme.Px(this, UiLayout.StepRowHeight),
                 Margin = new Padding(0),
@@ -3301,7 +3456,7 @@ public sealed class MainForm : Form
             bt.Set(loginSnap.LoggedIn
                 ? UiLayout.FormatRemaining(
                     TimeSpan.FromSeconds(loginSnap.RemainingSec))
-                : "—", loginSnap.LoggedIn ? "neutral" : "warn");
+                : "Login nahi", loginSnap.LoggedIn ? "neutral" : "warn");
         if (_loginTiles.TryGetValue("email", out var et))
             et.Set(_host.Login.IsConfigured ? "Set hai" : "Set nahi",
                 _host.Login.IsConfigured ? "ok" : "warn");
@@ -3391,19 +3546,24 @@ public sealed class MainForm : Form
                 if (root.TryGetProperty("timeUtc", out var tm) &&
                     DateTimeOffset.TryParse(tm.GetString(), out var dto))
                     time = dto.ToLocalTime().ToString("HH:mm");
-                entries.Add((PlainActivity.Describe(type, ok), time, ok));
+                var label = root.TryGetProperty("label", out var lb)
+                    ? lb.GetString() : null;
+                entries.Add((PlainActivity.Describe(type, ok, label),
+                    time, ok));
             }
             catch { /* kharab line chhor dein */ }
         }
         if (entries.Count == 0)
             entries.Add(("Is filter mein abhi kuch nahi hai", "", true));
-        for (var i = 0; i < entries.Count; i++)
+        var grouped = PlainActivity.GroupConsecutive(entries);
+        for (var i = 0; i < grouped.Count; i++)
             _timelineHost.Controls.Add(new StepRow
             {
-                StepText = entries[i].Text,
-                TimeText = entries[i].Time,
-                Ok = entries[i].Ok,
-                IsLast = i == entries.Count - 1,
+                StepText = PlainActivity.WithCount(
+                    grouped[i].Text, grouped[i].Count),
+                TimeText = grouped[i].Time,
+                Ok = grouped[i].Ok,
+                IsLast = i == grouped.Count - 1,
                 Width = width,
                 Height = Theme.Px(this, UiLayout.StepRowHeight),
                 Margin = new Padding(0),

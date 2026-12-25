@@ -449,3 +449,68 @@ public static class EvidenceExporter
         return sb.ToString();
     }
 }
+
+/// <summary>
+/// Security alerts ka saaf Roman Urdu khulasa UI ke liye (v0.5.1:
+/// raw English technical text aur duplicate rows khatam). Ek jaisay
+/// alerts (category + IP) jama ho kar count ke saath aate hain; raw
+/// detail sirf evidence/raw log mein rehti hai.
+/// </summary>
+public static class SecurityAlertSummary
+{
+    public static string CategoryWords(string category) => category switch
+    {
+        "failed_pairing" => "Ghalat pairing code ki koshish roki gayi",
+        "unknown_device" => "Anjaan device ne jurne ki koshish ki, reject kar diya",
+        "auth_failure" => "Ghalat pehchan wala command roka gaya",
+        "suspicious_process_heuristic" =>
+            "Ek mashkook app nazar aayi (pakka saboot nahi)",
+        "ip_blocked" => "Hamla-awar ka IP block kar diya gaya",
+        "login_local_only" => "Bahir se login ki koshish roki gayi",
+        "paired" => "Muse is PC se jur gaya",
+        "unpaired" => "Pairing khatam kar di gayi",
+        "permission_changed" => "Ijazat badli gayi",
+        "transport_error" => "Rabtay mein rukawat aayi",
+        "schedule_due" => "Schedule wala kaam waqt par aaya",
+        "proactive_checkin" => "Check-in report bheji gayi",
+        _ when category.StartsWith("health_") => "PC health ka record bana",
+        _ when category.StartsWith("care_") => "PC ke khyal ka record bana",
+        _ when category.Contains("fail") || category.Contains("error") =>
+            "Ek kaam nahi ho saka, record bana liya gaya",
+        _ => "Ek security record bana liya gaya",
+    };
+
+    public static string SeverityWords(string severity) => severity switch
+    {
+        "high" => "khatra",
+        "medium" => "dhyan dein",
+        _ => "maloomat",
+    };
+
+    /// <summary>Duplicate jama karke saaf lines, naya sab se upar.</summary>
+    public static List<string> Lines(IEnumerable<SecurityEvent> events)
+    {
+        var order = new List<string>();
+        var groups = new Dictionary<string,
+            (SecurityEvent Latest, int Count)>();
+        foreach (var ev in events)
+        {
+            var key = ev.Category + "|" + (ev.SourceIp ?? "");
+            if (groups.TryGetValue(key, out var g))
+                groups[key] = (g.Latest, g.Count + 1);
+            else
+            {
+                groups[key] = (ev, 1);
+                order.Add(key);
+            }
+        }
+        return order.Select(key =>
+        {
+            var (ev, count) = groups[key];
+            var line = $"{ev.TimePkt} — {CategoryWords(ev.Category)}" +
+                $" ({SeverityWords(ev.Severity)})" +
+                (ev.SourceIp is null ? "" : $" — IP {ev.SourceIp}");
+            return count > 1 ? line + $"  (×{count})" : line;
+        }).ToList();
+    }
+}

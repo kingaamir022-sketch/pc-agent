@@ -153,9 +153,29 @@ public sealed class ShellManager
             Seed("completion_rule",
                 "Shuru kiya gaya approved kaam complete hoga; login expiry " +
                 "sirf naya kaam rokegi, chal raha kaam nahi");
-            Seed("health_alerts",
+            // v0.5.1 stale-text fix: purani seed (serious par shutdown)
+            // maujooda rule se badal do — shutdown sirf bohat bade
+            // khatray par, baaki har masla solve hoga. User ki apni
+            // badli hui value ko haath nahi lagana.
+            var healthEntry = doc.Memory.FirstOrDefault(
+                m => m.Key == "health_alerts");
+            const string oldHealthSeed =
                 "Serious kharabi par 3 alerts, jawab na mile to mehfooz " +
-                "auto-shutdown; boot par pehle problem solve, phir resume");
+                "auto-shutdown; boot par pehle problem solve, phir resume";
+            const string newHealthSeed =
+                "Masla mile to agent pehle khud solve karegi; PC sirf " +
+                "bohat bade khatray par 3 alerts ke baad band hoga; " +
+                "boot par pehle problem solve, phir ruka kaam resume";
+            if (healthEntry is null)
+                Seed("health_alerts", newHealthSeed);
+            else if (healthEntry.Value == oldHealthSeed)
+            {
+                healthEntry.Value = newHealthSeed;
+                healthEntry.UpdatedAtUtc = NowUtc;
+            }
+            Seed("login_rule",
+                "Login sirf app mein Gmail+password se hota hai; " +
+                "password chat mein kabhi nahi likhna");
             Seed("voice_rule",
                 "Voice sirf aam kaam; security/sensitive kaam chat + fresh login se");
         });

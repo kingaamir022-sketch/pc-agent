@@ -113,6 +113,47 @@ internal static class Theme
                 TextFormatFlags.EndEllipsis);
         };
     }
+    /// <summary>Dropdown: text bayein se kata nahi (v0.5.1 video:
+    /// Settings dropdown ka text left se kata tha) — owner-draw
+    /// padding ke saath, height font ke hisaab se.</summary>
+    public static void StyleCombo(ComboBox combo)
+    {
+        combo.DropDownStyle = ComboBoxStyle.DropDownList;
+        combo.Font = Font(11f);
+        combo.Height = UiLayout.InputHeight;
+        combo.IntegralHeight = false;
+        combo.ItemHeight = Math.Max(1, Px(combo, UiLayout.InputHeight - 8));
+        combo.DrawMode = DrawMode.OwnerDrawFixed;
+        combo.FlatStyle = FlatStyle.Flat;
+        combo.BackColor = Color.White;
+        combo.ForeColor = Ink;
+        combo.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0) return;
+            var selected = (e.State & DrawItemState.Selected) != 0;
+            using (var bg = new SolidBrush(selected ? PrimaryBg : Color.White))
+                e.Graphics.FillRectangle(bg, e.Bounds);
+            TextRenderer.DrawText(e.Graphics,
+                combo.Items[e.Index]?.ToString() ?? "", combo.Font,
+                new Rectangle(e.Bounds.X + Px(combo, 12), e.Bounds.Y,
+                    Math.Max(10, e.Bounds.Width - Px(combo, 20)),
+                    e.Bounds.Height),
+                Ink,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis);
+        };
+    }
+
+    /// <summary>Number box: value saaf center mein, khali/kata nahi.</summary>
+    public static void StyleNumber(NumericUpDown box)
+    {
+        box.Font = Font(11f);
+        box.Height = UiLayout.InputHeight;
+        box.TextAlign = HorizontalAlignment.Center;
+        box.BorderStyle = BorderStyle.FixedSingle;
+        box.BackColor = Color.White;
+        box.ForeColor = Ink;
+    }
 }
 
 /// <summary>Primary action button: rounded, centered text, hover/press states.</summary>
@@ -223,6 +264,10 @@ internal sealed class PageHero : Panel
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+            Math.Max(Height, Theme.Px(this, UiLayout.PageHeroHeight)));
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -285,6 +330,17 @@ internal sealed class CardPanel : Panel
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        var pad = Math.Max(Padding.Left,
+            Theme.Px(this, UiLayout.CardPadding));
+        var width = proposedSize.Width > 0 ? proposedSize.Width : Width;
+        if (Controls.Count == 0) return new Size(width, pad * 2);
+        var inner = Controls[0].GetPreferredSize(
+            new Size(Math.Max(40, width - pad * 2), 0));
+        return new Size(width, inner.Height + pad * 2);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -340,6 +396,15 @@ internal sealed class ChipLabel : Label
         Invalidate();
     }
 
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        var scale = DeviceDpi / 96f;
+        return new Size(
+            TextRenderer.MeasureText(Text, Font).Width +
+                (int)(38 * scale),
+            UiLayout.MinTextHeightPx(9.5, scale, padLogical: 12));
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -389,6 +454,9 @@ internal sealed class NavButton : Button
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(proposedSize.Width > 0 ? proposedSize.Width : Width, Height);
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -466,7 +534,18 @@ internal sealed class WrapLabel : Label
             new Size(width, int.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
         Height = Math.Max(measured.Height, Font.Height) +
-            Theme.Px(this, 8);
+            Theme.Px(this, 10);
+    }
+
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        var width = proposedSize.Width > 40 ? proposedSize.Width
+            : Width > 40 ? Width : 320;
+        var measured = TextRenderer.MeasureText(Text, Font,
+            new Size(width, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+        return new Size(width,
+            Math.Max(measured.Height, Font.Height) + Theme.Px(this, 10));
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -503,6 +582,11 @@ internal sealed class ActionCardButton : Button
     protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
     protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
     protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+            Math.Max(Height, Theme.Px(this,
+                UiLayout.QuickActionCardHeight)));
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -562,6 +646,10 @@ internal sealed class StepRow : Panel
         DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
+
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+            Math.Max(Height, Theme.Px(this, UiLayout.StepRowHeight)));
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -676,7 +764,7 @@ internal sealed class StatusTile : Panel
 {
     public string IconKind { get; set; } = "info";
     public string TileLabel { get; set; } = "";
-    public string Value { get; set; } = "—";
+    public string Value { get; set; } = "Maloom nahi";
     public string Detail { get; set; } = "";
     public string UserAction { get; set; } = "";
     /// <summary>ok (hara) | warn (peela) | bad (laal) |
@@ -695,9 +783,21 @@ internal sealed class StatusTile : Panel
     public void Set(string value, string state, string detail = "",
         string userAction = "")
     {
-        Value = value; State = state;
+        // Khali/"—" kabhi nahi: saaf "Maloom nahi" (v0.5.1 video).
+        Value = UiLayout.TileValueOrUnknown(value);
+        State = Value == "Maloom nahi" && state == "neutral"
+            ? "unknown" : state;
         Detail = detail; UserAction = userAction;
         Invalidate();
+    }
+
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        var logical = Detail.Length > 0 || UserAction.Length > 0
+            ? UiLayout.CareTileHeight : UiLayout.StatusTileHeight;
+        return new Size(
+            proposedSize.Width > 0 ? proposedSize.Width : Width,
+            Math.Max(Height, Theme.Px(this, logical)));
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -751,7 +851,7 @@ internal sealed class StatusTile : Panel
         g.FillEllipse(dot, Width - 26 * sc, 20 * sc, 9 * sc, 9 * sc);
         var textW = Width - (int)(32 * sc);
         var valueH = UiLayout.MinTextHeightPx(13, sc, lines: 2);
-        var detailH = UiLayout.MinTextHeightPx(9.5, sc, lines: 3);
+        var detailH = UiLayout.MinTextHeightPx(9.5, sc, lines: UiLayout.TileDetailLines);
         TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
             new Rectangle((int)(16 * sc), (int)(62 * sc), textW,
                 valueH), Theme.Ink,
@@ -790,6 +890,10 @@ internal sealed class ToggleSwitch : CheckBox
         DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
+
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+            Math.Max(Height, Theme.Px(this, UiLayout.ToggleHeight)));
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -866,6 +970,10 @@ internal sealed class TaskCard : Panel
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
 
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+            Math.Max(Height, Theme.Px(this, UiLayout.TaskCardHeight)));
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -938,6 +1046,11 @@ internal sealed class FilterChip : Button
         AutoSize = false;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(Math.Max(Width, TextRenderer.MeasureText(Text, Font).Width +
+                Theme.Px(this, 36)),
+            Math.Max(Height, Theme.Px(this, UiLayout.FilterChipHeight)));
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -958,6 +1071,19 @@ internal sealed class FilterChip : Button
 internal sealed class BufferedPanel : Panel
 {
     public BufferedPanel()
+    {
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw, true);
+    }
+}
+
+/// <summary>Double-buffered flow host: scroll par rows ghost/overlap
+/// nahi karte (v0.5.1 video: Activity rows scroll par overlap).</summary>
+internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel
+{
+    public BufferedFlowLayoutPanel()
     {
         DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint |

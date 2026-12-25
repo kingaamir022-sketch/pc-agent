@@ -786,15 +786,15 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     Assert(!recent[0].Ok && recent[0].PlainText.Contains("nahi ho saka"),
         recent[0].PlainText);
     Assert(recent[1].PlainText.Contains("health"), recent[1].PlainText);
-    Assert(recent[2].Ok && recent[2].PlainText.Contains("App kholi"),
+    Assert(recent[2].Ok && recent[2].PlainText.Contains("Chrome khola"),
         recent[2].PlainText);
     Assert(recent.All(r => r.TimeUtc.Length > 0 && r.TimePkt.Contains("PKT")));
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.5.0)", () =>
+Test("version: assembly version comes from /VERSION (0.5.1)", () =>
 {
-    AssertEq("0.5.0", AppVersion.Current);
+    AssertEq("0.5.1", AppVersion.Current);
 });
 
 
@@ -2548,7 +2548,7 @@ Test("ui: palette contrast (dark sidebar, light content, readable ink)", () =>
 
 Test("ui: professional polish constants (nav 44, radius, type scale)", () =>
 {
-    AssertEq(48, UiLayout.NavItemHeight);
+    AssertEq(40, UiLayout.NavItemHeight);
     AssertEq(10, UiLayout.ButtonRadius);
     Assert(UiLayout.PageTitlePt >= 20 && UiLayout.PageTitlePt <= 22);
     Assert(UiLayout.CardTitlePt >= 13 && UiLayout.CardTitlePt <= 14);
@@ -2798,7 +2798,7 @@ Test("ui: text height math har scaling par kata nahi (v0.4.1 video)", () =>
     }
     // Brand: title+sub brand panel ke andar, sidebar width mein
     // logo + text dono fit (video mein sirf "PC" nazar aata tha).
-    Assert(UiLayout.BrandTitleHeight + UiLayout.BrandSubHeight + 24 <=
+    Assert(UiLayout.BrandTitleHeight + UiLayout.BrandSubHeight + 12 <=
         UiLayout.BrandHeight, "brand text panel ke andar");
     Assert(84 + 150 <= UiLayout.SidebarWidth,
         "brand logo+text sidebar mein fit");
@@ -2817,12 +2817,12 @@ Test("ui: text height math har scaling par kata nahi (v0.4.1 video)", () =>
     Assert(UiLayout.HeroDeviceHeight + UiLayout.HeroOnlineHeight +
         UiLayout.HeroMetaHeight + UiLayout.ChipHeight + 40 <=
         UiLayout.HeroCardHeight, "hero sab fit");
-    // Care tile: value(2) + detail(3) + action(2) tile ke andar.
+    // Care tile: value(2) + detail(4) + action(2) tile ke andar.
     foreach (var scale in new[] { 1.0, 1.5, 1.75 })
     {
         var need = (int)Math.Ceiling(62 * scale) +
             UiLayout.MinTextHeightPx(13, scale, lines: 2) +
-            UiLayout.MinTextHeightPx(9.5, scale, lines: 3) +
+            UiLayout.MinTextHeightPx(9.5, scale, lines: UiLayout.TileDetailLines) +
             UiLayout.MinTextHeightPx(9.5, scale, lines: 2) +
             (int)Math.Ceiling(16 * scale);
         Assert((int)Math.Ceiling(UiLayout.CareTileHeight * scale) >= need,
@@ -3414,6 +3414,196 @@ Test("startup: splash pehle, lazy pages, relay boot-check se pehle", () =>
 });
 
 // ---------- run ----------
+
+
+// ---------- v0.5.1 complete video-analysis fix round ----------
+
+Test("ui v0.5.1: sidebar 11 items bina scroll fit 1080p har scaling", () =>
+{
+    // User video: 1920x1080 150% par nav scroll, Activity Log STOP
+    // button se kata/overlap. Ab har scaling par sab fit.
+    foreach (var (heightPx, scale) in new[]
+             { (1040, 1.0), (1040, 1.25), (1016, 1.5), (1040, 1.75),
+               (900, 1.25), (860, 1.5) })
+    {
+        var fit = UiLayout.SidebarFit(heightPx, scale, itemCount: 11);
+        Assert(fit.AllFit,
+            $"sidebar fit {heightPx}px @{scale}: nav {fit.NavItemHeight}");
+        Assert(fit.NavItemHeight >= 30,
+            $"nav item parhna asaan {heightPx}@{scale}");
+        // Nav text (10.5pt) item height ke andar.
+        Assert(fit.NavItemHeight * scale >=
+            UiLayout.MinTextHeightPx(10.5, scale),
+            $"nav text fit @{scale}");
+        // STOP/ON alag saaf jagah, bottom ke andar.
+        Assert(fit.StopHeight >= 48 && fit.ReenableHeight >= 44);
+        Assert(24 + fit.StopHeight + 8 + fit.ReenableHeight + 8 +
+            fit.HintHeight <= fit.BottomHeight, "bottom fit");
+    }
+    // Compact (icon-only) mein hint nahi, phir bhi fit.
+    Assert(UiLayout.SidebarFit(1016, 1.5, 11, compact: true).AllFit);
+});
+
+Test("ui v0.5.1: har page card/tile/header height math 150% par", () =>
+{
+    // Har page ke card heading+subtitle, hero, tiles — 150% par
+    // scaled height font min-height se kam nahi (kata nahi).
+    foreach (var scale in new[] { 1.0, 1.25, 1.5, 1.75 })
+    {
+        Assert(UiLayout.CardHeaderHeight * scale >=
+            UiLayout.MinTextHeightPx(14, scale) +
+            UiLayout.MinTextHeightPx(9.5, scale),
+            $"card header @{scale}");
+        Assert(UiLayout.CardHeaderNoSubHeight * scale >=
+            UiLayout.MinTextHeightPx(14, scale), $"card no-sub @{scale}");
+        Assert(UiLayout.PageHeroHeight * scale >=
+            18 * scale + UiLayout.MinTextHeightPx(17, scale) +
+            UiLayout.MinTextHeightPx(10.5, scale),
+            $"page hero @{scale}");
+        Assert(UiLayout.StatusTileHeight * scale >=
+            14 * scale + UiLayout.MinTextHeightPx(8.5, scale) +
+            UiLayout.MinTextHeightPx(13, scale),
+            $"status tile @{scale}");
+        Assert(UiLayout.CareTileHeight * scale >=
+            UiLayout.TileTextTop * scale +
+            UiLayout.MinTextHeightPx(13, scale, lines: 2) +
+            UiLayout.MinTextHeightPx(9.5, scale,
+                lines: UiLayout.TileDetailLines) +
+            UiLayout.MinTextHeightPx(9.5, scale, lines: 2) +
+            16 * scale, $"care tile @{scale}");
+        Assert(UiLayout.HeaderHeight * scale >=
+            UiLayout.MinTextHeightPx(21, scale) +
+            UiLayout.MinTextHeightPx(10, scale) + 20 * scale,
+            $"header @{scale}");
+        Assert(UiLayout.CareScoreHeight * scale >=
+            UiLayout.MinTextHeightPx(34, scale), $"care score @{scale}");
+        Assert(UiLayout.InputHeight * scale >=
+            UiLayout.MinTextHeightPx(11, scale), $"input @{scale}");
+        Assert(UiLayout.ListItemHeight * scale >=
+            UiLayout.MinTextHeightPx(10.5, scale), $"list row @{scale}");
+    }
+    // Tile value khali/"—" kabhi nahi, saaf "Maloom nahi".
+    AssertEq("Maloom nahi", UiLayout.TileValueOrUnknown(null));
+    AssertEq("Maloom nahi", UiLayout.TileValueOrUnknown(""));
+    AssertEq("Maloom nahi", UiLayout.TileValueOrUnknown("—"));
+    AssertEq("94/100", UiLayout.TileValueOrUnknown(" 94/100 "));
+});
+
+Test("ui v0.5.1: page-switch prebuild tartib mukammal, dohra nahi", () =>
+{
+    // Click par page banana hi blank/ghost ki jad tha: saaray pages
+    // background prebuild tartib mein, har ek sirf ek dafa, Home
+    // pehle se bana hota hai is liye list mein nahi.
+    var expected = new[]
+    {
+        "pairing", "login", "health", "khyal", "ijazat", "security",
+        "kaam", "chats", "settings", "log",
+    };
+    AssertEq(expected.Length, UiLayout.PrebuildOrder.Length);
+    Assert(expected.All(id => UiLayout.PrebuildOrder.Contains(id)));
+    AssertEq(UiLayout.PrebuildOrder.Length,
+        UiLayout.PrebuildOrder.Distinct().Count());
+    Assert(!UiLayout.PrebuildOrder.Contains("home"));
+    // Jo user pehle kholta hai (Ijazat/Khyal) woh sab se pehle.
+    AssertEq("ijazat", UiLayout.PrebuildOrder[0]);
+    AssertEq("khyal", UiLayout.PrebuildOrder[1]);
+});
+
+Test("activity v0.5.1: recent work mein asal kaam ka naam", () =>
+{
+    AssertEq("CapCut khola",
+        PlainActivity.Describe("app.open", true, "CapCut"));
+    AssertEq("Video 12 edit karo",
+        PlainActivity.Describe("shell.run", true, "Video 12 edit karo"));
+    AssertEq("PC par command chalayi",
+        PlainActivity.Describe("shell.run", true, null));
+    Assert(PlainActivity.Describe("app.open", false, "Chrome")
+        .Contains("nahi ho saka"));
+    // Duplicate lagataar entries jama, count ke saath.
+    var grouped = PlainActivity.GroupConsecutive(new[]
+    {
+        ("Halat check ki", "10:00", true),
+        ("Halat check ki", "10:01", true),
+        ("CapCut khola", "10:02", true),
+        ("Halat check ki", "10:03", true),
+    });
+    AssertEq(3, grouped.Count);
+    AssertEq(2, grouped[0].Count);
+    AssertEq("Halat check ki  (×2)",
+        PlainActivity.WithCount(grouped[0].Text, grouped[0].Count));
+});
+
+TestAsync("activity v0.5.1: label log mein mehfooz, script kabhi nahi",
+    async () =>
+{
+    var logPath = Path.Combine(TempDir("label"), "activity.jsonl");
+    var log = new ActivityLog(logPath);
+    var (dispatcher, _, _) = MakeDispatcher(log: log);
+    await dispatcher.DispatchAsync(CommandObj.Create("app.open",
+        new { target = "CapCut" }));
+    await dispatcher.DispatchAsync(CommandObj.Create("shell.run",
+        new { shell = "powershell", script = "echo SECRET123" }));
+    var content = File.ReadAllText(logPath);
+    Assert(content.Contains("CapCut"), content);
+    Assert(!content.Contains("SECRET123"), "script log mein nahi");
+    var recent = log.RecentWork(5);
+    Assert(recent.Any(r => r.PlainText == "CapCut khola"),
+        string.Join(";", recent.Select(r => r.PlainText)));
+    // Fast tail: bari file mein bhi aakhri lines sahi.
+    for (var i = 0; i < 500; i++)
+        log.Append("id" + i, "status.ping", true, null, 1);
+    var tail = log.ReadTail(5);
+    AssertEq(5, tail.Length);
+    Assert(tail[^1].Contains("id499"), tail[^1]);
+});
+
+Test("security v0.5.1: alerts Roman Urdu khulasa, duplicate jama", () =>
+{
+    var monitor = new SecurityMonitor(new SecurityLog(null));
+    monitor.UnknownDevice("203.0.113.9", "stranger");
+    monitor.UnknownDevice("203.0.113.9", "stranger");
+    monitor.FailedPairing("198.51.100.7", "raw english detail here");
+    var lines = SecurityAlertSummary.Lines(monitor.Recent(10));
+    AssertEq(2, lines.Count);
+    Assert(lines.Any(l => l.Contains("Anjaan device") &&
+        l.Contains("(×2)") && l.Contains("203.0.113.9")),
+        string.Join(";", lines));
+    Assert(lines.All(l => !l.Contains("raw english")),
+        "raw English detail UI mein nahi");
+    Assert(lines.All(l => !l.Contains("unknown_device") &&
+        !l.Contains("failed_pairing")), "category code UI mein nahi");
+});
+
+Test("shell v0.5.1: purani health seed maujooda rule se badli", () =>
+{
+    var dir = TempDir("shellseed");
+    var store = new ProtectedJsonStore<ShellStoreDocument>(
+        Path.Combine(dir, "shell.json"));
+    // Purani seed wali halat bana kar manager kholo (migration).
+    store.Save(new ShellStoreDocument
+    {
+        Memory = new List<ShellMemoryEntry>
+        {
+            new()
+            {
+                Key = "health_alerts",
+                Value = "Serious kharabi par 3 alerts, jawab na mile " +
+                    "to mehfooz auto-shutdown; boot par pehle problem " +
+                    "solve, phir resume",
+            },
+            new() { Key = "meri_marzii", Value = "user ki apni value" },
+        },
+    });
+    var shell = new ShellManager(store, dir);
+    var memory = shell.ListMemory();
+    var health = memory.First(m => m.Key == "health_alerts").Value;
+    Assert(health.Contains("bohat bade khatray"), health);
+    Assert(!health.Contains("Serious kharabi"), health);
+    Assert(memory.Any(m => m.Key == "login_rule" &&
+        m.Value.Contains("Gmail+password")), "login rule seed");
+    AssertEq("user ki apni value",
+        memory.First(m => m.Key == "meri_marzii").Value);
+});
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)

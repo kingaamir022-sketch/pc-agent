@@ -251,8 +251,33 @@ public sealed class CommandDispatcher
         result.DurationMs = sw.ElapsedMilliseconds;
         _opt.Log?.Append(id, type, result.Ok, result.Error?.Code,
             result.DurationMs, category,
-            CommandOrigins.Name(CommandOrigins.Parse(command?.Origin)));
+            CommandOrigins.Name(CommandOrigins.Parse(command?.Origin)),
+            SafeWorkLabel(command, type));
         return result;
+    }
+
+    /// <summary>Recent-work ke liye asal kaam ka mehfooz naam:
+    /// bound task ka title, ya app.open ka app naam, ya task.create
+    /// ka title. Script/text/password/file content KABHI label nahi
+    /// banta — sirf yahi teen mehfooz jagahen.</summary>
+    private string? SafeWorkLabel(CommandObj? command, string type)
+    {
+        try
+        {
+            if (command is null ||
+                command.Params.ValueKind != JsonValueKind.Object)
+                return null;
+            if (OptString(command.Params, "taskId") is { } tid &&
+                _opt.Tasks.Get(tid)?.Title is { Length: > 0 } title)
+                return title;
+            return type switch
+            {
+                "app.open" => OptString(command.Params, "target"),
+                "task.create" => OptString(command.Params, "title"),
+                _ => null,
+            };
+        }
+        catch { return null; }
     }
 
     private async Task<ResultObj> DispatchInnerAsync(CommandObj command, string id,

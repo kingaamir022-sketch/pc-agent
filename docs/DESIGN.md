@@ -219,3 +219,25 @@ toggle ke baghair. Mockup `docs/mockups/11-ijazat.png`.
 Startup: splash pehle foran, sirf Home pehle banta hai baaki pages
 lazy, relay health check ka intezar nahi karta, doosri double-click
 par maujooda window saamne, timing `startup.log` mein.
+
+## v0.5.1 — complete video-analysis fix (2026-12-24)
+
+User video (v0.5.0, 1920x1080, 150%) frame-by-frame: page click par
+header purana, nav selection dair se, content safed/gray khali dabay,
+kai second baad page, purana+neya overlap. Fix: saaray pages splash
+ke baad background mein ek-ek karke pehle se tayyar
+(`UiLayout.PrebuildOrder`, Ijazat/Khyal pehle); click par nav
+selection + header foran paint, purana page saaf dikhta rehta hai
+jab tak naya tayyar na ho, phir data+layout ke baad visibility ek
+saath badal kar usi frame mein poora paint — beech ki khali/overlap
+halat kabhi nazar nahi. Refresh sirf maujooda page ka, lists sirf
+data badle par, activity log ki sirf aakhri lines parhi jati hain.
+Card heading/subtitle aur step header WrapLabel (height font se),
+har custom control ki preferred height scaled, tile value khali/"—"
+ki jagah saaf "Maloom nahi", Khyal score AutoSize. Sidebar fit
+hisaab (`UiLayout.SidebarFit`): 11 nav items 1080p par har scaling
+(100–175%) bina scroll fit, STOP/ON alag saaf. Home hamesha upar se
+khulta hai, recent work mein asal kaam ka naam (task title/app naam,
+script kabhi nahi), duplicate rows jama count ke saath, security
+alerts Roman Urdu khulasa, purani health seed maujooda rule se
+badli, dropdown/number/password placeholder fit.

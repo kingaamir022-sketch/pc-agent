@@ -31,7 +31,7 @@ public static class UiLayout
     public const int DefaultWindowWidth = 1280;
     public const int DefaultWindowHeight = 820;
     public const int HeaderHeight = 96;
-    public const int NavItemHeight = 48;
+    public const int NavItemHeight = 40;
     public const int NavIconSize = 20;
     public const int ButtonRadius = 10;
     public const int CardRadius = 14;
@@ -43,7 +43,7 @@ public static class UiLayout
     public const double CompactPageTitlePt = 17;
     public const double MinBodyPt = 10; // parhna asaan, is se chhota nahi
     public const int PrimaryButtonHeight = 52;
-    public const int StopButtonHeight = 68;
+    public const int StopButtonHeight = 56;
     // World-reference patterns (2026-12-24, patterns only — no copied
     // art/branding): TeamViewer/RustDesk-style device identity hero card
     // first on Home, one clear primary action, uncrowded; ChatGPT/Claude
@@ -110,21 +110,21 @@ public static class UiLayout
     // tests har scaling (100/125/150/175%) par yahi assert karte hain.
     public const int HeaderTitleHeight = 46;      // 21pt
     public const int HeaderSubtitleHeight = 26;   // 10pt
-    public const int BrandHeight = 112;
+    public const int BrandHeight = 88;
     public const int BrandTitleHeight = 42;       // 18pt
     public const int BrandSubHeight = 24;         // 9.5pt
-    public const int SidebarHintHeight = 48;      // 9pt x 2 lines
-    public const int SidebarBottomHeight = 196;
-    public const int SidebarBottomCompactHeight = 168;
-    public const int CardHeaderHeight = 66;
-    public const int CardHeaderNoSubHeight = 52;
-    public const int CardHeadingHeight = 34;      // 14pt
-    public const int CardSubHeight = 26;          // 9.5pt
+    public const int SidebarHintHeight = 24;      // 9pt x 1 line
+    public const int SidebarBottomHeight = 164;
+    public const int SidebarBottomCompactHeight = 140;
+    public const int CardHeaderHeight = 76;
+    public const int CardHeaderNoSubHeight = 56;
+    public const int CardHeadingHeight = 38;      // 14pt
+    public const int CardSubHeight = 30;          // 9.5pt
     public const int HeroDeviceHeight = 50;       // 22pt
     public const int HeroOnlineHeight = 30;       // 11.5pt
     public const int HeroMetaHeight = 28;         // 10pt
     public const int ChipHeight = 32;             // 9.5pt
-    public const int CareTileHeight = 244;
+    public const int CareTileHeight = 268;
     public const int FilterChipHeight = 38;       // 10pt
     public const int ToggleHeight = 44;           // 11pt
     public const int ListItemHeight = 36;         // 10.5pt
@@ -149,7 +149,7 @@ public static class UiLayout
         ("header subtitle", 10, HeaderSubtitleHeight, 1),
         ("brand title", 18, BrandTitleHeight, 1),
         ("brand sub", 9.5, BrandSubHeight, 1),
-        ("sidebar hint", 9, SidebarHintHeight, 2),
+        ("sidebar hint", 9, SidebarHintHeight, 1),
         ("nav item", 10.5, NavItemHeight, 1),
         ("chip", 9.5, ChipHeight, 1),
         ("card heading", 14, CardHeadingHeight, 1),
@@ -178,6 +178,62 @@ public static class UiLayout
         ("direct code", 24, DirectCodeHeight, 1),
         ("composer", 11, ComposerHeight, 2),
     };
+
+    // v0.5.1 video fix: tile ke andar text ki jagah font line-height
+    // se banti hai; value khali/"—" ho to saaf "Maloom nahi".
+    public const int TileTextTop = 62;
+    public const int TileDetailLines = 4;
+    public static string TileValueOrUnknown(string? value) =>
+        string.IsNullOrWhiteSpace(value) || value.Trim() == "—"
+            ? "Maloom nahi" : value.Trim();
+
+    /// <summary>Pages pehle se background mein tayyar honay ki
+    /// tartib (jo user pehle kholta hai woh pehle): click par page
+    /// banana hi ghost/blank ki jad tha (v0.5.0 video, 7 second).</summary>
+    public static readonly string[] PrebuildOrder =
+    {
+        "ijazat", "khyal", "login", "health", "security", "kaam",
+        "chats", "settings", "pairing", "log",
+    };
+
+    /// <summary>Sidebar fit hisaab (logical px): 11 nav items bina
+    /// scroll fit hon (1080p 150% par bhi), STOP/ON hamesha alag
+    /// saaf jagah par. Window chhoti ho to nav item chhota hota hai,
+    /// 30 se kam nahi (us se neeche scroll majboori hai).</summary>
+    public readonly record struct SidebarFitLayout(
+        int BrandHeight, int NavItemHeight, int NavMargin,
+        int BottomHeight, int StopHeight, int ReenableHeight,
+        int HintHeight, bool AllFit);
+
+    public static SidebarFitLayout SidebarFit(int clientHeightPx,
+        double dpiScale, int itemCount = 11, bool compact = false)
+    {
+        var scale = Math.Clamp(dpiScale, 0.75, 3.0);
+        var budget = clientHeightPx / scale;
+        var brand = BrandHeight;
+        var hint = compact ? 0 : SidebarHintHeight;
+        var stop = StopButtonHeight;
+        var reenable = PrimaryButtonHeight;
+        // Bohat zyada scaling / chhoti height: brand+bottom compact
+        // ho jate hain taake 11 nav items phir bhi bina scroll fit
+        // hon (175% par bhi Activity Log kata nahi).
+        if (budget < 660)
+        {
+            brand = 64;
+            hint = 0;
+            stop = 48;
+            reenable = 44;
+        }
+        // Bottom padding 8+16, button margins 8+8.
+        var bottom = 24 + stop + 8 + reenable + 8 + hint;
+        var navAvail = budget - brand - bottom - 12; // nav top padding
+        var perItem = itemCount > 0 ? navAvail / itemCount : 44;
+        var nav = (int)Math.Clamp(Math.Floor(perItem) - 2, 30, 44);
+        var allFit = brand + bottom + 12 +
+            itemCount * (nav + 2) <= budget + 0.5;
+        return new SidebarFitLayout(brand, nav, 1, bottom, stop,
+            reenable, hint, allFit);
+    }
 
     /// <summary>Har page ka hero: (id, icon, gradient-from, gradient-to).
     /// Home ka hero device card hai, baaki pages par yah banner aata hai.</summary>
@@ -575,4 +631,50 @@ public static class PlainActivity
         };
         return ok ? what : what + " — nahi ho saka";
     }
+
+    /// <summary>Asal kaam ke naam ke saath (v0.5.1: Home par sirf
+    /// "PC par command chalayi" generic nahi, asal kaam nazar aaye).
+    /// Label sirf mehfooz jagah se aata hai (task title / app naam),
+    /// script/password/file content kabhi nahi.</summary>
+    public static string Describe(string type, bool ok, string? label)
+    {
+        var clean = (label ?? "").Trim();
+        if (clean.Length == 0) return Describe(type, ok);
+        if (clean.Length > 80) clean = clean[..80].TrimEnd() + "…";
+        var what = type switch
+        {
+            "app.open" => char.ToUpperInvariant(clean[0]) + clean[1..] + " khola",
+            "shell.run" => clean,
+            "task.create" => "Naya kaam shuru kiya: " + clean,
+            "task.resume" => "Ruka kaam wahin se shuru kiya: " + clean,
+            "task.complete" => "Kaam complete kiya: " + clean,
+            "task.pause" => "Kaam roka: " + clean,
+            "task.checkpoint" => "Kaam ki progress save ki: " + clean,
+            _ => Describe(type, true) + ": " + clean,
+        };
+        return ok ? what : what + " — nahi ho saka";
+    }
+
+    /// <summary>Ek jaisi lagataar entries jama karo (list mein
+    /// dohra overlap/spam nahi): (text, time, ok, count).</summary>
+    public static List<(string Text, string Time, bool Ok, int Count)>
+        GroupConsecutive(
+            IEnumerable<(string Text, string Time, bool Ok)> entries)
+    {
+        var grouped = new List<(string, string, bool, int)>();
+        foreach (var e in entries)
+        {
+            if (grouped.Count > 0 &&
+                grouped[^1].Item1 == e.Text &&
+                grouped[^1].Item3 == e.Ok)
+                grouped[^1] = (e.Text, grouped[^1].Item2, e.Ok,
+                    grouped[^1].Item4 + 1);
+            else
+                grouped.Add((e.Text, e.Time, e.Ok, 1));
+        }
+        return grouped;
+    }
+
+    public static string WithCount(string text, int count) =>
+        count > 1 ? $"{text}  (×{count})" : text;
 }
