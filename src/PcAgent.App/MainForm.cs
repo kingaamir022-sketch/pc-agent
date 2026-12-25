@@ -132,13 +132,18 @@ public sealed class MainForm : Form
         _host = host;
         Text = "PC Agent — apne PC ka control";
         Icon = Logo.CreateIcon(64);
+        // v0.3.1 DPI fix: design 96 DPI par hai, yah PEHLE set karna
+        // lazmi hai warna AutoScale current DPI ko hi design samajh
+        // kar kuch scale nahi karta (sidebar tang, font bara — user
+        // screenshot). Ab har logical size scaling se barhta hai.
+        AutoScaleDimensions = new SizeF(96f, 96f);
+        AutoScaleMode = AutoScaleMode.Dpi;
         Width = UiLayout.DefaultWindowWidth;
         Height = UiLayout.DefaultWindowHeight;
         MinimumSize = new Size(UiLayout.MinWindowWidth, UiLayout.MinWindowHeight);
         Font = Theme.Font(11f);
         BackColor = Theme.ContentBg;
         StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
 
         Controls.Add(BuildContent());
         Controls.Add(BuildSidebar());
@@ -228,7 +233,9 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Left,
             Width = UiLayout.SidebarWidth,
+            BackColor = Theme.SidebarTop,
         };
+        sidebar.Resize += (_, _) => sidebar.Invalidate(true);
         sidebar.Paint += (_, e) =>
         {
             using var grad = new LinearGradientBrush(sidebar.ClientRectangle,
@@ -250,8 +257,9 @@ public sealed class MainForm : Form
             Text = "PC Agent",
             Font = Theme.Font(18f, FontStyle.Bold),
             ForeColor = Color.White,
-            AutoSize = true,
-            Location = new Point(84, 24),
+            AutoSize = false,
+            Size = new Size(UiLayout.SidebarWidth - 96, 34),
+            Location = new Point(84, 22),
             BackColor = Color.Transparent,
         };
         var sub = new Label
@@ -259,8 +267,9 @@ public sealed class MainForm : Form
             Text = "apne PC ka control",
             Font = Theme.Font(9.5f),
             ForeColor = Color.FromArgb(165, 200, 240),
-            AutoSize = true,
-            Location = new Point(86, 54),
+            AutoSize = false,
+            Size = new Size(UiLayout.SidebarWidth - 96, 22),
+            Location = new Point(86, 58),
             BackColor = Color.Transparent,
         };
         brand.Controls.Add(logo);
@@ -273,7 +282,7 @@ public sealed class MainForm : Form
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Padding = new Padding(0, 12, 0, 0),
+            Padding = new Padding(12, 12, 12, 0),
         };
         foreach (var (id, icon, label) in NavItems)
         {
@@ -335,42 +344,61 @@ public sealed class MainForm : Form
     {
         var content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.ContentBg };
 
-        var header = new Panel
+        var header = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = UiLayout.HeaderHeight + 18,
+            Height = UiLayout.HeaderHeight + 24,
             BackColor = Color.White,
-            Padding = new Padding(UiLayout.ContentPadding, 14, UiLayout.ContentPadding, 10),
+            ColumnCount = 2,
+            Padding = new Padding(UiLayout.ContentPadding, 12,
+                UiLayout.ContentPadding, 10),
         };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.Paint += (_, e) =>
         {
             using var pen = new Pen(Theme.CardBorder);
             e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
         };
+        // Title/subtitle apni rows mein — fixed Y overlap khatam.
+        var titles = new TableLayoutPanel
+        {
+            ColumnCount = 1, Dock = DockStyle.Fill,
+            BackColor = Color.Transparent, Margin = new Padding(0),
+        };
+        titles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        titles.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        titles.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _sectionTitle.Font = Theme.Font(21f, FontStyle.Bold);
         _sectionTitle.ForeColor = Theme.Ink;
-        _sectionTitle.AutoSize = true;
-        _sectionTitle.Location = new Point(UiLayout.ContentPadding, 14);
-        header.Controls.Add(_sectionTitle);
+        _sectionTitle.AutoSize = false;
+        _sectionTitle.Height = 38;
+        _sectionTitle.Dock = DockStyle.Fill;
+        _sectionTitle.Margin = new Padding(0);
         _sectionSubtitle.Font = Theme.Font(10f);
         _sectionSubtitle.ForeColor = Theme.Muted;
-        _sectionSubtitle.AutoSize = true;
-        _sectionSubtitle.Location = new Point(UiLayout.ContentPadding + 2, 52);
-        header.Controls.Add(_sectionSubtitle);
+        _sectionSubtitle.AutoSize = false;
+        _sectionSubtitle.Height = 22;
+        _sectionSubtitle.Dock = DockStyle.Fill;
+        _sectionSubtitle.Margin = new Padding(2, 0, 0, 0);
+        titles.Controls.Add(_sectionTitle, 0, 0);
+        titles.Controls.Add(_sectionSubtitle, 0, 1);
         var chips = new FlowLayoutPanel
         {
-            Dock = DockStyle.Right,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Color.Transparent,
-            Padding = new Padding(0, 12, 0, 0),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Margin = new Padding(16, 14, 0, 0),
         };
         chips.Controls.Add(_chipPair);
         chips.Controls.Add(_chipRelay);
         chips.Controls.Add(_chipLogin);
         chips.Controls.Add(_chipStop);
-        header.Controls.Add(chips);
+        header.Controls.Add(titles, 0, 0);
+        header.Controls.Add(chips, 1, 0);
 
         // Update banner (hidden until an update is found)
         _updateBanner.Dock = DockStyle.Top;
@@ -435,12 +463,17 @@ public sealed class MainForm : Form
             Padding = new Padding(UiLayout.ContentPadding, 24, UiLayout.ContentPadding, 24),
             Visible = false,
         };
+        // v0.3.1: Dock=Top => stack hamesha page ki poori chauraai
+        // leta hai. Purana AutoSize+manual Width stack ko ~200px par
+        // sikod deta tha (user screenshot mein saaray card katay).
         var stack = new TableLayoutPanel
         {
             ColumnCount = 1,
+            Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Color.Transparent,
+            Margin = new Padding(0),
         };
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         page.Controls.Add(stack);
@@ -460,21 +493,21 @@ public sealed class MainForm : Form
         }
         void Fit()
         {
-            var avail = page.ClientSize.Width - page.Padding.Horizontal;
-            if (avail > 200)
-            {
-                var w = UiLayout.CenteredContentWidth(avail);
-                stack.Width = w;
-                stack.Location = new Point(
-                    page.Padding.Left + Math.Max(0, (avail - w) / 2),
-                    page.Padding.Top);
-            }
-            foreach (var label in page.Controls.OfType<Control>()
-                         .SelectMany(AllControls).OfType<WrapLabel>())
-            {
-                var cardW = stack.Width - UiLayout.CardPadding * 2;
-                if (cardW > 200) label.FitWidth(cardW);
-            }
+            // Bohat chauri window par content cap tak centered (page
+            // padding barha kar); aam width par poori jagah istemal.
+            var scale = DeviceDpi / 96.0;
+            var capPx = (int)Math.Round(UiLayout.ContentMaxWidth * scale);
+            var padPx = (int)Math.Round(UiLayout.ContentPadding * scale);
+            var side = Math.Max(padPx,
+                (page.ClientSize.Width - capPx) / 2);
+            var top = (int)Math.Round(24 * scale);
+            if (page.Padding.Left != side || page.Padding.Top != top)
+                page.Padding = new Padding(side, top, side, top);
+            var cardW = stack.Width -
+                (int)Math.Round(UiLayout.CardPadding * 2 * scale);
+            if (cardW > 200)
+                foreach (var label in AllControls(page).OfType<WrapLabel>())
+                    label.FitWidth(cardW);
         }
         page.Resize += (_, _) => Fit();
         page.VisibleChanged += (_, _) => { if (page.Visible) Fit(); };
@@ -534,7 +567,10 @@ public sealed class MainForm : Form
             Text = title,
             Font = Theme.Font(14f, FontStyle.Bold),
             ForeColor = Theme.Ink,
-            AutoSize = true,
+            AutoSize = false,
+            Size = new Size(720, 28),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                AnchorStyles.Right,
             Location = new Point(54, subtitle is null ? 9 : 2),
             BackColor = Color.Transparent,
         };
@@ -569,6 +605,7 @@ public sealed class MainForm : Form
     {
         var grid = new TableLayoutPanel
         {
+            Dock = DockStyle.Top,
             ColumnCount = tiles.Length,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -598,6 +635,7 @@ public sealed class MainForm : Form
     {
         var row = new TableLayoutPanel
         {
+            Dock = DockStyle.Top,
             ColumnCount = 2,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -628,6 +666,7 @@ public sealed class MainForm : Form
     {
         var row = new TableLayoutPanel
         {
+            Dock = DockStyle.Top,
             ColumnCount = buttons.Length,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -678,7 +717,10 @@ public sealed class MainForm : Form
         host.Controls.Add(new Label
         {
             Text = title, Font = Theme.Font(12.5f, FontStyle.Bold),
-            ForeColor = Theme.Ink, AutoSize = true,
+            ForeColor = Theme.Ink, AutoSize = false,
+            Size = new Size(720, 26),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left |
+                AnchorStyles.Right,
             Location = new Point(46, 4), BackColor = Color.Transparent,
         });
         var sub = new Label
@@ -695,7 +737,8 @@ public sealed class MainForm : Form
 
     private static void Row(TableLayoutPanel body, Control control)
     {
-        control.Dock = DockStyle.Fill;
+        control.Dock = control is TableLayoutPanel or FlowLayoutPanel
+            ? DockStyle.Top : DockStyle.Fill;
         body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         body.Controls.Add(control);
     }
@@ -761,6 +804,7 @@ public sealed class MainForm : Form
         {
             var g = e.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            Theme.Erase(g, hero);
             var rect = new Rectangle(0, 0, hero.Width - 2, hero.Height - 2);
             using var path = Theme.Rounded(rect, UiLayout.CardRadius);
             using var grad = new System.Drawing.Drawing2D.LinearGradientBrush(
@@ -778,17 +822,26 @@ public sealed class MainForm : Form
         };
         _heroDevice.Font = Theme.Font(22f, FontStyle.Bold);
         _heroDevice.ForeColor = Color.White;
-        _heroDevice.AutoSize = true;
+        _heroDevice.AutoSize = false;
+        _heroDevice.Size = new Size(640, 38);
+        _heroDevice.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+            AnchorStyles.Right;
         _heroDevice.Location = new Point(128, 26);
         _heroDevice.BackColor = Color.Transparent;
         _heroOnline.Font = Theme.Font(11.5f, FontStyle.Bold);
         _heroOnline.ForeColor = Color.FromArgb(134, 239, 172);
-        _heroOnline.AutoSize = true;
+        _heroOnline.AutoSize = false;
+        _heroOnline.Size = new Size(640, 26);
+        _heroOnline.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+            AnchorStyles.Right;
         _heroOnline.Location = new Point(128, 66);
         _heroOnline.BackColor = Color.Transparent;
         _heroMeta.Font = Theme.Font(10f);
         _heroMeta.ForeColor = Color.FromArgb(165, 200, 240);
-        _heroMeta.AutoSize = true;
+        _heroMeta.AutoSize = false;
+        _heroMeta.Size = new Size(640, 24);
+        _heroMeta.Anchor = AnchorStyles.Top | AnchorStyles.Left |
+            AnchorStyles.Right;
         _heroMeta.Location = new Point(128, 92);
         _heroMeta.BackColor = Color.Transparent;
         var heroChips = new FlowLayoutPanel
@@ -825,6 +878,7 @@ public sealed class MainForm : Form
             "capcut");
         var grid = new TableLayoutPanel
         {
+            Dock = DockStyle.Top,
             ColumnCount = UiLayout.QuickActionColumns,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,

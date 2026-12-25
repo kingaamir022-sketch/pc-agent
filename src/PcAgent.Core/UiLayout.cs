@@ -8,13 +8,13 @@ namespace PcAgent.Core;
 /// </summary>
 public static class UiLayout
 {
-    public const int SidebarWidth = 236;
+    public const int SidebarWidth = 260;
     public const int ContentPadding = 28;
     public const int CardPadding = 20;
-    public const int MinWindowWidth = 980;
-    public const int MinWindowHeight = 660;
-    public const int DefaultWindowWidth = 1180;
-    public const int DefaultWindowHeight = 780;
+    public const int MinWindowWidth = 1080;
+    public const int MinWindowHeight = 700;
+    public const int DefaultWindowWidth = 1280;
+    public const int DefaultWindowHeight = 820;
     public const int HeaderHeight = 68;
     public const int NavItemHeight = 44;
     public const int NavIconSize = 20;
@@ -44,7 +44,7 @@ public static class UiLayout
     // Content-side best design (2026-12-24, sidebar unchanged): content
     // column capped + centered so cards never stretch absurdly wide,
     // icon-tile card headers, status tiles, button hierarchy, switches.
-    public const int ContentMaxWidth = 880;
+    public const int ContentMaxWidth = 1280;
     public const int InputHeight = 40;
     public const int CardHeaderIconTile = 40;
     public const int StatusTileHeight = 84;
@@ -178,9 +178,53 @@ public static class UiLayout
         return $"{Math.Max(1, (int)left.TotalSeconds)} second baqi";
     }
 
-    /// <summary>Content column width: capped, kabhi absurd chaura nahi.</summary>
-    public static int CenteredContentWidth(int available) =>
-        Math.Max(320, Math.Min(available, ContentMaxWidth));
+    /// <summary>Content column width (physical px): available se kabhi
+    /// zyada nahi (squeeze/cutoff nahi), bohat chauri screen par cap
+    /// tak centered. v0.3.1: purana Math.Max(320,...) tang jagah par
+    /// bhi 320 force karta tha aur stack AutoSize se ~200px sikud
+    /// jata tha — dono khatam.</summary>
+    public static int CenteredContentWidth(int available, double dpiScale = 1.0)
+    {
+        if (available <= 0) return 0;
+        var cap = (int)Math.Round(ContentMaxWidth * Math.Max(1.0, dpiScale));
+        return Math.Min(available, cap);
+    }
+
+    /// <summary>Ek window size + DPI par poora layout hisaab (physical
+    /// px). WinForms AutoScale logical sizes ko dpiScale se barhata hai;
+    /// yah math tests mein pin hai ke sidebar/nav/content/card kabhi
+    /// overlap ya cutoff na hon.</summary>
+    public readonly record struct LayoutMath(
+        int SidebarPx, int NavButtonPx, int NavLabelPx,
+        int ContentAvailPx, int StackPx, int StackXPx,
+        int CardInnerPx, int QuickCardPx);
+
+    public static LayoutMath LayoutFor(int clientWidth, double dpiScale)
+    {
+        var scale = Math.Max(1.0, dpiScale);
+        int S(int logical) => (int)Math.Round(logical * scale);
+        var sidebar = S(SidebarWidth);
+        var navButton = sidebar - S(24);
+        // NavButton paint: icon x16 w20, text x48, right margin 8.
+        var navLabel = navButton - S(56);
+        var avail = Math.Max(0, clientWidth - sidebar - S(ContentPadding * 2));
+        var stack = CenteredContentWidth(avail, scale);
+        var stackX = sidebar + S(ContentPadding) +
+            Math.Max(0, (avail - stack) / 2);
+        var cardInner = Math.Max(0, stack - S(CardPadding * 2));
+        var quick = Math.Max(0, (cardInner - S(12)) / QuickActionColumns);
+        return new LayoutMath(sidebar, navButton, navLabel, avail,
+            stack, stackX, cardInner, quick);
+    }
+
+    /// <summary>Nav label ka takhmeena text width (10.5pt bold Segoe UI,
+    /// ~7.4 logical px/char) — label jagah se chhota rehna chahiye.</summary>
+    public static int NavLabelTextPx(string label, double dpiScale) =>
+        (int)Math.Ceiling(label.Length * 7.4 * Math.Max(1.0, dpiScale));
+
+    public static bool NavLabelFits(string label, double dpiScale) =>
+        NavLabelTextPx(label, dpiScale) <=
+            LayoutFor(int.MaxValue / 4, dpiScale).NavLabelPx;
 
     /// <summary>Home quick actions: (id, label, subtitle, icon, command).
     /// Every one runs through the existing local dispatcher path — no

@@ -778,9 +778,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.3.0)", () =>
+Test("version: assembly version comes from /VERSION (0.3.1)", () =>
 {
-    AssertEq("0.3.0", AppVersion.Current);
+    AssertEq("0.3.1", AppVersion.Current);
 });
 
 
@@ -2599,11 +2599,41 @@ Test("ui: chat composer + bubbles (user right, assistant left)", () =>
 Test("ui: content best design (max-width, tiles, hierarchy, switches)", () =>
 {
     // Content column capped + centered, sidebar untouched width
-    Assert(UiLayout.ContentMaxWidth is >= 760 and <= 960);
+    Assert(UiLayout.ContentMaxWidth is >= 1100 and <= 1400);
     AssertEq(UiLayout.ContentMaxWidth,
         UiLayout.CenteredContentWidth(2000));
     AssertEq(700, UiLayout.CenteredContentWidth(700));
-    AssertEq(236, UiLayout.SidebarWidth);
+    // v0.3.1 layout matrix: har scaling x window par sidebar/nav/
+    // content/card overlap ya cutoff nahi (user screenshot regression).
+    foreach (var scale in new[] { 1.0, 1.25, 1.5 })
+    foreach (var logicalW in new[] { 1080, 1180, 1280, 1400, 1920 })
+    {
+        var clientW = (int)(logicalW * scale);
+        var m = UiLayout.LayoutFor(clientW, scale);
+        AssertEq((int)Math.Round(260 * scale), m.SidebarPx);
+        Assert(m.NavButtonPx <= m.SidebarPx - (int)Math.Round(24 * scale),
+            $"nav button sidebar ke andar {logicalW}@{scale}");
+        Assert(m.StackPx <= m.ContentAvailPx,
+            $"stack avail se zyada nahi {logicalW}@{scale}");
+        Assert(m.StackPx >= Math.Min(m.ContentAvailPx,
+            (int)Math.Round(700 * scale)),
+            $"stack sikda hua nahi {logicalW}@{scale}: {m.StackPx}");
+        Assert(m.StackXPx + m.StackPx <= clientW,
+            $"stack right cutoff nahi {logicalW}@{scale}");
+        Assert(m.CardInnerPx >= (int)Math.Round(600 * scale),
+            $"card inner usable {logicalW}@{scale}: {m.CardInnerPx}");
+        Assert(m.QuickCardPx >= (int)Math.Round(280 * scale),
+            $"quick card usable {logicalW}@{scale}: {m.QuickCardPx}");
+        foreach (var label in new[]
+                 { "Home", "Pairing", "Login", "PC Health", "Security",
+                   "Kaam", "Chats", "Settings", "Activity Log" })
+            Assert(UiLayout.NavLabelFits(label, scale),
+                $"nav label fit {label}@{scale}");
+    }
+    // Tang jagah par bhi available se zyada width kabhi nahi.
+    AssertEq(200, UiLayout.CenteredContentWidth(200));
+    AssertEq(0, UiLayout.CenteredContentWidth(0));
+    AssertEq(260, UiLayout.SidebarWidth);
     AssertEq(40, UiLayout.InputHeight);
     AssertEq(20, UiLayout.CardPadding);
     // Har page ki subtitle hai

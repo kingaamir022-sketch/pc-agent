@@ -34,6 +34,23 @@ internal static class Theme
     public static Font Font(float size, FontStyle style = FontStyle.Regular) =>
         new("Segoe UI", size, style);
 
+    /// <summary>Parent chain mein pehla opaque BackColor. Transparent
+    /// parent par erase na karne se purani paint (dohra nav text, sab
+    /// nav neelay) reh jati thi — v0.3.1 fix ki jad yahi hai.</summary>
+    public static Color EffectiveBackColor(Control control)
+    {
+        for (var c = control.Parent; c is not null; c = c.Parent)
+            if (c.BackColor != Color.Transparent) return c.BackColor;
+        return ContentBg;
+    }
+
+    public static void Erase(Graphics g, Control control)
+    {
+        using var bg = new SolidBrush(EffectiveBackColor(control));
+        g.FillRectangle(bg, control.ClientRectangle);
+    }
+
+
     public static GraphicsPath Rounded(Rectangle r, int radius)
     {
         var path = new GraphicsPath();
@@ -112,6 +129,7 @@ internal sealed class RoundedButton : Button
         Margin = new Padding(0, 4, 0, 8); // 8px grid
         TextAlign = ContentAlignment.MiddleCenter;
         UseVisualStyleBackColor = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -124,9 +142,7 @@ internal sealed class RoundedButton : Button
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         // Paint parent background first so rounded corners blend.
-        if (Parent is not null)
-            using (var bg = new SolidBrush(Parent.BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+        Theme.Erase(g, this);
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         // Button hierarchy: primary/success solid, secondary white+border,
         // danger light-red outline (secondary weight), ghost text-only.
@@ -184,15 +200,14 @@ internal sealed class PageHero : Panel
         Height = UiLayout.PageHeroHeight;
         Margin = new Padding(0, 0, 0, 16);
         DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (Parent is not null)
-            using (var bg = new SolidBrush(Parent.BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+        Theme.Erase(g, this);
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
         using (var grad = new LinearGradientBrush(rect, _from, _to, 25f))
@@ -239,15 +254,14 @@ internal sealed class CardPanel : Panel
         Padding = new Padding(UiLayout.CardPadding);
         Margin = new Padding(0, 0, 0, 16);
         DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (Parent is not null)
-            using (var bg = new SolidBrush(Parent.BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+        Theme.Erase(g, this);
         var shadow = new Rectangle(0, 2, Width - 1, Height - 2);
         using (var sp = Theme.Rounded(shadow, UiLayout.CardRadius))
         using (var sb = new SolidBrush(Color.FromArgb(18, 15, 35, 66)))
@@ -280,6 +294,7 @@ internal sealed class ChipLabel : Label
         TextAlign = ContentAlignment.MiddleCenter;
         Margin = new Padding(0, 0, 8, 0);
         DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     public void SetState(string text, bool ok, bool bad = false)
@@ -299,9 +314,7 @@ internal sealed class ChipLabel : Label
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (Parent is not null)
-            using (var bg = new SolidBrush(Parent.BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+        Theme.Erase(g, this);
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         using var path = Theme.Rounded(rect, Height / 2);
         using (var brush = new SolidBrush(ChipFill)) g.FillPath(brush, path);
@@ -333,8 +346,9 @@ internal sealed class NavButton : Button
         Font = Theme.Font(10.5f, FontStyle.Bold);
         Height = UiLayout.NavItemHeight;
         Cursor = Cursors.Hand;
-        Margin = new Padding(12, 2, 12, 2);
+        Margin = new Padding(0, 2, 0, 2);
         UseVisualStyleBackColor = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -344,7 +358,17 @@ internal sealed class NavButton : Button
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        // Sidebar gradient shows through: paint nothing opaque behind.
+        // Pehle poora erase sidebar gradient ke usi hisse se — warna
+        // purana selected neela + dohra text reh jata hai (v0.3.0
+        // user screenshot: saaray nav neelay, label overlap).
+        var offsetY = Top + (Parent?.Top ?? 0);
+        var sideH = Math.Max(Height,
+            Parent?.Parent?.ClientSize.Height ?? Height);
+        using (var grad = new LinearGradientBrush(
+                   new Rectangle(0, -offsetY, Width, sideH),
+                   Theme.SidebarTop, Theme.SidebarBottom,
+                   LinearGradientMode.Vertical))
+            g.FillRectangle(grad, ClientRectangle);
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         if (Selected || _hover)
         {
@@ -384,6 +408,7 @@ internal sealed class WrapLabel : Label
         ForeColor = muted ? Theme.Muted : Theme.Ink;
         AutoSize = false;
         Margin = new Padding(0, 0, 0, 8);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     public void FitWidth(int width)
@@ -398,6 +423,7 @@ internal sealed class WrapLabel : Label
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        Theme.Erase(e.Graphics, this);
         TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor,
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl |
             TextFormatFlags.Top | TextFormatFlags.Left);
@@ -422,6 +448,7 @@ internal sealed class ActionCardButton : Button
         Margin = new Padding(0, 0, 12, 12);
         UseVisualStyleBackColor = false;
         Font = Theme.Font(12f, FontStyle.Bold);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -433,9 +460,7 @@ internal sealed class ActionCardButton : Button
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (Parent is not null)
-            using (var bg = new SolidBrush(Parent.BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+        Theme.Erase(g, this);
         var rect = new Rectangle(0, 0, Width - 2, Height - 2);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
         using (var brush = new SolidBrush(!Enabled
@@ -478,12 +503,14 @@ internal sealed class StepRow : Panel
         BackColor = Color.Transparent;
         Margin = new Padding(0);
         DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Erase(g, this);
         if (!IsLast)
             using (var pen = new Pen(Theme.CardBorder, 2f))
                 g.DrawLine(pen, 13, 30, 13, Height);
@@ -521,6 +548,7 @@ internal sealed class ChatBubble : Panel
         BackColor = Color.Transparent;
         Margin = new Padding(0, 0, 0, 10);
         DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     public void FitWidth(int hostWidth)
@@ -546,6 +574,7 @@ internal sealed class ChatBubble : Panel
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Erase(g, this);
         if (_bubble.Width <= 0) return;
         var mine = UiLayout.BubbleOnRight(Role);
         using var path = Theme.Rounded(_bubble, UiLayout.BubbleRadius);
@@ -585,6 +614,7 @@ internal sealed class StatusTile : Panel
         BackColor = Color.Transparent;
         Margin = new Padding(0, 0, 12, 12);
         DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     public void Set(string value, string state)
@@ -596,9 +626,7 @@ internal sealed class StatusTile : Panel
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (Parent is not null)
-            using (var bg = new SolidBrush(Parent.BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+        Theme.Erase(g, this);
         var (tileBg, ink) = State switch
         {
             "ok" => (Theme.SuccessBg, Theme.Success),
@@ -640,15 +668,14 @@ internal sealed class ToggleSwitch : CheckBox
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 4, 0, 8);
         DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (Parent is not null)
-            using (var bg = new SolidBrush(Parent.BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+        Theme.Erase(g, this);
         var track = new Rectangle(0, (Height - UiLayout.ToggleSwitchHeight) / 2,
             UiLayout.ToggleSwitchWidth, UiLayout.ToggleSwitchHeight);
         using var path = Theme.Rounded(track, UiLayout.ToggleSwitchHeight / 2);
@@ -677,6 +704,7 @@ internal sealed class StepBadge : Panel
         Size = new Size(34, 34);
         BackColor = Color.Transparent;
         DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -706,6 +734,7 @@ internal sealed class TaskCard : Panel
         Margin = new Padding(0, 0, 0, 10);
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -715,9 +744,7 @@ internal sealed class TaskCard : Panel
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (Parent is not null)
-            using (var bg = new SolidBrush(Parent.BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+        Theme.Erase(g, this);
         var rect = new Rectangle(0, 0, Width - 2, Height - 2);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
         using (var brush = new SolidBrush(SelectedCard
@@ -772,14 +799,13 @@ internal sealed class FilterChip : Button
         Margin = new Padding(0, 0, 8, 8);
         UseVisualStyleBackColor = false;
         AutoSize = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (Parent is not null)
-            using (var bg = new SolidBrush(Parent.BackColor))
-                g.FillRectangle(bg, ClientRectangle);
+        Theme.Erase(g, this);
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         using var path = Theme.Rounded(rect, Height / 2);
         using (var brush = new SolidBrush(Active

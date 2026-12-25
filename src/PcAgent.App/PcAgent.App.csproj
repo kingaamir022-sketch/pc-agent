@@ -3,6 +3,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <!-- Allows compiling on Linux; the app itself only RUNS on Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <RootNamespace>PcAgent.App</RootNamespace>
