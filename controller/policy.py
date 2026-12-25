@@ -144,13 +144,13 @@ _CATEGORY_TEXT: dict[str, tuple[str, str, str]] = {
     ),
     "voice_security_refused": (
         "Voice commands may do normal work only. Security/sensitive work "
-        "(delete, kill process, power, block IP, security settings, pairing/"
-        "settings changes) is refused on voice even with approval, because "
-        "a voice can be imitated.",
+        "(delete, kill process, power, block IP, backup run, security "
+        "settings, pairing/settings changes) is refused on voice even with "
+        "approval, because a voice can be imitated.",
         "Voice command par sirf aam kaam hoga. Security/sensitive kaam "
-        "(delete, process band, power, IP block, security settings, "
-        "pairing/settings change) voice par mana hai, approval ke saath bhi, "
-        "kyun ke awaz ki nakal ho sakti hai.",
+        "(delete, process band, power, IP block, backup chalana, security "
+        "settings, pairing/settings change) voice par mana hai, approval "
+        "ke saath bhi, kyun ke awaz ki nakal ho sakti hai.",
         "Type it in chat instead. Chat/voice work also needs the Gmail "
         "login inside the PC Agent app on the PC (password only in the "
         "app, never in chat).",
@@ -165,13 +165,16 @@ _CATEGORY_TEXT: dict[str, tuple[str, str, str]] = {
         "change it / request a fresh code and do not use the old one.",
     ),
     "local_only": (
-        "Pairing, settings and the Gmail + password login can only be "
-        "done locally in the PC Agent app. The password never travels "
-        "through chat, the controller or the relay.",
-        "Pairing, settings aur Gmail + password login sirf PC par app ke "
-        "andar se ho sakta hai. Password chat/controller/relay par kabhi "
-        "nahi jata.",
-        "Open the PC Agent app on the PC and do it there.",
+        "Pairing, settings, backup folder/destination choice and the "
+        "Gmail + password login can only be done locally in the PC Agent "
+        "app. The password never travels through chat, the controller or "
+        "the relay, and care.backupConfigure is never sent remotely.",
+        "Pairing, settings, backup ke folder/jagah ka chunao aur Gmail + "
+        "password login sirf PC par app ke andar se ho sakta hai. Password "
+        "chat/controller/relay par kabhi nahi jata, aur "
+        "care.backupConfigure remote kabhi nahi bheja jata.",
+        "Open the PC Agent app on the PC and do it there (backup ke liye "
+        "Khyal page par folder chunein).",
     ),
     "account_login_by_agent": (
         "The agent never logs any Gmail/account in anywhere. Login is "
@@ -508,12 +511,15 @@ def _collect_strings(value, out: list[str]) -> None:
 # entered ONLY by the user in the app/website, never in chat/commands.
 
 _SENSITIVE_TYPES = {
-    "file.delete", "process.kill", "security.blockIp",
+    "file.delete", "process.kill", "security.blockIp", "care.backupRun",
     "power.lock", "power.sleep", "power.restart", "power.shutdown",
 }
+# Lowercase prefixes: check_secret_in_chat lowercases the type first.
+# care.backupconfigure = backup folder/destination chunao, LOCAL-ONLY:
+# user khud app ke Khyal page par chunta hai, controller se kabhi nahi.
 _LOCAL_ONLY_PREFIXES = ("settings.", "pairing.", "session.", "otp.",
                         "login.", "health.settings", "shell.memoryset",
-                        "shell.proactiveconfigure")
+                        "shell.proactiveconfigure", "care.backupconfigure")
 _DESTRUCTIVE_SHELL = [re.compile(p, re.IGNORECASE) for p in (
     r"Remove-Item[^\n]*-Recurse",
     r"\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r",
@@ -547,6 +553,11 @@ def check_voice(command_type: str | None, params: dict | None) -> PolicyDecision
     # shutdown on voice is refused (voice rule).
     if ctype in ("health.alertAck", "health.repairApprove",
                  "shell.approvalApprove", "shell.approvalDeny"):
+        return _refusal("voice_security_refused", ctype)
+    # Care ("har cheez ka khyal"): voice halat/report pooch sakti hai
+    # (care.status/check/report/folderReport), lekin backup chalana ya
+    # backup set karna voice par mana hai (agent bhi yahi enforce karta).
+    if ctype in ("care.backupRun", "care.backupConfigure"):
         return _refusal("voice_security_refused", ctype)
     if ctype == "shell.scheduleCreate" and params and (
             params.get("sensitive") or

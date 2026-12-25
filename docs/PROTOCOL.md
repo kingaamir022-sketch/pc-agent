@@ -471,3 +471,99 @@ with the cost warning + free/local alternative; with no connectorId,
 the free/local connector is selected by default. Purchase/upgrade/
 subscribe text is refused (`zero_cost_purchase_refused`); no purchase
 command type exists.
+
+## 12. Care guardian — "har cheez ka khyal" (v0.4.0, 2026-12-24)
+
+User rule: "yah meri har ek chiz ka khyal rakhy chahy kuch bi". Care
+dashboard har cheez ki halat ek jagah (Khyal page) dikhata hai, waqt
+par khud check karta hai, masla mile to pehle khud safe tareeqay se
+solve karta hai, approval wala kaam approval queue mein dalta hai,
+aham folders ki backup halat rakhta hai, aur roz subah "PC ka khyal"
+report deta hai. Shutdown care kabhi nahi karta — woh sirf health
+monitor ka extreme-danger rule hai (section 10). Mana-kaam policy
+(section 4) waisi hi lagu hai.
+
+Schedule (agent khud, host tick har minute):
+- **Halka check har ghante**, **gehra check roz** (24 ghante). Gehra
+  check bhaari signals bhi parhta hai (Windows Update pending/restart,
+  driver maslay/purane driver, temp/Recycle Bin size, Defender scan
+  age); halka check health sensors + startup bojh + internet waghera.
+- **Roz subah report:** 06:00 PKT ke baad pehli dafa "PC ka khyal"
+  report banti hai (kul halat, kya theek hai, agent ne khud kya solve
+  kiya, aap ko kya karna hai, kya maloom nahi).
+- **Backup schedule par** (rozana/hafta, neeche dekhein).
+- **STOP par auto care band:** halka/gehra check, backup aur report
+  sab ruk jate hain; sirf halat dikhti hai (`care.status` STOP par
+  bhi chalti hai). Dobara ON karne par khyal phir shuru hota hai.
+
+Tiles aur score:
+- Har cheez ek tile: temperature, disk (jagah + SMART), RAM/CPU,
+  battery, Defender/Firewall, Windows Update, drivers, startup bojh,
+  internet, crashes, disk safai (temp/Recycle Bin), backup, kaam ki
+  hifazat (checkpoint/crash peshkash). Tile = {id, label, icon,
+  status, value, detail, userAction}; status `theek` (sab theek),
+  `dhyan` (dhyan dein), `masla` (masla hai) ya `maloom_nahi`.
+- **"Maloom nahi" usool:** jo sensor/data na mile wahan tile par saaf
+  "Maloom nahi" likha aata hai, andaza kabhi nahi lagaya jata, aur
+  woh tile score mein shamil nahi hoti. Score 0..100 sirf maloom
+  tiles se banta hai (masla −18, dhyan −6); sab maloom-na-hon to
+  score null ("Halat maloom nahi"), jhoota score kabhi nahi.
+- **Safe solve khud:** health safe-repair list hi istemal hoti hai
+  (ek hi safe list, do jagah nahi) + temp bohat zyada ho to temp/
+  cache safai. Solve ki gayi cheezein solved log mein likhi jati
+  hain; repair fail ho to jhooti kamyabi nahi dikhti.
+- **Approval queue:** Recycle Bin khali karna, Windows Update lagana,
+  driver install/update aur destructive repairs approval queue mein
+  jate hain (24 ghante cooldown, bar bar nahi bante). Approval ke
+  baghair yah kaam nahi hote.
+
+Backup (sirf user ki choice par):
+- Backup tabhi set/chalta hai jab user khud app ke Khyal page par
+  folder + destination + schedule (`rozana`|`hafta`) chune. Jab tak
+  set na ho, agent khud se koi copy shuru nahi karti — sirf
+  Documents/Desktop ka size report dikhta hai. Destination source
+  folder ke andar (ya source destination ke andar) nahi ho sakti.
+- Schedule due ho to backup khud chalti hai (STOP par nahi); aakhri
+  backup ka waqt/nateeja tile + status mein dikhta hai, purani
+  backup par tile `masla` ho jati hai.
+
+Command types aur gates (section 4 ke gates ke ilawa):
+- `care.status` → {score, scoreWords, tiles[], stopped,
+  lastLightCheckUtc, lastDeepCheckUtc, nextLightCheckUtc,
+  nextDeepCheckUtc, solvedRecent[], alertsRecent[],
+  dailyReport{pktDate, text}, backup{enabled, folders, destination,
+  schedule, lastRunUtc, lastResult}, crashOfferPending, note}.
+  **Login-exempt read** (status.ping/health.status ki tarah): chat
+  aur voice dono, login ke baghair bhi, STOP par bhi. Naya check
+  nahi chalata, aakhri check ki halat deta hai. `status.ping` mein
+  bhi `care` field yahi status deta hai.
+- `care.check {deep?: bool}` → {score, scoreWords, tiles[], solved[],
+  approvalsCreated[], alerts[], deep, skippedStopped, care}.
+  Login lazmi (chat/voice dono; voice par allowed hai). STOP par
+  remote check `stopped` se refuse hota hai; local manual check
+  halat dikha sakta hai lekin solve nahi karta.
+- `care.report` → {pktDate, text, care} — rozana report ka text
+  (aaj ki bani hui, warna abhi bana kar). Login lazmi; voice allowed.
+- `care.folderReport` → {folders[{name, path, bytes, size}], note}
+  — Documents/Desktop size report, sirf report. Login lazmi; voice
+  allowed.
+- `care.backupConfigure {folders[], destination, schedule}` —
+  **LOCAL-ONLY, remote hamesha refused** (`local_only`, chat aur
+  voice dono, approval ke saath bhi). Sirf app UI (local origin) se
+  chalta hai; controller se bhejne ka koi rasta nahi hai.
+- `care.backupRun` → {ok, message, care} — **SENSITIVE**: fresh
+  login (30 minute ke andar password app mein) + `approved: true`
+  lazmi, **voice par refused** (`voice_refused`) approval ke saath
+  bhi. Backup set na ho ya STOP ho to saaf wajah ke saath fail hota
+  hai, copy shuru nahi hoti.
+
+Controller CLI: `care-status`, `care-check [--deep]`, `care-report`,
+`care-folders`, `care-backup-run [--approved]` (sab par `--origin`,
+`--approved`, `--task`, `--direct`/`--relay` waisay hi). Controller
+policy mirror voice par `care.backupRun` aur har origin par
+`care.backupConfigure` bhejne se pehle refuse karti hai, aur
+`care.status` par login check skip karti hai (baaki care commands
+par login check pehle hota hai). Relay command type nahi dekhta —
+sirf opaque envelope route karta hai (koi command allowlist nahi),
+is liye care.* ke liye relay change nahi chahiye; gates agent par
+enforce hote hain.

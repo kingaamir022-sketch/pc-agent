@@ -99,6 +99,36 @@ public sealed class MainForm : Form
     private readonly Dictionary<string, StatusTile> _securityTiles = new();
     private readonly Dictionary<string, StatusTile> _pairingTiles = new();
     private readonly Dictionary<string, StatusTile> _loginTiles = new();
+    // "Har cheez ka khyal" page + Home care card
+    private readonly Dictionary<string, StatusTile> _careTiles = new();
+    private readonly Label _careScoreValue = new();
+    private readonly WrapLabel _careScoreWords = new("", 13f, bold: true);
+    private readonly WrapLabel _careScoreMeta = new("", 10.5f, muted: true);
+    private readonly WrapLabel _careNote = new("", 10.5f, muted: true);
+    private readonly WrapLabel _careCheckStatus = new(
+        "Halka check har ghante khud hota hai, gehra check roz. " +
+        "Abhi karna ho to button dabayen.", 11f);
+    private RoundedButton? _careCheckButton;
+    private RoundedButton? _careDeepButton;
+    private bool _careCheckRunning;
+    private Control? _careCrashCard;
+    private readonly TextBox _careBackupFolders = new();
+    private readonly TextBox _careBackupDest = new();
+    private readonly ComboBox _careBackupSchedule = new();
+    private readonly WrapLabel _careBackupState = new("", 11f);
+    private readonly WrapLabel _careBackupAction = new("", 11f, bold: true);
+    private readonly WrapLabel _careFolderReport = new(
+        "Documents/Desktop ka size parha ja raha hai...", 10.5f, muted: true);
+    private RoundedButton? _careBackupRunButton;
+    private RoundedButton? _careBackupDisableButton;
+    private bool _careBackupRunning;
+    private string? _careBackupSignature;
+    private bool _careFolderReportFetched;
+    private readonly WrapLabel _careDailyReport = new("", 11f);
+    private readonly FlowLayoutPanel _careSolvedHost = new();
+    private string _careSolvedSignature = "";
+    private readonly WrapLabel _homeCareScore = new("", 12f, bold: true);
+    private readonly WrapLabel _homeCareReport = new("", 10.5f, muted: true);
     private SecurityStatusSnapshot? _securitySnapshot;
     private readonly FlowLayoutPanel _taskCardsHost = new();
     private string _taskCardsSignature = "";
@@ -139,6 +169,7 @@ public sealed class MainForm : Form
         ("pairing", "pairing", "Pairing"),
         ("login", "login", "Login"),
         ("health", "health", "PC Health"),
+        ("khyal", "khyal", "Khyal"),
         ("security", "security", "Security"),
         ("kaam", "kaam", "Kaam"),
         ("chats", "chats", "Chats"),
@@ -240,6 +271,12 @@ public sealed class MainForm : Form
                 _tray.ShowBalloonTip(3000, "PC Agent",
                     "PC Agent tray mein chal raha hai. STOP ke liye Ctrl+Alt+Shift+S.",
                     ToolTipIcon.Info);
+            }
+            else
+            {
+                // Saaf exit (tray Exit / update restart): agli start
+                // par crash ki peshkash nahi aayegi.
+                try { _host.Care.MarkCleanExit(); } catch { }
             }
         };
         FormClosed += (_, _) =>
@@ -486,6 +523,8 @@ public sealed class MainForm : Form
         }
         _sectionTitle.Text = NavItems.First(n => n.Id == id).Title;
         _sectionSubtitle.Text = PageSubtitleLocal(id);
+        if (id == "khyal" && !_careFolderReportFetched)
+            _ = RefreshCareFolderReportAsync();
     }
 
     // ---------- v0.3.2 responsive auto-fit ----------
@@ -814,10 +853,12 @@ public sealed class MainForm : Form
         return body;
     }
 
-    /// <summary>Status tiles ki row (barabar columns).</summary>
+    /// <summary>Status tiles ki row (barabar columns). maxCols se
+    /// zyada columns kabhi nahi (Khyal tiles tafseel wali hain, tang
+    /// tile par text kat jata).</summary>
     private TableLayoutPanel TileRow(TableLayoutPanel stack,
         (string Id, string Label, string Icon)[] tiles,
-        Dictionary<string, StatusTile> host)
+        Dictionary<string, StatusTile> host, int maxCols = 0)
     {
         var grid = new TableLayoutPanel
         {
@@ -841,7 +882,9 @@ public sealed class MainForm : Form
             grid.Controls.Add(tile);
         }
         _responsiveGrids.Add((grid,
-            grid.Controls.Cast<Control>().ToArray(), tiles.Length, "tiles"));
+            grid.Controls.Cast<Control>().ToArray(),
+            maxCols > 0 ? Math.Min(maxCols, tiles.Length) : tiles.Length,
+            "tiles"));
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         stack.Controls.Add(grid);
         return grid;
@@ -1001,6 +1044,7 @@ public sealed class MainForm : Form
         BuildPairing();
         BuildLogin();
         BuildHealth();
+        BuildKhyal();
         BuildSecurity();
         BuildKaam();
         BuildChats();
@@ -1099,6 +1143,17 @@ public sealed class MainForm : Form
         var goLogin = Primary("Login Page Kholo", icon: "login");
         goLogin.Click += (_, _) => ShowSection("login");
         Row(banner, goLogin);
+
+        // PC ka khyal: kul score + rozana report ki jhalak Home par.
+        var careCard = Card(stack, "PC ka khyal",
+            "Har cheez ki halat, backup aur rozana report ek jagah",
+            "khyal", Theme.SuccessBg);
+        Row(careCard, _homeCareScore);
+        Row(careCard, _homeCareReport);
+        var goKhyal = Primary("Khyal Page Kholo",
+            variant: "secondary", icon: "khyal");
+        goKhyal.Click += (_, _) => ShowSection("khyal");
+        Row(careCard, goKhyal);
 
         // Quick actions: 4 saaf cards, har ek asal command chalata hai.
         var quick = Card(stack, "Jaldi kaam",
@@ -1561,6 +1616,502 @@ public sealed class MainForm : Form
         Row(opts, RightButton(save));
     }
 
+    /// <summary>"Har cheez ka khyal" page: kul score, har cheez ki
+    /// tile, check buttons, backup, rozana report, solve kiye gaye
+    /// kaam, crash peshkash. Data RefreshCareUi mein Care.Status()
+    /// se aata hai (bhaari check sirf button/tick par).</summary>
+    private void BuildKhyal()
+    {
+        var (_, stack) = NewSection("khyal");
+
+        // Crash peshkash: pichli dafa app saaf band nahi hui thi.
+        var crash = Card(stack, "App pichli dafa saaf band nahi hui thi",
+            "Crash ya bijli gayi hogi. Ruka kaam checkpoint se wahin " +
+            "se resume ho sakta hai jahan ruka tha (fresh login ke baad)",
+            "alert", Theme.AmberBg);
+        _careCrashCard = crash.Parent;
+        if (_careCrashCard is not null) _careCrashCard.Visible = false;
+        var resume = Primary("Kaam Page Par Resume Karo", icon: "kaam");
+        resume.Click += (_, _) =>
+        {
+            _host.Care.DismissCrashOffer();
+            ShowSection("kaam");
+            RefreshUi();
+        };
+        var dismiss = Primary("Peshkash Band Karo",
+            variant: "secondary", icon: "check");
+        dismiss.Click += (_, _) =>
+        {
+            _host.Care.DismissCrashOffer();
+            RefreshUi();
+        };
+        Row(crash, ButtonRow(resume, dismiss));
+
+        // Kul score bara card.
+        var score = Card(stack, "Kul halat",
+            "Har cheez ka score. Jo data na mile woh score mein " +
+            "shamil nahi hota, tile par saaf \"maloom nahi\" likha aata hai",
+            "khyal", Theme.SuccessBg);
+        _careScoreValue.Font = Theme.Font(34f, FontStyle.Bold);
+        _careScoreValue.ForeColor = Theme.Ink;
+        _careScoreValue.AutoSize = false;
+        _careScoreValue.Height = 56;
+        _careScoreValue.Text = "—";
+        Row(score, _careScoreValue);
+        Row(score, _careScoreWords);
+        Row(score, _careScoreMeta);
+        Row(score, _careNote);
+
+        // Saari tiles grid (responsive: 3/2/1 columns, kuch kata nahi).
+        TileRow(stack, UiLayout.CareTiles, _careTiles, maxCols: 3);
+        foreach (var tile in _careTiles.Values)
+            tile.Height = 224;
+
+        // Abhi check karo (halka) + Gehra check.
+        var check = Card(stack, "Abhi check karein",
+            "Halka check jaldi hota hai. Gehra check Windows Update " +
+            "aur drivers bhi dekhta hai, kuch minute lag sakte hain. " +
+            "Masla mile to agent pehle khud safe solve karegi, " +
+            "approval wala kaam approval queue mein jayega",
+            "refresh");
+        _careCheckButton = Primary("Abhi Check Karo", icon: "check");
+        _careCheckButton.Click += async (_, _) =>
+            await CareCheckAsync(deep: false);
+        _careDeepButton = Primary("Gehra Check",
+            variant: "secondary", icon: "target");
+        _careDeepButton.Click += async (_, _) =>
+            await CareCheckAsync(deep: true);
+        Row(check, ButtonRow(_careCheckButton, _careDeepButton));
+        Row(check, _careCheckStatus);
+
+        // Backup card: folder list + destination + schedule.
+        var backup = Card(stack, "Backup",
+            "Sirf aap ke chune hue folder copy honge, sirf nayi/badli " +
+            "files. Destination se kuch delete kabhi nahi hoga. Jab " +
+            "tak aap set na karein, agent khud se copy shuru nahi karegi",
+            "save");
+        Row(backup, _careFolderReport);
+        Row(backup, FieldLabel(
+            "Backup walay folder (har line mein ek folder)"));
+        Theme.StyleTextBox(_careBackupFolders);
+        _careBackupFolders.Multiline = true;
+        _careBackupFolders.Height = 96;
+        _careBackupFolders.ScrollBars = ScrollBars.Vertical;
+        _careBackupFolders.PlaceholderText =
+            "Masalan: C:\\Users\\Aap\\Documents";
+        Row(backup, _careBackupFolders);
+        var browseFolders = Primary("Folder Chuno (list mein add hoga)",
+            variant: "secondary", icon: "folder");
+        browseFolders.Click += (_, _) => BrowseCareBackupFolder();
+        Row(backup, browseFolders);
+        Row(backup, FieldLabel(
+            "Backup kahan rakhna hai (doosri drive behtar hai)"));
+        Theme.StyleTextBox(_careBackupDest);
+        _careBackupDest.PlaceholderText = "Masalan: D:\\PC Backup";
+        Row(backup, _careBackupDest);
+        var browseDest = Primary("Jagah Chuno",
+            variant: "secondary", icon: "folder");
+        browseDest.Click += (_, _) => BrowseCareBackupDestination();
+        Row(backup, browseDest);
+        _careBackupSchedule.DropDownStyle = ComboBoxStyle.DropDownList;
+        _careBackupSchedule.Items.AddRange(new object[]
+        {
+            "Rozana (har roz)", "Hafta (har haftay)",
+        });
+        _careBackupSchedule.SelectedIndex = 0;
+        _careBackupSchedule.Height = UiLayout.InputHeight;
+        _careBackupSchedule.Font = Theme.Font(11f);
+        Row(backup, FormRow("Backup kab ho", _careBackupSchedule));
+        var saveBackup = Primary("Backup Save Karo", icon: "save");
+        saveBackup.Click += (_, _) => SaveCareBackup();
+        _careBackupRunButton = Primary("Abhi Backup Karo",
+            variant: "success", icon: "refresh");
+        _careBackupRunButton.Click += async (_, _) =>
+            await RunCareBackupUiAsync();
+        _careBackupDisableButton = Primary("Backup Band Karo",
+            variant: "danger", icon: "power");
+        _careBackupDisableButton.Click += (_, _) =>
+        {
+            _host.Care.DisableBackupLocal();
+            _careBackupSignature = null;
+            SetWrap(_careBackupAction,
+                "Backup band kar diya gaya hai. Purani backup files " +
+                "destination par waisi hi rahengi, kuch delete nahi hua.");
+            RefreshUi();
+        };
+        Row(backup, ButtonRow(saveBackup, _careBackupRunButton,
+            _careBackupDisableButton));
+        Row(backup, _careBackupState);
+        Row(backup, _careBackupAction);
+
+        // Rozana report.
+        var report = Card(stack, "Rozana report",
+            "Roz subah 6 bajay (PKT) ke baad banti hai",
+            "calendar", Theme.SuccessBg);
+        Row(report, _careDailyReport);
+
+        // Haal mein solve kiye gaye kaam.
+        var solved = Card(stack, "Haal mein solve kiye gaye kaam",
+            "Agent ne khud jo maslay solve kiye, un ka record",
+            "check", Theme.SuccessBg);
+        _careSolvedHost.FlowDirection = FlowDirection.TopDown;
+        _careSolvedHost.WrapContents = false;
+        _careSolvedHost.AutoSize = true;
+        _careSolvedHost.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _careSolvedHost.BackColor = Color.Transparent;
+        Row(solved, _careSolvedHost);
+    }
+
+    private async Task CareCheckAsync(bool deep)
+    {
+        if (_careCheckRunning) return;
+        _careCheckRunning = true;
+        SetWrap(_careCheckStatus, deep
+            ? "Gehra check ho raha hai, kuch minute lag sakte hain. " +
+              "App istemal karte rahein..."
+            : "Check ho raha hai...");
+        RefreshUi();
+        try
+        {
+            var result = await _host.Dispatcher.DispatchAsync(
+                CommandObj.Create("care.check", new { deep },
+                    origin: "local",
+                    timeoutMs: deep ? 300000 : 180000),
+                local: true);
+            if (result.Ok)
+            {
+                var solved = result.Data?["solved"]?.AsArray()
+                    .Select(n => n?.GetValue<string>() ?? "")
+                    .Where(s => s.Length > 0).ToList() ?? new();
+                var approvals = result.Data?["approvalsCreated"]?.AsArray()
+                    .Select(n => n?.GetValue<string>() ?? "")
+                    .Where(s => s.Length > 0).ToList() ?? new();
+                var scoreNode = result.Data?["score"];
+                var text = (deep ? "Gehra check" : "Check") +
+                    " ho gaya. Kul halat: " +
+                    (scoreNode is null ? "maloom nahi"
+                        : scoreNode.GetValue<int>() + "/100") +
+                    " (" +
+                    (result.Data?["scoreWords"]?.GetValue<string>() ??
+                     "") + ").";
+                text += solved.Count > 0
+                    ? " Agent ne khud solve kiya: " +
+                      string.Join("; ", solved)
+                    : " Khud solve karne wala koi masla nahi mila.";
+                if (approvals.Count > 0)
+                    text += " Approval queue mein dala: " +
+                            string.Join(", ", approvals) +
+                            " (Chats / Goals page par approval dein).";
+                SetWrap(_careCheckStatus, text);
+            }
+            else
+            {
+                SetWrap(_careCheckStatus,
+                    "Check nahi ho saka: " + result.Error?.Message);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetWrap(_careCheckStatus, "Check nahi ho saka: " + ex.Message);
+        }
+        finally
+        {
+            _careCheckRunning = false;
+            RefreshUi();
+            _ = RefreshCareFolderReportAsync();
+        }
+    }
+
+    private void BrowseCareBackupFolder()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Backup ke liye folder chunein",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = false,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var lines = _careBackupFolders.Lines
+            .Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        if (!lines.Contains(dialog.SelectedPath,
+                StringComparer.OrdinalIgnoreCase))
+            lines.Add(dialog.SelectedPath);
+        _careBackupFolders.Text =
+            string.Join(Environment.NewLine, lines);
+    }
+
+    private void BrowseCareBackupDestination()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Backup kahan rakhna hai, woh jagah chunein",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = true,
+        };
+        var current = _careBackupDest.Text.Trim();
+        if (current.Length > 0 && Directory.Exists(current))
+            dialog.InitialDirectory = current;
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            _careBackupDest.Text = dialog.SelectedPath;
+    }
+
+    private void SaveCareBackup()
+    {
+        var folders = _careBackupFolders.Lines
+            .Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        var schedule = _careBackupSchedule.SelectedIndex == 1
+            ? "hafta" : "rozana";
+        var (ok, message) = _host.Care.ConfigureBackupLocal(
+            folders, _careBackupDest.Text.Trim(), schedule);
+        SetWrap(_careBackupAction, message);
+        if (ok) _careBackupSignature = null;
+        RefreshUi();
+    }
+
+    private async Task RunCareBackupUiAsync()
+    {
+        if (_careBackupRunning) return;
+        _careBackupRunning = true;
+        SetWrap(_careBackupAction,
+            "Backup ho raha hai, sirf nayi/badli files copy hongi...");
+        RefreshUi();
+        try
+        {
+            // Local app se seedha: bari backup dispatcher ki 5-minute
+            // hadd se lambi ho sakti hai, adhoori nahi chhorni.
+            var (_, message) = await _host.Care.RunBackupAsync();
+            SetWrap(_careBackupAction, message);
+        }
+        catch (Exception ex)
+        {
+            SetWrap(_careBackupAction,
+                "Backup nahi ho saka: " + ex.Message);
+        }
+        finally
+        {
+            _careBackupRunning = false;
+            RefreshUi();
+        }
+    }
+
+    private async Task RefreshCareFolderReportAsync()
+    {
+        try
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(
+                await _host.Care.FolderReportAsync(),
+                JsonUtil.Options);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var parts = new List<string>();
+            if (doc.RootElement.TryGetProperty("folders", out var folders))
+                foreach (var f in folders.EnumerateArray())
+                {
+                    string S(string n) => f.TryGetProperty(n, out var v)
+                        ? v.GetString() ?? "" : "";
+                    parts.Add($"{S("name")}: {S("size")}" +
+                        (S("path").Length > 0 ? $" ({S("path")})" : ""));
+                }
+            var note = doc.RootElement.TryGetProperty("note", out var n)
+                ? n.GetString() ?? "" : "";
+            SetWrap(_careFolderReport,
+                (parts.Count > 0
+                    ? string.Join("  |  ", parts) + ". "
+                    : "") + note);
+            _careFolderReportFetched = true;
+        }
+        catch (Exception ex)
+        {
+            SetWrap(_careFolderReport,
+                "Documents/Desktop ka size maloom nahi ho saka: " +
+                ex.Message);
+        }
+    }
+
+    /// <summary>WrapLabel text + height dono set (text badle to
+    /// height bhi, warna line kat jati hai).</summary>
+    private static void SetWrap(WrapLabel label, string text)
+    {
+        if (label.Text == text) return;
+        label.Text = text;
+        if (label.Width > 40) label.FitWidth(label.Width);
+    }
+
+    /// <summary>Khyal page + Home care card refresh. Sirf
+    /// Care.Status() parhta hai, bhaari check kabhi nahi chalata.</summary>
+    private void RefreshCareUi()
+    {
+        try
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(
+                _host.Care.Status(), JsonUtil.Options);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            string S(System.Text.Json.JsonElement el, string name) =>
+                el.TryGetProperty(name, out var v) &&
+                v.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? v.GetString() ?? "" : "";
+            bool B(string name) => root.TryGetProperty(name, out var v) &&
+                v.ValueKind == System.Text.Json.JsonValueKind.True;
+            string Pkt(string? utc) =>
+                DateTimeOffset.TryParse(utc, out var at)
+                    ? PktTime.Format(at) : "abhi nahi hua";
+
+            var score = root.TryGetProperty("score", out var scoreEl) &&
+                        scoreEl.ValueKind ==
+                        System.Text.Json.JsonValueKind.Number
+                ? scoreEl.GetInt32() : (int?)null;
+            var scoreWords = S(root, "scoreWords");
+            _careScoreValue.Text = score is { } sc ? sc + "/100" : "—";
+            SetWrap(_careScoreWords, scoreWords);
+            SetWrap(_careScoreMeta,
+                "Aakhri halka check: " +
+                Pkt(S(root, "lastLightCheckUtc")) +
+                "  |  Aakhri gehra check: " +
+                Pkt(S(root, "lastDeepCheckUtc")));
+            SetWrap(_careNote, S(root, "note"));
+
+            if (root.TryGetProperty("tiles", out var tiles))
+                foreach (var t in tiles.EnumerateArray())
+                {
+                    if (!_careTiles.TryGetValue(S(t, "id"), out var tile))
+                        continue;
+                    tile.TileLabel = S(t, "label");
+                    tile.IconKind = S(t, "icon");
+                    var state = S(t, "status") switch
+                    {
+                        CareStatus.Theek => "ok",
+                        CareStatus.Dhyan => "warn",
+                        CareStatus.Masla => "bad",
+                        _ => "unknown",
+                    };
+                    tile.Set(S(t, "value"), state,
+                        S(t, "detail"), S(t, "userAction"));
+                }
+
+            var stopped = B("stopped");
+            if (_careCheckButton is not null)
+                _careCheckButton.Enabled = !stopped && !_careCheckRunning;
+            if (_careDeepButton is not null)
+                _careDeepButton.Enabled = !stopped && !_careCheckRunning;
+            if (_careCrashCard is not null)
+                _careCrashCard.Visible = B("crashOfferPending");
+
+            // Backup halat + form (user likh raha ho to form nahi
+            // chherna; sirf config badle tab bharta hai).
+            if (root.TryGetProperty("backup", out var backup))
+            {
+                var enabled = backup.TryGetProperty("enabled", out var en) &&
+                    en.ValueKind == System.Text.Json.JsonValueKind.True;
+                var folders = backup.TryGetProperty("folders", out var fl)
+                    ? fl.EnumerateArray()
+                        .Select(f => f.GetString() ?? "")
+                        .Where(f => f.Length > 0).ToList()
+                    : new List<string>();
+                var destination = S(backup, "destination");
+                var schedule = S(backup, "schedule");
+                var signature = enabled + "|" +
+                    string.Join(";", folders) + "|" + destination +
+                    "|" + schedule;
+                var editing = _careBackupFolders.Focused ||
+                              _careBackupDest.Focused ||
+                              _careBackupSchedule.Focused;
+                if (signature != _careBackupSignature && !editing)
+                {
+                    _careBackupSignature = signature;
+                    _careBackupFolders.Text =
+                        string.Join(Environment.NewLine, folders);
+                    _careBackupDest.Text = destination;
+                    _careBackupSchedule.SelectedIndex =
+                        schedule == "hafta" ? 1 : 0;
+                }
+                var lastRun = S(backup, "lastRunUtc");
+                var lastResult = S(backup, "lastResult");
+                SetWrap(_careBackupState, !enabled
+                    ? "Backup abhi set nahi hai. Folder aur jagah chun " +
+                      "kar Save karein, phir schedule par khud hoga."
+                    : $"Backup ON hai: {folders.Count} folder, " +
+                      $"schedule {(schedule == "hafta" ? "hafta" : "rozana")}, " +
+                      $"jagah: {destination}. Aakhri backup: " +
+                      Pkt(lastRun) +
+                      (lastResult.Length > 0 ? " — " + lastResult : ""));
+                if (_careBackupRunButton is not null)
+                    _careBackupRunButton.Enabled =
+                        enabled && !stopped && !_careBackupRunning;
+                if (_careBackupDisableButton is not null)
+                    _careBackupDisableButton.Enabled = enabled;
+            }
+
+            // Rozana report (Khyal page + Home).
+            var reportText = "";
+            if (root.TryGetProperty("dailyReport", out var report))
+                reportText = S(report, "text");
+            var reportShown = reportText.Length > 0
+                ? reportText.Replace("\n", Environment.NewLine)
+                : "Abhi report nahi bani. Roz subah 6 bajay (PKT) ke " +
+                  "baad pehli report banti hai, phir roz wahan milegi.";
+            SetWrap(_careDailyReport, reportShown);
+            SetWrap(_homeCareScore,
+                "Kul halat: " +
+                (score is { } hs ? hs + "/100" : "maloom nahi") +
+                " — " + scoreWords);
+            // Home par report ki chhoti jhalak, poori Khyal page par.
+            var reportLines = reportText.Split('\n');
+            SetWrap(_homeCareReport, reportText.Length > 0
+                ? string.Join(Environment.NewLine,
+                      reportLines.Take(4)) +
+                  (reportLines.Length > 4
+                      ? Environment.NewLine +
+                        "Poori report Khyal page par hai."
+                      : "")
+                : "Rozana report subah 6 bajay (PKT) ke baad banti " +
+                  "hai. Khyal page par har cheez ki tile dekhein.");
+
+            // Solve kiye gaye kaam (naya sab se upar).
+            var solved = new List<(string Time, string Text)>();
+            if (root.TryGetProperty("solvedRecent", out var solvedEl))
+                foreach (var e in solvedEl.EnumerateArray())
+                    solved.Add((S(e, "timeUtc"), S(e, "text")));
+            var solvedSignature = string.Join("\n",
+                solved.Select(s => s.Time + "|" + s.Text));
+            if (solvedSignature != _careSolvedSignature)
+            {
+                _careSolvedSignature = solvedSignature;
+                _careSolvedHost.SuspendLayout();
+                _careSolvedHost.Controls.Clear();
+                var width = Math.Max(320, _careSolvedHost.ClientSize.Width);
+                if (width <= 320 && _careSolvedHost.Parent is not null)
+                    width = Math.Max(320,
+                        _careSolvedHost.Parent.ClientSize.Width -
+                        UiLayout.CardPadding * 2);
+                if (solved.Count == 0)
+                {
+                    var empty = new WrapLabel(
+                        "Abhi tak khud solve karne wala koi masla " +
+                        "nahi mila. Masla mile to agent pehle khud " +
+                        "safe solve karegi aur yahan likha aayega.",
+                        11f, muted: true);
+                    empty.FitWidth(width);
+                    _careSolvedHost.Controls.Add(empty);
+                }
+                foreach (var (time, text) in solved.AsEnumerable().Reverse())
+                {
+                    var label = new WrapLabel(
+                        Pkt(time) + " — " + text, 11f);
+                    label.FitWidth(width);
+                    _careSolvedHost.Controls.Add(label);
+                }
+                _careSolvedHost.ResumeLayout();
+            }
+        }
+        catch
+        {
+            // Care status na parha ja sakay to page khali nahi girna
+            // chahiye; score par saaf maloom nahi.
+            _careScoreValue.Text = "—";
+            SetWrap(_careScoreWords, "Halat maloom nahi");
+        }
+    }
+
     private void BuildSecurity()
     {
         var (_, stack) = NewSection("security");
@@ -1968,6 +2519,7 @@ public sealed class MainForm : Form
         RefreshLoginUi(loginSnap);
         _healthLabel.Text = _host.Health.SummaryText();
         RefreshTiles();
+        RefreshCareUi();
         RefreshTaskCards();
         RefreshTimeline();
         _pairingLabel.Text = _host.IsPaired

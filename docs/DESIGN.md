@@ -166,3 +166,35 @@ User: "isi pc par nhi koi bi screen ho auto screen ky mutabik set ho jay".
   custom-paint controls (nav/tiles/chips/switch) DPI-scaled metrics.
 - Layout math `UiLayout.ResponsiveFor` mein hai, tests har
   size/scaling matrix par pin karte hain.
+
+## v0.4.0 — Khyal page ("har cheez ka khyal", 2026-12-24)
+Sidebar mein PC Health ke baad **Khyal** page aaya hai (shield+heart
+icon, hero gradient teal→green `#0F766E`→`#15803D`, subtitle "Har
+cheez ka khyal — halat, backup aur rozana report"). Sidebar ka baaki
+design bilkul waisa hi hai.
+- **Score card** sab se upar: bara score (0–100) + alfaaz mein halat
+  ("Bohat achi halat" waghera), aakhri halka/gehra check ka waqt,
+  "Abhi check karo" aur "Gehra check" buttons. Score maloom na ho to
+  number ki jagah saaf "Maloom nahi" — jhoota score kabhi nahi.
+- **Tiles grid:** har cheez ek tile (temperature, disk, RAM/CPU,
+  battery, Defender/Firewall, Windows Update, drivers, startup bojh,
+  internet, crashes, disk safai, backup, kaam ki hifazat) — icon,
+  label, value, aur status rang: hara = theek, amber = dhyan dein,
+  laal = masla hai, slate/grey = **maloom nahi** (data nahi mila,
+  andaza nahi). Tile par wajah aur "aap ko kya karna hai" saade
+  Roman Urdu alfaaz mein.
+- **Backup card:** set na ho to saaf likha aata hai ke agent khud se
+  copy shuru nahi karegi; folder + jagah + schedule (rozana/hafta)
+  yahin local UI se chuna jata hai (remote/chat/voice se kabhi
+  nahi), "Abhi backup chalao" button, aakhri backup ka waqt/nateeja.
+  Documents/Desktop size report bhi isi card mein.
+- **Rozana report card:** subah wali "PC ka khyal" report ka text,
+  agent ne khud kya solve kiya us ki list, aur approval queue mein
+  pare kaam.
+- **STOP par** page par saaf note: auto khyal-check band hai, sirf
+  halat dikhti hai; dobara ON karne par khyal phir shuru hoga.
+- Mockup: `docs/mockups/10-khyal.png` (`docs/make-mockups.py` se
+  regenerate hoti hai, sidebar mein Khyal selected; baaki 9 mockups
+  ke sidebar mein bhi Khyal item aa gaya hai taake sab ek jaisi
+  rahen). Khud dekh kar verify: koi kata text/tofu/overlap nahi,
+  ek maloom-nahi tile bhi dikhai gayi hai.

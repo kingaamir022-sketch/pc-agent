@@ -52,7 +52,7 @@ public static class CommandOrigins
 public static class OriginGate
 {
     private static readonly string[] LocalOnlyPrefixes =
-        { "settings.", "pairing.", "session.", "login.", "health.settings", "shell.memorySet", "shell.proactiveConfigure" };
+        { "settings.", "pairing.", "session.", "login.", "health.settings", "shell.memorySet", "shell.proactiveConfigure", "care.backupConfigure" };
 
     /// <summary>OTP material must never arrive in command params/chat
     /// either (kept from the OTP era as a secret-material refusal).</summary>
@@ -138,6 +138,11 @@ public static class OriginGate
         if (type == CommandTypes.HealthAlertAck ||
             type == CommandTypes.HealthRepairApprove)
             return "voice_security:health.alertAck";
+        // Care: voice halat pooch sakti hai (care.status/report), lekin
+        // backup chalana/configure karna voice par nahi.
+        if (type == CommandTypes.CareBackupRun ||
+            type == CommandTypes.CareBackupConfigure)
+            return "voice_security:care.backup";
         // Connector changes/use (credits, external accounts) and workspace
         // archive are settings/spending work: chat + login only, never voice.
         if (type.StartsWith("connector.", StringComparison.OrdinalIgnoreCase))

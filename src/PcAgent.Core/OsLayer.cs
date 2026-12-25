@@ -87,4 +87,15 @@ public interface IOsLayer
     /// scripts only; see HealthRepairPlanner safe/approval lists).</summary>
     Task<HealthRepairActionResult> RunHealthRepairAsync(
         string actionCode, CancellationToken ct);
+    /// <summary>Care guardian signals (health + update/drivers/startup/
+    /// internet/safai). deep=true par bhaari checks bhi. Na mile to
+    /// field null = "maloom nahi", andaza kabhi nahi.</summary>
+    Task<CareSnapshot> CareSignalsAsync(bool deep, CancellationToken ct);
+    /// <summary>Documents/Desktop size report (sirf report).</summary>
+    Task<List<(string Name, string Path, long? Bytes)>> CareFolderReportAsync(
+        CancellationToken ct);
+    /// <summary>User ke chune hue folders ki incremental backup copy
+    /// (nayi/badli files; destination se kuch delete nahi hota).</summary>
+    Task<(bool Ok, string Detail, int Files, long Bytes)> RunCareBackupAsync(
+        CareBackupConfig config, CancellationToken ct);
 }

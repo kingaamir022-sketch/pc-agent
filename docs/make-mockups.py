@@ -1,6 +1,6 @@
 """Har page ki alag mockup tasveer docs/mockups/ mein (PIL preview).
 
-Sidebar same, content asal v0.3.0 design ke mutabiq (Login page,
+Sidebar same, content asal v0.4.0 design ke mutabiq (Login page,
 Home par haal hi mein kiye gaye kaam, naya orb+A logo): rang-daar page hero
 banner, icon-tile card headers, accent patti, status tiles, button
 hierarchy. Icons shapes se draw hotay hain (koi font glyph/tofu nahi).
@@ -14,6 +14,7 @@ CX, CW = 460, 1000
 INK, MUT, BORD = (20, 33, 61), (91, 107, 130), (226, 232, 240)
 BLUE, GREEN, RED, AMBER = (37, 99, 235), (22, 163, 74), (220, 38, 38), (217, 119, 6)
 BLUEBG, GREENBG, REDBG, AMBERBG = (219, 234, 254), (220, 252, 231), (254, 226, 226), (254, 243, 199)
+SLATE, SLATEBG = (100, 116, 139), (226, 232, 240)  # maloom nahi
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, 'mockups')
 os.makedirs(OUT, exist_ok=True)
@@ -163,6 +164,21 @@ class Page:
             pts = [(10 + 7 * math.cos(math.pi / 8 + i * math.pi / 4),
                     10 + 7 * math.sin(math.pi / 8 + i * math.pi / 4)) for i in range(8)]
             L(pts + [pts[0]]); L([(7.5, 10), (12.5, 10)])
+        elif kind == 'khyal':  # shield + dil
+            L([(10, 3), (16, 5), (16, 10), (14, 14.5), (10, 17.5), (6, 14.5),
+               (4, 10), (4, 5), (10, 3)])
+            L([(10, 13.8), (7.2, 11.2), (6.8, 8.8), (8.4, 7.5), (10, 8.9),
+               (11.6, 7.5), (13.2, 8.8), (12.8, 11.2), (10, 13.8)])
+        elif kind == 'plug':
+            L([(7, 3.5), (7, 7.5)]); L([(13, 3.5), (13, 7.5)])
+            L([(5, 7.5), (15, 7.5), (15, 10.5), (12, 13.5), (8, 13.5),
+               (5, 10.5), (5, 7.5)])
+            L([(10, 13.5), (10, 17)])
+        elif kind == 'trash':
+            L([(4, 5.5), (16, 5.5)])
+            L([(6, 5.5), (6.8, 16.5), (13.2, 16.5), (14, 5.5)])
+            L([(8, 5.5), (8.4, 3.8), (11.6, 3.8), (12, 5.5)])
+            L([(10, 8.5), (10, 13.5)])
         else:  # info
             C(10, 10, 7); Dot(10, 6.5, 1.1); L([(10, 9.5), (10, 14)])
 
@@ -180,7 +196,8 @@ class Page:
         d.text((114, 34), 'PC Agent', font=F(31, 1), fill='white')
         d.text((116, 76), 'apne PC ka control', font=F(17), fill=(143, 168, 200))
         nav = [('home', 'Home'), ('pairing', 'Pairing'), ('login', 'Login'),
-               ('health', 'PC Health'), ('security', 'Security'), ('kaam', 'Kaam'),
+               ('health', 'PC Health'), ('khyal', 'Khyal'),
+               ('security', 'Security'), ('kaam', 'Kaam'),
                ('chats', 'Chats'), ('settings', 'Settings'), ('log', 'Activity Log')]
         y = 140
         for kind, label in nav:
@@ -199,7 +216,7 @@ class Page:
         t = 'Dobara ON Karo'
         d.text(((320 - d.textlength(t, font=F(21, 1))) / 2, H - 88), t,
                font=F(21, 1), fill='white')
-        for i, t in enumerate(['Sab band karo - Ctrl+Alt+Shift+S', 'v0.3.0 - Kharcha: 0']):
+        for i, t in enumerate(['Sab band karo - Ctrl+Alt+Shift+S', 'v0.4.0 - Kharcha: 0']):
             d.text(((320 - d.textlength(t, font=F(15))) / 2, H - 44 + i * 19), t,
                    font=F(15), fill=(143, 168, 200))
 
@@ -328,7 +345,7 @@ p.d.text((CX + 160, y + 32), 'DESKTOP-MUAVMPB', font=F(36, 1), fill='white')
 p.d.ellipse([CX + 162, y + 92, CX + 176, y + 106], fill=(74, 222, 128))
 p.d.text((CX + 186, y + 84), 'Online hai - Muse se jura hua', font=F(20, 1),
          fill=(134, 239, 172))
-p.d.text((CX + 160, y + 120), 'PC Agent v0.3.0  |  Kharcha: 0  |  Sirf aap ke PC ke liye',
+p.d.text((CX + 160, y + 120), 'PC Agent v0.4.0  |  Kharcha: 0  |  Sirf aap ke PC ke liye',
          font=F(17), fill=(168, 192, 220))
 x = CX + 160
 for label in ['Pair hai', 'Relay online', 'Login hai']:
@@ -637,4 +654,83 @@ p.rr([CX + 32, y + 104, CX + CW - 32, y + 164], 12, fill=(15, 23, 42))
 p.d.text((CX + 52, y + 122), '17:12  app.open  ok', font=F(16), fill=(148, 239, 172))
 p.save('09-activity-log')
 
-print('done: 9 mockups in', OUT)
+# ---------- 10. Khyal ----------
+p = Page('khyal', 'Khyal', 'Har cheez ka khyal — halat, backup aur rozana report')
+p.hero('khyal', hexc('#0F766E'), hexc('#15803D'), 'Khyal',
+       'Har cheez ka khyal — halat, backup aur rozana report')
+# Score card: maloom tiles se score (1 masla, 3 dhyan, 1 maloom nahi = 64)
+y = p.card(140, accent=AMBER)
+p.d.ellipse([CX + 32, y + 22, CX + 128, y + 118], fill=AMBERBG)
+p.d.text((CX + 80 - p.d.textlength('64', font=F(40, 1)) / 2, y + 38),
+         '64', font=F(40, 1), fill=AMBER)
+p.d.text((CX + 80 - p.d.textlength('/ 100', font=F(15, 1)) / 2, y + 86),
+         '/ 100', font=F(15, 1), fill=AMBER)
+p.d.text((CX + 156, y + 26), 'Kul halat: theek thaak, kuch dhyan chahiye',
+         font=F(23, 1), fill=INK)
+p.d.text((CX + 156, y + 62),
+         'Har ghante halka check, roz gehra check. Safe masla khud solve,',
+         font=F(16), fill=MUT)
+p.d.text((CX + 156, y + 86),
+         'approval wala kaam queue mein. Aakhri check: aaj 07:12',
+         font=F(16), fill=MUT)
+p.button(CX + CW - 252, y + 24, 220, 'Abhi check karo', BLUE,
+         icon='refresh', h=52)
+p.button(CX + CW - 252, y + 86, 220, 'Gehra check', 'white',
+         ink=BLUE, outline=BORD, h=44)
+# Tiles grid 4x3, har status rang ke saath (ek maloom-nahi tile bhi)
+care_tiles = [
+    ('health', 'TEMPERATURE', 'Maloom nahi', 'Sensor nahi mila', SLATEBG, SLATE),
+    ('folder', 'DISK', '38% jagah khali', 'Sehat (SMART) theek', GREENBG, GREEN),
+    ('target', 'RAM / CPU', '54% / 22%', 'RAM/CPU bojh aam hai', GREENBG, GREEN),
+    ('power', 'BATTERY', '82%', 'Battery theek hai', GREENBG, GREEN),
+    ('security', 'DEFENDER / FIREWALL', 'ON hai', 'Scan 2 din pehle', GREENBG, GREEN),
+    ('refresh', 'WINDOWS UPDATE', '2 update baqi', 'Approval queue mein', AMBERBG, AMBER),
+    ('plug', 'DRIVERS', '1 driver masla', 'Approval queue mein', REDBG, RED),
+    ('power', 'STARTUP BOJH', '18 programs', 'PC sust ho sakta hai', AMBERBG, AMBER),
+    ('wifi', 'INTERNET', 'Chal raha hai', 'Rabta hai', GREENBG, GREEN),
+    ('alert', 'CRASHES', 'Koi crash nahi', '24 ghante saaf', GREENBG, GREEN),
+    ('trash', 'DISK SAFAI', '6.2 GB kachra', 'Temp khud saaf hoga', AMBERBG, AMBER),
+    ('kaam', 'KAAM KI HIFAZAT', 'Sab mehfooz hai', 'Checkpoint chal raha', GREENBG, GREEN),
+]
+ty0 = p.y
+tw = (CW - 36) // 4
+for i, (kind, label, value, detail, tile, ink) in enumerate(care_tiles):
+    tx = CX + (i % 4) * (tw + 12)
+    ty = ty0 + (i // 4) * 116
+    p.rr([tx, ty, tx + tw, ty + 104], 18, fill='white', outline=BORD, w=2)
+    p.d.rectangle([tx + 2, ty + 14, tx + 7, ty + 90], fill=ink)
+    p.rr([tx + 16, ty + 14, tx + 62, ty + 60], 13, fill=tile)
+    p.icon(kind, tx + 39, ty + 37, ink, s=1.3)
+    for j, ln in enumerate(p.wrap(label, F(12, 1), tw - 86)):
+        p.d.text((tx + 74, ty + 15 + j * 16), ln, font=F(12, 1), fill=MUT)
+    for j, ln in enumerate(p.wrap(value, F(16, 1), tw - 86)):
+        p.d.text((tx + 74, ty + 48 + j * 20), ln, font=F(16, 1), fill=INK)
+    p.d.ellipse([tx + 18, ty + 80, tx + 28, ty + 90], fill=ink)
+    p.d.text((tx + 36, ty + 76), detail, font=F(13), fill=MUT)
+p.y = ty0 + 3 * 116 + 4
+# Backup card
+y = p.card(196, accent=GREEN)
+p.card_head(y, 'save', GREENBG, GREEN, 'Backup',
+            'Sirf aap ki choice par — folder yahin chunein, chat/voice se kabhi nahi')
+p.body_text(y + 100, 'Folders: Documents, Desktop  →  D:\\PC Backup   |   '
+                     'Schedule: rozana   |   Aakhri backup: aaj 06:12, ho gaya',
+            size=17)
+bw = (CW - 76) // 2
+p.button(CX + 32, y + 140, bw, 'Abhi backup chalao', GREEN, icon='save', h=48)
+p.button(CX + 44 + bw, y + 140, bw, 'Folder / jagah chunein', 'white',
+         ink=BLUE, outline=BORD, icon='folder', h=48)
+# Rozana report card
+y = p.card(222, accent=BLUE)
+p.card_head(y, 'calendar', BLUEBG, BLUE, 'Rozana report — aaj subah 06:00',
+            'Roz subah "PC ka khyal" report, saade alfaaz mein')
+report = ['Kul halat 64/100. Theek hai: Disk, Battery, Defender/Firewall, Internet.',
+          'Agent ne khud solve kiya: temp/cache saaf kiya (2.1 GB).',
+          'Aap ko karna hai: Windows Update aur driver ki approval dein.',
+          'Maloom nahi (andaza nahi lagaya): Temperature.']
+for i, txt in enumerate(report):
+    ry = y + 102 + i * 30
+    p.d.ellipse([CX + 38, ry + 5, CX + 48, ry + 15], fill=BLUE)
+    p.d.text((CX + 62, ry), txt, font=F(16), fill=INK)
+p.save('10-khyal')
+
+print('done: 10 mockups in', OUT)

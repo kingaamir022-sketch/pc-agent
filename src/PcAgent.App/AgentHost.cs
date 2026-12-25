@@ -43,10 +43,15 @@ public sealed class AgentHost : IDisposable
     public ConnectorRegistry Connectors { get; }
     /// <summary>Health monitor: solve-first; shutdown only extreme danger.</summary>
     public HealthMonitor Health { get; }
+    /// <summary>"Har cheez ka khyal" guardian: halat dashboard, waqt
+    /// par check, safe solve khud, backup, rozana report. State
+    /// DPAPI-protected care.bin mein.</summary>
+    public CareManager Care { get; }
     /// <summary>Muse-like shell (chats/memory/goals/schedules/
     /// proactive/approvals). Brain stays in Muse via relay.</summary>
     public ShellManager Shell { get; }
     private readonly CancellationTokenSource _healthLoopCts = new();
+    private Task? _careTickTask;
     /// <summary>Last login status line for the UI (password kabhi nahi).</summary>
     public string LoginStatusText { get; private set; } =
         "Login nahi hai. Chat ka kaam Login page se Gmail+password " +
@@ -150,11 +155,19 @@ public sealed class AgentHost : IDisposable
                 Path.Combine(DataDir, "health.bin"),
                 DpapiStore.Protect, DpapiStore.Unprotect));
         dispatcherOptions.Health = Health;
+        Care = CommandDispatcher.CreateDefaultCare(dispatcherOptions,
+            stateStore: new ProtectedJsonStore<CareStateDocument>(
+                Path.Combine(DataDir, "care.bin"),
+                DpapiStore.Protect, DpapiStore.Unprotect));
+        dispatcherOptions.Care = Care;
         Dispatcher = new CommandDispatcher(dispatcherOptions);
         // Crash/restart recovery: interrupted active tasks pause at their
         // checkpoint; resume needs a fresh login. (Session expiry alone
         // never pauses a running approved task.)
         Tasks.RecoverInterrupted();
+        // Khyal: pichli dafa app saaf band hui thi ya crash/bijli?
+        // Crash ho to Khyal page par resume ki peshkash dikhegi.
+        Care.NoteStartup();
         _envelopeProcessor = new EnvelopeProcessor(
             Dispatcher, () => _sharedSecret, DeviceId);
         Relay = new RelayClient(this);
@@ -224,6 +237,27 @@ public sealed class AgentHost : IDisposable
         }
         Relay.Start();
         _ = HealthLoopAsync(_healthLoopCts.Token);
+        // Khyal guardian foran pehla tick: check/backup/report jo
+        // due hai woh shuru ho jaye (STOP par TickAsync khud rukta hai).
+        _careTickTask = CareTickGuardedAsync(_healthLoopCts.Token);
+    }
+
+    /// <summary>Care tick health loop ko roke baghair: gehra check
+    /// kuch minute le sakta hai, health alerts us dauraan bhi
+    /// chalte rehne chahiyein. Ek waqt mein ek hi tick.</summary>
+    private async Task CareTickGuardedAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Care.TickAsync(ct);
+            StateChanged?.Invoke();
+        }
+        catch (OperationCanceledException) { /* band ho raha hai */ }
+        catch (Exception ex)
+        {
+            Security.Record("care_tick_error", "medium", null, null,
+                "Care tick error: " + ex.Message);
+        }
     }
 
     /// <summary>Periodic health evaluation + alert/countdown timing.</summary>
@@ -243,6 +277,10 @@ public sealed class AgentHost : IDisposable
                         Security.Record("schedule_due", "info", null, null,
                             $"Schedule ka waqt ho gaya: {due.Title} " +
                             "(sirf approved scope chalega).");
+                    // Har minute khyal tick (halka check har ghante,
+                    // gehra roz, backup schedule par, rozana report).
+                    if (_careTickTask is null || _careTickTask.IsCompleted)
+                        _careTickTask = CareTickGuardedAsync(ct);
                     var summary = Shell.BuildProactiveSummary(
                         Health.SummaryText(), Tasks.Paused().Count,
                         Tasks.List().Count(task => task.ReportQueued));
@@ -590,6 +628,9 @@ public sealed class AgentHost : IDisposable
 
     public void Dispose()
     {
+        // Saaf exit ka nishan: agli start par crash ki peshkash
+        // nahi aayegi. Crash/bijli par Dispose chalta hi nahi.
+        try { Care.MarkCleanExit(); } catch { /* exit na ruke */ }
         _healthLoopCts.Cancel();
         Relay.Dispose();
         Loopback.Dispose();

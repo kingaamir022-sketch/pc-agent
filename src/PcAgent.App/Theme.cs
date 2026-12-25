@@ -629,13 +629,18 @@ internal sealed class ChatBubble : Panel
 }
 
 /// <summary>Status tile: colored icon tile + chhota label + bold value +
-/// rang wala dot. Health/Security/Login pages ki upar wali row.</summary>
+/// rang wala dot. Health/Security/Login pages ki upar wali row.
+/// Detail/UserAction set hon to tile Khyal dashboard wali bari tile
+/// ban jati hai: value + tafseel + "Aap ko:" wali line, kuch kata nahi.</summary>
 internal sealed class StatusTile : Panel
 {
     public string IconKind { get; set; } = "info";
     public string TileLabel { get; set; } = "";
     public string Value { get; set; } = "—";
-    /// <summary>ok | bad | warn | neutral</summary>
+    public string Detail { get; set; } = "";
+    public string UserAction { get; set; } = "";
+    /// <summary>ok (hara) | warn (peela) | bad (laal) |
+    /// unknown (gray, maloom nahi) | neutral</summary>
     public string State { get; set; } = "neutral";
 
     public StatusTile()
@@ -647,9 +652,12 @@ internal sealed class StatusTile : Panel
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
     }
 
-    public void Set(string value, string state)
+    public void Set(string value, string state, string detail = "",
+        string userAction = "")
     {
-        Value = value; State = state; Invalidate();
+        Value = value; State = state;
+        Detail = detail; UserAction = userAction;
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -662,6 +670,8 @@ internal sealed class StatusTile : Panel
             "ok" => (Theme.SuccessBg, Theme.Success),
             "bad" => (Theme.DangerBg, Theme.Danger),
             "warn" => (Theme.AmberBg, Theme.Amber),
+            // Maloom nahi: gray, koi jhoota rang nahi.
+            "unknown" => (Theme.SlateBg, Color.FromArgb(100, 116, 139)),
             _ => (Theme.PrimaryBg, Theme.Primary),
         };
         var rect = new Rectangle(0, 0, Width - 2, Height - 2);
@@ -681,13 +691,40 @@ internal sealed class StatusTile : Panel
                 Width - (int)(78 * sc), (int)(18 * sc)), Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
-            new Rectangle((int)(66 * sc), (int)(36 * sc),
-                Width - (int)(78 * sc), (int)(30 * sc)), Theme.Ink,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
-            TextFormatFlags.EndEllipsis);
         using var dot = new SolidBrush(ink);
-        g.FillEllipse(dot, 18 * sc, Height - 20 * sc, 8 * sc, 8 * sc);
+        if (Detail.Length == 0 && UserAction.Length == 0)
+        {
+            TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
+                new Rectangle((int)(66 * sc), (int)(36 * sc),
+                    Width - (int)(78 * sc), (int)(30 * sc)), Theme.Ink,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis);
+            g.FillEllipse(dot, 18 * sc, Height - 20 * sc, 8 * sc, 8 * sc);
+            return;
+        }
+        // Khyal wali bari tile: dot upar dayein, value poori chauraai
+        // mein wrap, phir tafseel, phir "Aap ko:" line. Height
+        // MainForm 224 rakhta hai taake tang tile par bhi kuch na kate.
+        g.FillEllipse(dot, Width - 26 * sc, 20 * sc, 9 * sc, 9 * sc);
+        var textW = Width - (int)(32 * sc);
+        TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
+            new Rectangle((int)(16 * sc), (int)(60 * sc), textW,
+                (int)(42 * sc)), Theme.Ink,
+            TextFormatFlags.Left | TextFormatFlags.Top |
+            TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+        if (Detail.Length > 0)
+            TextRenderer.DrawText(g, Detail, Theme.Font(9.5f),
+                new Rectangle((int)(16 * sc), (int)(106 * sc), textW,
+                    (int)(62 * sc)), Theme.Muted,
+                TextFormatFlags.Left | TextFormatFlags.Top |
+                TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+        if (UserAction.Length > 0)
+            TextRenderer.DrawText(g, "Aap ko: " + UserAction,
+                Theme.Font(9.5f, FontStyle.Bold),
+                new Rectangle((int)(16 * sc), (int)(172 * sc), textW,
+                    (int)(48 * sc)), ink,
+                TextFormatFlags.Left | TextFormatFlags.Top |
+                TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
     }
 }
 

@@ -55,6 +55,7 @@ decrypted by C# Core, C# envelope decrypted by Python.
 | workspace.create/list/switch/archive/get | OK (isolation tests) |
 | connector.register/list/get/remove/use | OK (registry/permission/cost-gate tests) |
 | pipeline.create (8-step checkpointed video pipeline) | OK (ordering/checklist/thumbnail-source tests) |
+| care.status/check/report/folderReport/backupRun (+ backupConfigure local-only) | OK logic+tests (fake signals); Windows sensors/backup copy Compile-only |
 
 ## Security
 | Control | Status |
@@ -100,6 +101,7 @@ decrypted by C# Core, C# envelope decrypted by Python.
 | Loopback HTTP (status/command/pair) | Compile-only (protocol OK via controller fake-agent tests) |
 | Controller CLI pair/pair-direct/send/direct/devices/status/security-*/evidence + --origin + otp-request/session-status/session-revoke | OK vs fake agent+relay |
 | Controller CLI task-*/workspace-*/connector-*/pipeline-create | OK (mocked-send CLI tests + policy mirror tests) |
+| Controller CLI care-status/care-check [--deep]/care-report/care-folders/care-backup-run | OK (mocked-send CLI tests: type/params, voice backup refusal, backupConfigure bhejne ka koi rasta nahi, care.status login-exempt) |
 | Controller config chmod 600, token env-only never printed | OK |
 
 | Health monitor severity (serious = solve+alert never shutdown; only extreme danger 3-alert flow) | OK (simulated clock/sensors tests) |
@@ -113,6 +115,47 @@ decrypted by C# Core, C# envelope decrypted by Python.
 | Proactive check-ins quiet-hours/no-spam/STOP; approval cards expiry/deny/fresh-OTP | OK |
 | Zero-cost: Kharcha 0, connector free/local/credits/paid labels, paid blocked without approval, free fallback default, no purchase path | OK (agent + controller tests) |
 | Relay free-tier guardrails (60 cmd/min, capped queues/payloads/OTP) | OK (relay test); real Cloudflare runtime untested |
+
+## Khyal guardian — "har cheez ka khyal" (v0.4.0)
+App mein **Khyal** page hai jahan har cheez ki halat ek jagah dikhti hai:
+temperature, disk, RAM/CPU, battery, Defender/Firewall, Windows Update,
+drivers, startup bojh, internet, crashes, disk safai, backup aur kaam ki
+hifazat — har ek ki apni tile, upar kul halat ka score (0–100).
+
+- **Har ghante halka check, roz gehra check** agent khud karti hai. Gehre
+  check mein Windows Update, drivers aur disk safai bhi check hoti hai.
+- **Safe masla khud solve:** jo masla mehfooz tareeqay se khud theek ho
+  sakta hai (misal temp/cache safai, Defender/Firewall wapas ON), agent
+  khud solve karke likh deti hai ke kya theek kiya.
+- **Approval queue:** jis kaam mein aap ki ijazat lazmi hai (Recycle Bin
+  khali karna, Windows Update lagana, driver install), woh approval queue
+  mein aa jata hai — aap ki haan ke baghair woh kaam nahi hota.
+- **Backup sirf aap ki choice par:** backup ke folder aur jagah aap khud
+  Khyal page par chunte hain (rozana ya hafta). Jab tak aap na chunein,
+  agent khud se koi copy shuru nahi karti, sirf Documents/Desktop ka size
+  dikhta hai. Backup set karna door se (chat/voice/controller) kabhi nahi
+  hota; backup chalana chat se fresh login + approval ke saath hota hai,
+  voice par nahi.
+- **Roz subah report:** subah 6 bajay (Pakistan time) ke baad "PC ka
+  khyal" report banti hai — kul halat, kya theek hai, agent ne khud kya
+  solve kiya, aap ko kya karna hai.
+- **"Maloom nahi" usool:** jis cheez ka data/sensor na mile, wahan tile
+  par saaf "Maloom nahi" likha aata hai. Andaza kabhi nahi lagaya jata
+  aur woh cheez score mein shamil nahi hoti — jhoota score kabhi nahi.
+- **STOP par auto khyal band:** STOP dabayein to auto check, backup aur
+  report sab ruk jate hain, sirf halat dikhti hai. Dobara ON karne par
+  khyal phir shuru ho jata hai. Khyal kabhi PC band nahi karta — band
+  sirf bohat bade khatray par health wala usool hai.
+
+| Khyal piece | Status |
+|---|---|
+| Tiles + score (maloom-nahi tile score se bahir) | OK (evaluator tests) |
+| Halka har ghante / gehra roz check, safe solve khud, approval queue (24h cooldown) | OK logic (fake signals/clock tests); Windows signals Compile-only |
+| Backup config local-only, destination source ke andar mana, rozana/hafta schedule, purani backup par alert tile | OK logic; asal copy Windows par Compile-only |
+| Roz subah 06:00 PKT report | OK (clock tests) |
+| STOP par auto care band, care.status phir bhi halat deti hai | OK (dispatcher tests) |
+| care.backupRun sensitive (fresh login + approval), voice refused; care.backupConfigure remote hamesha refused | OK (agent + controller tests) |
+| Crash peshkash (app saaf band na hui ho to resume ki peshkash) | OK logic; UI Compile-only |
 
 ## Delivery
 | Piece | Status |

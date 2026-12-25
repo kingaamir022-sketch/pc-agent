@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
@@ -1062,5 +1064,457 @@ public sealed class WindowsOsLayer : IOsLayer
         {
             return new HealthRepairActionResult(false, ex.Message);
         }
+    }
+
+    // ---------------- "har cheez ka khyal" guardian signals ----------------
+    // Har field best-effort: jo na mile woh null = "maloom nahi",
+    // andaza kabhi nahi. Saaray PowerShell scripts fixed hain, koi
+    // user input script mein nahi jata. Compile-verified only until
+    // the live PC test.
+
+    private static readonly HttpClient CareHttp = new()
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
+    public async Task<CareSnapshot> CareSignalsAsync(bool deep,
+        CancellationToken ct)
+    {
+        // Bhaari checks saath saath chalte hain taake gehra check bhi
+        // dispatcher ki 5-minute hadd ke andar rahe.
+        var healthTask = HealthSignalsAsync(ct);
+        var defenderTask = DefenderScanAgeDaysAsync(ct);
+        var internetTask = InternetOnlineAsync(ct);
+        var tempTask = Task.Run(() => TempBytes(ct),
+            CancellationToken.None);
+        var recycleTask = Task.Run(() => RecycleBinBytes(ct),
+            CancellationToken.None);
+        var updateTask = deep ? WindowsUpdateAsync(ct) : null;
+        var driverTask = deep ? DriversAsync(ct) : null;
+
+        int? startup = null;
+        try { startup = (await SystemStartupAsync(ct)).Count; }
+        catch { /* maloom nahi */ }
+
+        var health = await healthTask;
+        var defenderAge = await defenderTask;
+        var internet = await internetTask;
+        var temp = await tempTask;
+        var recycle = await recycleTask;
+        (int? Pending, bool? Restart) update = (null, null);
+        (int? Problem, int? Old) drivers = (null, null);
+        if (updateTask is not null) update = await updateTask;
+        if (driverTask is not null) drivers = await driverTask;
+
+        var unknown = new List<string>();
+        if (startup is null) unknown.Add("startup");
+        if (internet is null) unknown.Add("internet");
+        if (temp is null) unknown.Add("temp size");
+        if (recycle is null) unknown.Add("Recycle Bin size");
+        if (defenderAge is null) unknown.Add("Defender scan age");
+        if (deep && update.Pending is null) unknown.Add("Windows Update");
+        if (deep && update.Restart is null) unknown.Add("restart-required");
+        if (deep && drivers.Problem is null) unknown.Add("drivers");
+        var detail =
+            "Care snapshot (health sensors + startup/internet/safai" +
+            (deep ? " + Windows Update/drivers" : "") + ")." +
+            (unknown.Count > 0
+                ? " Maloom nahi: " + string.Join(", ", unknown) + "."
+                : "");
+        var extra = new CareExtraSignals(
+            WindowsUpdatePending: update.Pending,
+            WindowsUpdateRestartRequired: update.Restart,
+            DriverProblemCount: drivers.Problem,
+            DriverOldCount: drivers.Old,
+            StartupEntryCount: startup,
+            InternetOnline: internet,
+            TempBytes: temp,
+            RecycleBinBytes: recycle,
+            DefenderScanAgeDays: defenderAge,
+            UptimeDays: Math.Round(
+                Environment.TickCount64 / 86400000.0, 2),
+            Detail: detail);
+        return new CareSnapshot(health, extra,
+            DateTimeOffset.UtcNow.ToString("o"), deep);
+    }
+
+    /// <summary>Internet check: Windows wala NCSI test address.
+    /// Network adapter hi band ho ya jawab na aye to false (check ka
+    /// nateeja hai, andaza nahi); check cancel ho jaye to null.</summary>
+    private static async Task<bool?> InternetOnlineAsync(
+        CancellationToken ct)
+    {
+        try
+        {
+            if (!NetworkInterface.GetIsNetworkAvailable()) return false;
+        }
+        catch { return null; }
+        try
+        {
+            using var timeout = CancellationTokenSource
+                .CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            using var response = await CareHttp.GetAsync(
+                "http://www.msftconnecttest.com/connecttest.txt",
+                timeout.Token);
+            var body = await response.Content
+                .ReadAsStringAsync(timeout.Token);
+            // Captive portal par jawab kuch aur hota hai: internet
+            // asal mein band/mahdood hai.
+            return body.Trim() == "Microsoft Connect Test";
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch { return false; }
+    }
+
+    private async Task<double?> DefenderScanAgeDaysAsync(
+        CancellationToken ct)
+    {
+        var script =
+            "$mp = Get-MpComputerStatus -ErrorAction SilentlyContinue; " +
+            "if (-not $mp) { [pscustomobject]@{ageDays=$null} | " +
+            "ConvertTo-Json -Compress } else { " +
+            "$last = @($mp.QuickScanEndTime, $mp.FullScanEndTime) | " +
+            "Where-Object { $_ } | Sort-Object -Descending | " +
+            "Select-Object -First 1; " +
+            "$age = if ($last) { [math]::Round(" +
+            "((Get-Date) - $last).TotalDays, 1) } else { $null }; " +
+            "[pscustomobject]@{ageDays=$age} | ConvertTo-Json -Compress }";
+        try
+        {
+            var json = await RunFixedPowerShellJsonAsync(script, 30000, ct);
+            if (json is not null &&
+                json.Value.TryGetProperty("ageDays", out var v) &&
+                v.ValueKind == JsonValueKind.Number)
+                return v.GetDouble();
+        }
+        catch { /* maloom nahi (scan kabhi na hua ho to bhi null) */ }
+        return null;
+    }
+
+    private async Task<(int? Pending, bool? Restart)> WindowsUpdateAsync(
+        CancellationToken ct)
+    {
+        bool? restart = null;
+        try
+        {
+            using var rebootRequired = Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\" +
+                @"WindowsUpdate\Auto Update\RebootRequired");
+            using var rebootPending = Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\" +
+                @"Component Based Servicing\RebootPending");
+            restart = rebootRequired is not null ||
+                      rebootPending is not null;
+        }
+        catch { restart = null; }
+        int? pending = null;
+        var script =
+            "$session = New-Object -ComObject Microsoft.Update.Session; " +
+            "$searcher = $session.CreateUpdateSearcher(); " +
+            "$result = $searcher.Search('IsInstalled=0 and IsHidden=0'); " +
+            "[pscustomobject]@{pending=$result.Updates.Count} | " +
+            "ConvertTo-Json -Compress";
+        try
+        {
+            var json = await RunFixedPowerShellJsonAsync(script, 180000, ct);
+            if (json is not null &&
+                json.Value.TryGetProperty("pending", out var v) &&
+                v.ValueKind == JsonValueKind.Number)
+                pending = v.GetInt32();
+        }
+        catch { pending = null; }
+        return (pending, restart);
+    }
+
+    private async Task<(int? Problem, int? Old)> DriversAsync(
+        CancellationToken ct)
+    {
+        // Purana driver = 5 saal se purani date, Microsoft ke generic
+        // driver ginti mein nahi (woh hamesha purane lagte hain).
+        var script =
+            "$entities = @(Get-CimInstance Win32_PnPEntity " +
+            "-ErrorAction SilentlyContinue); " +
+            "$problem = if ($entities.Count -gt 0) { " +
+            "@($entities | Where-Object { " +
+            "$_.ConfigManagerErrorCode -ne 0 }).Count } else { $null }; " +
+            "$signed = @(Get-CimInstance Win32_PnPSignedDriver " +
+            "-ErrorAction SilentlyContinue); " +
+            "$cutoff = (Get-Date).AddYears(-5); " +
+            "$old = if ($signed.Count -gt 0) { @($signed | Where-Object { " +
+            "$_.DriverDate -and $_.DriverDate -lt $cutoff -and " +
+            "$_.DriverProviderName -ne 'Microsoft' }).Count } " +
+            "else { $null }; " +
+            "[pscustomobject]@{problem=$problem; old=$old} | " +
+            "ConvertTo-Json -Compress";
+        try
+        {
+            var json = await RunFixedPowerShellJsonAsync(script, 90000, ct);
+            if (json is null) return (null, null);
+            int? Get(string name) =>
+                json.Value.TryGetProperty(name, out var v) &&
+                v.ValueKind == JsonValueKind.Number ? v.GetInt32() : null;
+            return (Get("problem"), Get("old"));
+        }
+        catch { return (null, null); }
+    }
+
+    private static long? TempBytes(CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var paths = new List<string> { Path.GetTempPath() };
+        var windows = Environment.GetFolderPath(
+            Environment.SpecialFolder.Windows);
+        if (windows.Length > 0)
+            paths.Add(Path.Combine(windows, "Temp"));
+        long total = 0;
+        foreach (var path in paths.Distinct(
+                     StringComparer.OrdinalIgnoreCase))
+        {
+            if (!Directory.Exists(path)) continue;
+            var size = DirectorySizeBytes(path, deadline, ct);
+            if (size is null) return null; // adhoora size nahi dikhana
+            total += size.Value;
+        }
+        return total;
+    }
+
+    private static long? RecycleBinBytes(CancellationToken ct)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Environment.SystemDirectory);
+            if (string.IsNullOrEmpty(root)) return null;
+            var bin = Path.Combine(root, "$Recycle.Bin");
+            // Sirf is user ka Recycle Bin (doosray users ke folder
+            // par permission nahi hoti, size adhoora ho jata).
+            string? sid = null;
+            try { sid = WindowsIdentity.GetCurrent().User?.Value; }
+            catch { /* SID na mile to poora bin */ }
+            var target = sid is not null
+                ? Path.Combine(bin, sid) : bin;
+            if (!Directory.Exists(target)) return 0;
+            return DirectorySizeBytes(target,
+                DateTime.UtcNow.AddSeconds(20), ct);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Folder ka kul size. Koi hissa parha na ja sakay ya
+    /// waqt khatam ho jaye to null (adhoora size asal keh kar nahi
+    /// dikhana). Junction/symlink ke peeche nahi jata.</summary>
+    private static long? DirectorySizeBytes(string path,
+        DateTime deadlineUtc, CancellationToken ct)
+    {
+        long total = 0;
+        long seen = 0;
+        var stack = new Stack<string>();
+        stack.Push(path);
+        while (stack.Count > 0)
+        {
+            var dir = stack.Pop();
+            try
+            {
+                foreach (var entry in new DirectoryInfo(dir)
+                             .EnumerateFileSystemInfos())
+                {
+                    if ((++seen & 511) == 0 &&
+                        (ct.IsCancellationRequested ||
+                         DateTime.UtcNow > deadlineUtc))
+                        return null;
+                    if (entry is DirectoryInfo sub)
+                    {
+                        if ((sub.Attributes &
+                             FileAttributes.ReparsePoint) == 0)
+                            stack.Push(sub.FullName);
+                    }
+                    else if (entry is FileInfo file)
+                        total += file.Length;
+                }
+            }
+            catch { return null; }
+        }
+        return total;
+    }
+
+    /// <summary>Documents/Desktop size report (sirf report, copy
+    /// kabhi khud shuru nahi hoti). Na parha ja sakay to null bytes.</summary>
+    public async Task<List<(string Name, string Path, long? Bytes)>>
+        CareFolderReportAsync(CancellationToken ct)
+    {
+        var folders = new[]
+        {
+            ("Documents", Environment.GetFolderPath(
+                Environment.SpecialFolder.MyDocuments)),
+            ("Desktop", Environment.GetFolderPath(
+                Environment.SpecialFolder.Desktop)),
+        };
+        var tasks = folders.Select(f => Task.Run(() =>
+        {
+            long? bytes = null;
+            if (!string.IsNullOrWhiteSpace(f.Item2) &&
+                Directory.Exists(f.Item2))
+                bytes = DirectorySizeBytes(f.Item2,
+                    DateTime.UtcNow.AddSeconds(100), ct);
+            return (f.Item1, f.Item2 ?? "", bytes);
+        }, CancellationToken.None)).ToArray();
+        return (await Task.WhenAll(tasks)).ToList();
+    }
+
+    /// <summary>Incremental backup: sirf nayi/badli files copy hoti
+    /// hain, har folder destination ke andar apne naam ke subfolder
+    /// mein, destination se kuch delete kabhi nahi hota. Ghalti par
+    /// baaki copy jaari rehti hai aur detail mein sach likha aata hai.</summary>
+    public async Task<(bool Ok, string Detail, int Files, long Bytes)>
+        RunCareBackupAsync(CareBackupConfig config, CancellationToken ct) =>
+        await Task.Run(() => RunCareBackup(config, ct),
+            CancellationToken.None);
+
+    private static (bool Ok, string Detail, int Files, long Bytes)
+        RunCareBackup(CareBackupConfig config, CancellationToken ct)
+    {
+        var destRoot = (config.Destination ?? "").Trim();
+        if (destRoot.Length == 0)
+            return (false, "Backup ki jagah set nahi hai.", 0, 0);
+        try { Directory.CreateDirectory(destRoot); }
+        catch (Exception ex)
+        {
+            return (false, "Backup ki jagah nahi ban saki (" +
+                           destRoot + "): " + ex.Message, 0, 0);
+        }
+        var destFull = Path.GetFullPath(destRoot).TrimEnd(
+            Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        int files = 0, unchanged = 0, skippedLinks = 0, errorCount = 0;
+        long bytes = 0;
+        var errors = new List<string>();
+        void NoteError(string message)
+        {
+            errorCount++;
+            if (errors.Count < 5) errors.Add(message);
+        }
+        var usedNames = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var folder in config.Folders)
+        {
+            var src = (folder ?? "").Trim();
+            if (src.Length == 0) continue;
+            if (!Directory.Exists(src))
+            {
+                NoteError("Folder nahi mila: " + src);
+                continue;
+            }
+            var srcFull = Path.GetFullPath(src).TrimEnd(
+                Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar);
+            // Destination source ke andar (ya source destination ke
+            // andar) ho to copy khud ko hi copy karne lagegi.
+            if (destFull.Equals(srcFull, StringComparison.OrdinalIgnoreCase) ||
+                destFull.StartsWith(srcFull + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase) ||
+                srcFull.StartsWith(destFull + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                NoteError("Backup ki jagah is folder ke andar/bahar " +
+                          "takra rahi hai, yah folder chhor diya: " + src);
+                continue;
+            }
+            var name = Path.GetFileName(srcFull);
+            if (name.Length == 0) // drive root, masalan D:\
+                name = srcFull.TrimEnd(':') + "_drive";
+            foreach (var bad in Path.GetInvalidFileNameChars())
+                name = name.Replace(bad, '_');
+            var unique = name;
+            for (int i = 2; !usedNames.Add(unique); i++)
+                unique = name + " (" + i + ")";
+            var destDir = Path.Combine(destFull, unique);
+            var stack = new Stack<(string Src, string Dst)>();
+            stack.Push((srcFull, destDir));
+            while (stack.Count > 0)
+            {
+                if (ct.IsCancellationRequested)
+                    return (false,
+                        "Backup beech mein ruk gaya (cancel). Ab tak " +
+                        files + " files copy ho chuki hain; destination " +
+                        "se kuch delete nahi hua.", files, bytes);
+                var (srcDir, dstDir) = stack.Pop();
+                try { Directory.CreateDirectory(dstDir); }
+                catch (Exception ex)
+                {
+                    NoteError(dstDir + ": " + ex.Message);
+                    continue;
+                }
+                List<FileSystemInfo> entries;
+                try
+                {
+                    entries = new DirectoryInfo(srcDir)
+                        .EnumerateFileSystemInfos().ToList();
+                }
+                catch (Exception ex)
+                {
+                    NoteError(srcDir + ": " + ex.Message);
+                    continue;
+                }
+                foreach (var entry in entries)
+                {
+                    if (ct.IsCancellationRequested)
+                        return (false,
+                            "Backup beech mein ruk gaya (cancel). Ab tak " +
+                            files + " files copy ho chuki hain; " +
+                            "destination se kuch delete nahi hua.",
+                            files, bytes);
+                    if (entry is DirectoryInfo sub)
+                    {
+                        if ((sub.Attributes &
+                             FileAttributes.ReparsePoint) != 0)
+                        {
+                            skippedLinks++;
+                            continue;
+                        }
+                        stack.Push((sub.FullName,
+                            Path.Combine(dstDir, sub.Name)));
+                    }
+                    else if (entry is FileInfo file)
+                    {
+                        var target = Path.Combine(dstDir, file.Name);
+                        try
+                        {
+                            var existing = new FileInfo(target);
+                            bool copy = !existing.Exists ||
+                                existing.Length != file.Length ||
+                                file.LastWriteTimeUtc >
+                                existing.LastWriteTimeUtc.AddSeconds(1);
+                            if (!copy) { unchanged++; continue; }
+                            File.Copy(file.FullName, target,
+                                overwrite: true);
+                            File.SetLastWriteTimeUtc(target,
+                                file.LastWriteTimeUtc);
+                            files++;
+                            bytes += file.Length;
+                        }
+                        catch (Exception ex)
+                        {
+                            NoteError(file.FullName + ": " + ex.Message);
+                        }
+                    }
+                }
+            }
+        }
+        var notes = new List<string>();
+        if (unchanged > 0)
+            notes.Add(unchanged + " files pehle se mojood theen, " +
+                      "dobara copy nahi huin.");
+        if (skippedLinks > 0)
+            notes.Add(skippedLinks + " shortcut/junction folder " +
+                      "chhor diye gaye.");
+        notes.Add("Destination se kuch delete nahi hua.");
+        if (errorCount > 0)
+            return (false,
+                errorCount + " cheezein copy nahi ho sakin. " +
+                "Pehli ghaltiyan: " + string.Join("; ", errors) + ". " +
+                string.Join(" ", notes), files, bytes);
+        return (true, string.Join(" ", notes), files, bytes);
     }
 }

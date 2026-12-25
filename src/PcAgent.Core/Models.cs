@@ -179,6 +179,14 @@ public static class CommandTypes
     /// <summary>Local-only: health settings change only in the app.</summary>
     public const string HealthSettings = "health.settings";
     public const string HealthRepairApprove = "health.repairApprove";
+    // "Har cheez ka khyal" guardian (v0.4.0)
+    public const string CareStatus = "care.status";
+    public const string CareCheck = "care.check";
+    public const string CareReport = "care.report";
+    public const string CareFolderReport = "care.folderReport";
+    /// <summary>Local-only: backup folders sirf user app mein chunta hai.</summary>
+    public const string CareBackupConfigure = "care.backupConfigure";
+    public const string CareBackupRun = "care.backupRun";
     // Muse-like shell (chats/memory/goals/schedules/proactive/approvals)
     public const string ShellChatCreate = "shell.chatCreate";
     public const string ShellChatList = "shell.chatList";
@@ -219,6 +227,8 @@ public static class CommandTypes
         ConnectorRegister, ConnectorList, ConnectorGet, ConnectorRemove,
         ConnectorUse, PipelineCreate,
         HealthStatus, HealthAlertAck, HealthSettings, HealthRepairApprove,
+        CareStatus, CareCheck, CareReport, CareFolderReport,
+        CareBackupConfigure, CareBackupRun,
         ShellChatCreate, ShellChatList, ShellChatRename, ShellChatArchive,
         ShellChatPost, ShellChatHistory, ShellMemoryList, ShellMemorySet,
         ShellGoalCreate, ShellGoalList, ShellGoalUpdate,

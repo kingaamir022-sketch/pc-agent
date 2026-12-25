@@ -77,6 +77,25 @@ internal static class Icons
                 }
                 Lines((6.5f, 10.5f), (8.8f, 10.5f), (10, 8.4f), (11.2f, 12.4f), (12.2f, 10.5f), (13.8f, 10.5f));
                 break;
+            case "khyal": // shield ke andar dil — har cheez ka khyal
+                using (var path = new GraphicsPath())
+                {
+                    path.AddLines(new[] { P(10, 2.8f), P(16.2f, 4.8f), P(16.2f, 9.8f) });
+                    path.AddBezier(P(16.2f, 9.8f), P(16.2f, 13.8f), P(13.6f, 15.9f), P(10, 17.4f));
+                    path.AddBezier(P(10, 17.4f), P(6.4f, 15.9f), P(3.8f, 13.8f), P(3.8f, 9.8f));
+                    path.AddLine(P(3.8f, 9.8f), P(3.8f, 4.8f));
+                    path.CloseFigure();
+                    g.DrawPath(pen, path);
+                }
+                using (var path = new GraphicsPath())
+                {
+                    path.AddBezier(P(10, 13.8f), P(6.6f, 11.2f), P(6.2f, 8.6f), P(7.7f, 7.3f));
+                    path.AddBezier(P(7.7f, 7.3f), P(8.8f, 6.4f), P(9.8f, 6.9f), P(10, 8));
+                    path.AddBezier(P(10, 8), P(10.2f, 6.9f), P(11.2f, 6.4f), P(12.3f, 7.3f));
+                    path.AddBezier(P(12.3f, 7.3f), P(13.8f, 8.6f), P(13.4f, 11.2f), P(10, 13.8f));
+                    g.DrawPath(pen, path);
+                }
+                break;
             case "security": // shield + check
                 using (var path = new GraphicsPath())
                 {

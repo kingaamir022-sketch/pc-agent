@@ -326,6 +326,7 @@ public static class SensitiveGate
             case CommandTypes.FileDelete: reason = "file.delete"; return true;
             case CommandTypes.ProcessKill: reason = "process.kill"; return true;
             case CommandTypes.SecurityBlockIp: reason = "security.blockIp"; return true;
+            case CommandTypes.CareBackupRun: reason = "care.backupRun"; return true;
             case CommandTypes.PowerLock:
             case CommandTypes.PowerSleep:
             case CommandTypes.PowerRestart:

@@ -238,6 +238,47 @@ masla solve karegi, us ke baad hi kaam resume hoga**:
 Health settings (bade-khatray auto-shutdown ON/OFF, alerts ka waqfa) sirf PC
 par app se badalti hain — door se ya voice se nahi.
 
+## Khyal — har cheez ka khyal
+
+App mein **Khyal** page hai jahan aap ke PC ki har cheez ki halat ek jagah
+nazar aati hai: temperature, disk ki jagah aur sehat, RAM/CPU ka bojh,
+battery, Defender/Firewall, Windows Update, drivers, startup bojh,
+internet, crashes, disk safai, backup aur aap ke kaam ki hifazat. Upar
+kul halat ka score (0–100) bhi likha hota hai.
+
+- **Har ghante halka check, roz gehra check** agent khud karti hai —
+  aap ko kuch karne ki zaroorat nahi. Gehre check mein Windows Update,
+  drivers aur disk safai bhi dekhi jati hai.
+- **Safe masla khud solve:** jo masla mehfooz tareeqay se khud theek ho
+  sakta hai (misal temp/cache ki safai, Defender/Firewall wapas ON
+  karna), agent khud solve karke bata deti hai ke kya theek kiya.
+- **Approval queue:** jis kaam ke liye aap ki ijazat lazmi hai (Recycle
+  Bin khali karna, Windows Update lagana, driver install karna), woh
+  approval queue mein aa jata hai. Aap ki haan ke baghair woh kaam
+  kabhi nahi hoga.
+- **Backup sirf aap ki choice par:** aham folders ki backup tabhi shuru
+  hogi jab aap khud Khyal page par folder aur backup ki jagah chunein
+  ge (rozana ya hafta). Jab tak aap na chunein, agent khud se koi copy
+  shuru nahi karegi — sirf Documents/Desktop ka size dikhayegi taake
+  aap faisla kar saken. Backup set karna sirf PC par app se hota hai,
+  chat/voice se kabhi nahi; backup chalana chat se fresh login aur
+  aap ki approval ke saath hota hai, voice par nahi hota.
+- **Roz subah report:** har roz subah 6 bajay (Pakistan time) ke baad
+  "PC ka khyal" report tayyar hoti hai — kul halat kaisi hai, kya theek
+  hai, agent ne khud kya solve kiya, aur aap ko kya karna hai.
+- **"Maloom nahi" usool:** jis cheez ka data na mile (misal is PC par
+  temperature sensor hi na ho), wahan saaf "Maloom nahi" likha aayega.
+  Agent andaza kabhi nahi lagayegi aur woh cheez score mein shamil
+  nahi hogi — jhoota score kabhi nahi dikhega.
+- **STOP par auto khyal band:** STOP dabate hi auto check, backup aur
+  report sab ruk jate hain, sirf halat nazar aati hai. Dobara ON
+  karne par khyal phir shuru ho jata hai. Khyal wala hissa PC kabhi
+  band nahi karta — PC band sirf bohat bade khatray par hota hai
+  (upar wala health usool).
+
+Chat mein aap kabhi bhi pooch sakte hain: "PC ka khyal kaisa hai?" —
+halat, score aur rozana report wahin mil jayegi.
+
 ## Muse jaisa shell (chats, goals, schedules, approvals)
 
 App mein Muse jaisa mahaul bhi hai: har kaam ki apni **named chat** (apni

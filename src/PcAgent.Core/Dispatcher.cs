@@ -40,6 +40,9 @@ public sealed class DispatcherOptions
     /// Host supplies the live instance (popup/email/state store);
     /// default is built from Os/Tasks/Security.</summary>
     public HealthMonitor? Health { get; set; }
+    /// <summary>"Har cheez ka khyal" guardian. Host supplies the live
+    /// instance (DPAPI state); default built from Os/Shell/Tasks.</summary>
+    public CareManager? Care { get; set; }
     /// <summary>Muse-like shell (chats/memory/goals/schedules/
     /// proactive/approvals). Host supplies DPAPI-backed instance.</summary>
     public ShellManager Shell { get; init; } = new(
@@ -68,11 +71,13 @@ public sealed class CommandDispatcher
 {
     private readonly DispatcherOptions _opt;
     public HealthMonitor Health { get; }
+    public CareManager Care { get; }
 
     public CommandDispatcher(DispatcherOptions options)
     {
         _opt = options;
         Health = options.Health ?? CreateDefaultHealth(options);
+        Care = options.Care ?? CreateDefaultCare(options);
     }
 
     /// <summary>Default health wiring from dispatcher dependencies.
@@ -172,6 +177,35 @@ public sealed class CommandDispatcher
     /// <param name="local">True only when called from this app's own UI
     /// (physical access). Remote transports must never pass true; a remote
     /// command claiming origin "local" is refused.</param>
+    /// <summary>Default care wiring: Os signals/repairs/backup, shell
+    /// approval queue, STOP gate, paused-task count.</summary>
+    public static CareManager CreateDefaultCare(DispatcherOptions opt,
+        ProtectedJsonStore<CareStateDocument>? stateStore = null,
+        Func<DateTimeOffset>? clock = null)
+    {
+        return new CareManager(new CareManagerOptions
+        {
+            Settings = opt.Settings,
+            Store = stateStore,
+            Clock = clock,
+            IsStopped = () => opt.Stop.IsStopped,
+            PausedTaskCount = () => opt.Tasks.Paused().Count,
+            ReadSignalsAsync = (deep, ct) => opt.Os.CareSignalsAsync(deep, ct),
+            RunRepairAsync = (code, ct) => opt.Os.RunHealthRepairAsync(code, ct),
+            CreateApproval = (title, detail) =>
+            {
+                opt.Shell.CreateApproval(title, detail, sensitive: true,
+                    expiresMinutes: 1440);
+                return true;
+            },
+            FolderReportAsync = ct => opt.Os.CareFolderReportAsync(ct),
+            RunBackupAsync = (config, ct) =>
+                opt.Os.RunCareBackupAsync(config, ct),
+            LogEvent = (evt, detail) =>
+                opt.Security.Record(evt, "info", null, null, detail),
+        });
+    }
+
     public async Task<ResultObj> DispatchAsync(CommandObj command,
         CancellationToken ct = default, bool local = false)
     {
@@ -246,6 +280,7 @@ public sealed class CommandDispatcher
         }
         if (_opt.Stop.IsStopped && type != CommandTypes.StatusPing &&
             type != CommandTypes.HealthStatus &&
+            type != CommandTypes.CareStatus &&
             type != CommandTypes.HealthAlertAck)
             return ResultObj.Failure(id, ErrorCodes.Stopped,
                 "Agent STOP mode mein hai. PC par app se dobara ON karein. (Emergency stop is active; re-enable locally on the PC.)");
@@ -295,8 +330,10 @@ public sealed class CommandDispatcher
         // (PC par app se health alert ka jawab login se pehle bhi).
         bool loginExempt = type == CommandTypes.StatusPing ||
             type == CommandTypes.HealthStatus ||
+            type == CommandTypes.CareStatus ||
             (origin == CommandOrigin.Local &&
-             type.StartsWith("health.", StringComparison.OrdinalIgnoreCase));
+             (type.StartsWith("health.", StringComparison.OrdinalIgnoreCase) ||
+              type.StartsWith("care.", StringComparison.OrdinalIgnoreCase)));
         if (!loginExempt && !_opt.Session.IsLoggedIn() &&
             !IsInScopeRunningTaskWork(command))
         {
@@ -521,6 +558,7 @@ public sealed class CommandDispatcher
                             updatedAtUtc = t.UpdatedAtUtc,
                         }).ToList(),
                     health = Health.PingSummary(),
+                    care = Care.Status(),
                     kharcha = "Kharcha: 0",
                     zeroCost = ZeroCostPolicy.StatusPayload(
                         _opt.Connectors.List()),
@@ -569,6 +607,55 @@ public sealed class CommandDispatcher
                     message = "Health settings sirf PC par app se badalti hain.",
                     health = Health.StatusPayload(),
                 };
+            // ---------- "Har cheez ka khyal" guardian ----------
+            case CommandTypes.CareStatus:
+                return Care.Status();
+            case CommandTypes.CareCheck:
+            {
+                var deep = OptBool(p, "deep") ?? false;
+                var origin = CommandOrigins.Parse(cmd.Origin);
+                var r = await Care.CheckAsync(deep,
+                    manual: origin == CommandOrigin.Local, ct)
+                    .ConfigureAwait(false);
+                return new
+                {
+                    score = r.Score,
+                    scoreWords = CareEvaluator.ScoreWords(r.Score),
+                    tiles = r.Tiles.Select(t => t.Structured()).ToList(),
+                    solved = r.Solved,
+                    approvalsCreated = r.ApprovalsCreated,
+                    alerts = r.Alerts,
+                    deep = r.Deep,
+                    skippedStopped = r.SkippedStopped,
+                    care = Care.Status(),
+                };
+            }
+            case CommandTypes.CareReport:
+                return new
+                {
+                    pktDate = Care.State.DailyReportPktDate,
+                    text = Care.State.DailyReportText.Length > 0
+                        ? Care.State.DailyReportText
+                        : Care.BuildDailyReport(),
+                    care = Care.Status(),
+                };
+            case CommandTypes.CareFolderReport:
+                return await Care.FolderReportAsync(ct).ConfigureAwait(false);
+            case CommandTypes.CareBackupConfigure:
+            {
+                // Reached only locally (remote refused by OriginGate).
+                var folders = OptStringArray(p, "folders") ?? new();
+                var (ok, message) = Care.ConfigureBackupLocal(folders,
+                    OptString(p, "destination") ?? "",
+                    OptString(p, "schedule") ?? "rozana");
+                return new { ok, message, care = Care.Status() };
+            }
+            case CommandTypes.CareBackupRun:
+            {
+                var (ok, message) = await Care.RunBackupAsync(ct)
+                    .ConfigureAwait(false);
+                return new { ok, message, care = Care.Status() };
+            }
             // ---------- Muse-like shell ----------
             case CommandTypes.ShellChatCreate:
                 return ShellPayload(_opt.Shell.CreateChat(

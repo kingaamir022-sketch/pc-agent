@@ -89,6 +89,7 @@ public static class UiLayout
         ("pairing", "pairing", "#1D4ED8", "#0E7490"),
         ("otp", "otp", "#6D28D9", "#1D4ED8"),
         ("health", "health", "#15803D", "#0E7490"),
+        ("khyal", "khyal", "#0F766E", "#15803D"),
         ("security", "security", "#0F766E", "#1E3A8A"),
         ("kaam", "kaam", "#B45309", "#B91C1C"),
         ("chats", "chats", "#2563EB", "#6D28D9"),
@@ -114,6 +115,7 @@ public static class UiLayout
         ("pairing", "Sirf aap ka Muse is PC se jurega"),
         ("otp", "Kaam app mein Gmail+password login ke baad shuru hoga"),
         ("health", "Masla solve hoga, PC sirf bohat bade khatray par band hoga"),
+        ("khyal", "Har cheez ka khyal — halat, backup aur rozana report"),
         ("security", "Firewall, Defender aur hamlay ke saboot"),
         ("kaam", "Ruka kaam, workspaces aur juri hui platforms"),
         ("chats", "Har kaam ki apni chat, goals aur approvals"),
@@ -131,6 +133,25 @@ public static class UiLayout
         ("bsod", "Blue screen", "alert"),
         ("defender", "Defender", "security"),
         ("firewall", "Firewall", "security"),
+    };
+
+    /// <summary>Khyal dashboard tiles: (id, label, icon). Har cheez
+    /// ek tile — temperature se backup tak.</summary>
+    public static readonly (string Id, string Label, string Icon)[] CareTiles =
+    {
+        ("temperature", "Temperature", "health"),
+        ("disk", "Disk", "folder"),
+        ("ram_cpu", "RAM / CPU", "target"),
+        ("battery", "Battery", "power"),
+        ("protection", "Defender / Firewall", "security"),
+        ("windows_update", "Windows Update", "refresh"),
+        ("drivers", "Drivers", "plug"),
+        ("startup", "Startup bojh", "power"),
+        ("internet", "Internet", "wifi"),
+        ("crashes", "Crashes", "alert"),
+        ("cleanup", "Disk safai", "trash"),
+        ("backup", "Backup", "save"),
+        ("kaam", "Kaam ki hifazat", "kaam"),
     };
 
     /// <summary>Security page protection tiles: (id, label, icon).</summary>
@@ -332,6 +353,7 @@ public static class UiLayout
         ("pairing", "Pairing"),
         ("otp", "Gmail Login"),
         ("health", "PC Health"),
+        ("khyal", "Khyal"),
         ("security", "Security"),
         ("kaam", "Kaam / Workspaces"),
         ("chats", "Chats / Goals"),
@@ -359,7 +381,7 @@ public static class UiLayout
     public const string InputBorder = "#CBD5E1";
     /// <summary>Vector icon kind per section id (drawn, never font glyphs).</summary>
     public static readonly string[] IconKinds =
-        { "home", "pairing", "otp", "health", "security", "kaam", "chats",
+        { "home", "pairing", "otp", "health", "khyal", "security", "kaam", "chats",
           "settings", "log", "stop", "capcut", "chrome", "camera", "send",
           "check", "clock", "alert", "mail", "refresh", "trash", "save",
           "folder", "target", "calendar", "eye", "power", "info", "wifi",
@@ -425,6 +447,12 @@ public static class PlainActivity
             "security.events" => "Security alerts dekhe",
             "security.evidenceExport" => "Saboot export kiya",
             "health.status" => "PC health check ki",
+            "care.status" => "PC ke khyal ki halat dekhi",
+            "care.check" => "PC ka khyal-check kiya",
+            "care.report" => "Rozana khyal report dekhi",
+            "care.folderReport" => "Folders ka size dekha",
+            "care.backupRun" => "Backup chalaya",
+            "care.backupConfigure" => "Backup set kiya",
             "health.repairApprove" => "PC repair ki approval di",
             _ when type.StartsWith("login.") => "Gmail login ka kaam kiya",
             _ when type.StartsWith("security.") => "Security ka kaam kiya",

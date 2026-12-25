@@ -563,6 +563,13 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         ["health.alertAck"] = new { response = "watching" },
         ["health.settings"] = null,
         ["health.repairApprove"] = null,
+        ["care.status"] = null,
+        ["care.check"] = new { deep = true },
+        ["care.report"] = null,
+        ["care.folderReport"] = null,
+        ["care.backupConfigure"] = new { folders = new[] { "C:\\Docs" },
+            destination = "D:\\Backup" },
+        ["care.backupRun"] = null,
         ["shell.chatCreate"] = new { name = "Test chat" },
         ["shell.chatList"] = null,
         ["shell.chatRename"] = new { chatId = "main", name = "Main Chat" },
@@ -594,7 +601,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
             CommandObj.Create(type, parms, approved: true));
         // Local-only types refuse remote; missing-id shell cases 404.
         if (type is "health.settings" or "shell.memorySet" or
-            "shell.proactiveConfigure")
+            "shell.proactiveConfigure" or "care.backupConfigure")
         {
             Assert(!result.Ok &&
                    result.Error!.Code == ErrorCodes.LocalOnly, type);
@@ -614,7 +621,8 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
                 or "security.evidenceExport") &&
             !type.StartsWith("task.") && !type.StartsWith("workspace.") &&
             !type.StartsWith("connector.") && !type.StartsWith("pipeline.") &&
-            !type.StartsWith("health.") && !type.StartsWith("shell."))
+            !type.StartsWith("health.") && !type.StartsWith("shell.") &&
+            !type.StartsWith("care."))
             Assert(os.Calls.Count > 0, type + " did not reach OS layer");
     }
 });
@@ -778,9 +786,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.3.2)", () =>
+Test("version: assembly version comes from /VERSION (0.4.0)", () =>
 {
-    AssertEq("0.3.2", AppVersion.Current);
+    AssertEq("0.4.0", AppVersion.Current);
 });
 
 
@@ -2497,7 +2505,7 @@ TestAsync("app.open: launched path reported", async () =>
 Test("ui: all sidebar sections present in order", () =>
 {
     var ids = UiLayout.Sections.Select(s => s.Id).ToArray();
-    AssertEq("home,pairing,otp,health,security,kaam,chats,settings,log",
+    AssertEq("home,pairing,otp,health,khyal,security,kaam,chats,settings,log",
         string.Join(",", ids));
     Assert(UiLayout.Sections.All(s => s.Label.Length > 0));
 });
@@ -2696,7 +2704,7 @@ Test("ui: har page ka hero banner (design har page par)", () =>
         Assert(to.Length == 7 && to[0] == '#', sec.Id + " to");
         Assert(from != to, sec.Id + " gradient");
     }
-    AssertEq(8, UiLayout.PageHeroes.Length);
+    AssertEq(9, UiLayout.PageHeroes.Length);
     Assert(UiLayout.PageHeroHeight >= 88, "hero nazar aane wala");
     Assert(UiLayout.CardAccentWidth >= 4, "card accent patti");
 });
@@ -2761,6 +2769,198 @@ Test("ui: responsive auto-fit har screen/scaling par (v0.3.2)", () =>
     Assert(UiLayout.BodyPt >= UiLayout.MinBodyPt, "font parhna asaan");
     AssertEq(1, UiLayout.ColumnsFor(4, 1));
     AssertEq(3, UiLayout.ColumnsFor(3, 4));
+});
+
+
+// ---------- care guardian (har cheez ka khyal, v0.4.0) ----------
+
+CareManager MakeCare(DateTimeOffset now, CareSnapshot snap,
+    bool stopped = false, List<string>? approvals = null,
+    List<string>? repairs = null, int paused = 0)
+{
+    return new CareManager(new CareManagerOptions
+    {
+        Settings = () => new AgentSettings(),
+        Clock = () => now,
+        IsStopped = () => stopped,
+        PausedTaskCount = () => paused,
+        ReadSignalsAsync = (deep, _) =>
+            Task.FromResult(snap with { Deep = deep }),
+        RunRepairAsync = (code, _) =>
+        {
+            repairs?.Add(code);
+            return Task.FromResult(
+                new HealthRepairActionResult(true, "fake ok"));
+        },
+        CreateApproval = (title, detail) =>
+        {
+            approvals?.Add(title);
+            return true;
+        },
+        FolderReportAsync = _ => Task.FromResult(
+            new List<(string, string, long?)>
+                { ("Documents", "C:\\Docs", 2048L) }),
+        RunBackupAsync = (config, _) =>
+            Task.FromResult((true, "fake", 5, 4096L)),
+    });
+}
+
+CareSnapshot CareSnap(HealthSignalSnapshot? h = null,
+    CareExtraSignals? x = null) => new(
+    h ?? new HealthSignalSnapshot(
+        CpuTempC: 55, CpuLoadPercent: 20, RamUsedPercent: 40,
+        DiskFreePercent: 50, DiskFreeBytes: 100L << 30,
+        DiskSmartFailurePredicted: false, BatteryPercent: 80,
+        FirewallEnabled: true, DefenderEnabled: true,
+        DefenderRealTimeProtection: true),
+    x ?? new CareExtraSignals(
+        WindowsUpdatePending: 0, DriverProblemCount: 0,
+        DriverOldCount: 0, StartupEntryCount: 8, InternetOnline: true,
+        TempBytes: 1024, RecycleBinBytes: 0, DefenderScanAgeDays: 1),
+    DateTimeOffset.UtcNow.ToString("o"), false);
+
+Test("care: tiles har cheez + score, maloom nahi par jhoota dawa nahi", () =>
+{
+    var tiles = CareEvaluator.Tiles(CareSnap(), new AgentSettings());
+    AssertEq(11, tiles.Count);
+    Assert(tiles.All(t => t.Status == CareStatus.Theek),
+        string.Join(",", tiles.Select(t => t.Id + "=" + t.Status)));
+    AssertEq(100, CareEvaluator.Score(tiles));
+    // Sensors bilkul na hon to sab maloom nahi, score null.
+    var empty = CareEvaluator.Tiles(
+        new CareSnapshot(new HealthSignalSnapshot(),
+            new CareExtraSignals(), "2026-12-24T00:00:00Z", false),
+        new AgentSettings());
+    Assert(empty.All(t => t.Status == CareStatus.MaloomNahi ||
+        t.Id == "crashes"));
+    Assert(empty.Any(t => t.Value == "Maloom nahi"));
+    // Khyal section + tiles UI layout mein hain, icons drawn kinds mein.
+    Assert(UiLayout.Sections.Any(s => s.Id == "khyal"));
+    AssertEq(13, UiLayout.CareTiles.Length);
+    foreach (var t in UiLayout.CareTiles)
+        Assert(UiLayout.IconKinds.Contains(t.Icon), t.Icon);
+    Assert(UiLayout.PageHeroes.Any(h => h.Id == "khyal"));
+});
+
+TestAsync("care: masla mile to safe solve khud, approval wala queue mein", async () =>
+{
+    var approvals = new List<string>();
+    var repairs = new List<string>();
+    var snap = CareSnap(
+        new HealthSignalSnapshot(
+            DiskFreePercent: 1, DiskFreeBytes: 1L << 30,
+            FirewallEnabled: false, DefenderEnabled: true,
+            DefenderRealTimeProtection: true, BsodPatternCountRecent: 3),
+        new CareExtraSignals(WindowsUpdatePending: 4,
+            DriverProblemCount: 2, InternetOnline: false,
+            TempBytes: 3L << 30, RecycleBinBytes: 6L << 30));
+    var care = MakeCare(new DateTimeOffset(2026, 12, 24, 10, 0, 0,
+        TimeSpan.Zero), snap, approvals: approvals, repairs: repairs);
+    var r = await care.CheckAsync(deep: true);
+    Assert(r.Solved.Count > 0, "safe solve hona chahiye");
+    Assert(repairs.Contains("reenable_defender_firewall"), "defender repair");
+    Assert(repairs.Contains("free_disk_temp_only"), "temp disk repair");
+    Assert(approvals.Any(a => a.Contains("Windows Update")), "update approval");
+    Assert(approvals.Any(a => a.Contains("Driver")), "driver approval");
+    Assert(approvals.Any(a => a.Contains("Recycle Bin")), "recycle approval");
+    Assert(r.Score is < 100);
+    Assert(r.Alerts.Any(a => a.Contains("Internet")), "internet alert");
+    // Dobara check: approval dedupe (24h cooldown), bar bar nahi.
+    var before = approvals.Count;
+    await care.CheckAsync(deep: true);
+    AssertEq(before, approvals.Count);
+});
+
+TestAsync("care: STOP par auto check/backup band, halat phir bhi dikhti hai", async () =>
+{
+    var care = MakeCare(DateTimeOffset.UtcNow, CareSnap(), stopped: true);
+    var r = await care.CheckAsync(deep: false);
+    Assert(r.SkippedStopped);
+    var (ok, msg) = await care.RunBackupAsync();
+    Assert(!ok && msg.Contains("STOP"));
+    var status = JsonSerializer.Serialize(care.Status(), JsonUtil.Options);
+    Assert(status.Contains("\"stopped\":true"), status);
+    await care.TickAsync(); // STOP par tick kuch nahi karta, crash nahi
+});
+
+TestAsync("care: backup sirf user choice par, ghalat jagah mana", async () =>
+{
+    var care = MakeCare(DateTimeOffset.UtcNow, CareSnap());
+    var (ok0, msg0) = await care.RunBackupAsync();
+    Assert(!ok0 && msg0.Contains("set nahi"), msg0);
+    var (okBad, _) = care.ConfigureBackupLocal(
+        new[] { "/tmp/docs" }, "/tmp/docs/backup", "rozana");
+    Assert(!okBad, "source ke andar destination mana");
+    var (ok, _) = care.ConfigureBackupLocal(
+        new[] { "/tmp/docs" }, "/tmp/backup-drive", "rozana");
+    Assert(ok);
+    var (okRun, msgRun) = await care.RunBackupAsync();
+    Assert(okRun && msgRun.Contains("Backup ho gaya"), msgRun);
+    var report = JsonSerializer.Serialize(
+        await care.FolderReportAsync(), JsonUtil.Options);
+    Assert(report.Contains("Documents") && report.Contains("sirf size"),
+        report);
+});
+
+TestAsync("care: roz subah report + crash peshkash + periodic tick", async () =>
+{
+    // 2026-12-24 02:00 UTC = 07:00 PKT, report due.
+    var now = new DateTimeOffset(2026, 12, 24, 2, 0, 0, TimeSpan.Zero);
+    var care = MakeCare(now, CareSnap(), paused: 1);
+    Assert(care.DailyReportDue());
+    await care.TickAsync(); // gehra check + report
+    Assert(!care.DailyReportDue(), "ek din mein ek hi report");
+    var text = care.State.DailyReportText;
+    Assert(text.Contains("PC ka khyal") && text.Contains("Theek hai"),
+        text);
+    Assert(care.State.LastDeepCheckUtc is not null);
+    // Crash peshkash: saaf exit na ho to agli start par pending.
+    var care2 = MakeCare(now, CareSnap());
+    Assert(!care2.NoteStartup(), "pehli start crash nahi");
+    Assert(care2.NoteStartup(), "saaf band na hui to crash peshkash");
+    Assert(care2.State.CrashOfferPending);
+    care2.MarkCleanExit();
+    Assert(!care2.NoteStartup(), "saaf exit ke baad crash nahi");
+});
+
+TestAsync("care: dispatcher gates — status exempt, backupRun sensitive+voice mana, configure local-only", async () =>
+{
+    var (dispatcher, os, stop) = MakeDispatcher(
+        session: new LoginSessionState()); // logged out
+    var status = await dispatcher.DispatchAsync(
+        CommandObj.Create("care.status"));
+    Assert(status.Ok, "care.status login ke baghair halat dikhaye");
+    var check = await dispatcher.DispatchAsync(
+        CommandObj.Create("care.check"));
+    Assert(!check.Ok && check.Error!.Code == ErrorCodes.LoginRequired,
+        "care.check login mangta hai");
+    var configure = await dispatcher.DispatchAsync(CommandObj.Create(
+        "care.backupConfigure",
+        new { folders = new[] { "C:\\Docs" }, destination = "D:\\Backup" }));
+    Assert(!configure.Ok &&
+        configure.Error!.Code == ErrorCodes.LocalOnly,
+        "backup configure remote se kabhi nahi");
+    var (d2, _, stop2) = MakeDispatcher(); // logged in fresh
+    var voice = await d2.DispatchAsync(CommandObj.Create(
+        "care.backupRun", null, approved: true, origin: "voice"));
+    Assert(!voice.Ok && voice.Error!.Code == ErrorCodes.VoiceRefused,
+        "voice par backup nahi");
+    var noApproval = await d2.DispatchAsync(
+        CommandObj.Create("care.backupRun"));
+    Assert(!noApproval.Ok &&
+        noApproval.Error!.Code == ErrorCodes.ApprovalRequired,
+        "backupRun approval mangta hai");
+    var okCheck = await d2.DispatchAsync(
+        CommandObj.Create("care.check", new { deep = true }));
+    Assert(okCheck.Ok, "login ke baad care.check chale");
+    // STOP: care.status phir bhi, care.check band.
+    stop2.Stop();
+    Assert((await d2.DispatchAsync(
+        CommandObj.Create("care.status"))).Ok);
+    var stoppedCheck = await d2.DispatchAsync(
+        CommandObj.Create("care.check"));
+    Assert(!stoppedCheck.Ok &&
+        stoppedCheck.Error!.Code == ErrorCodes.Stopped);
 });
 
 
@@ -2886,6 +3086,23 @@ sealed class FakeOs : IOsLayer
         Done("health.restoreNetwork");
     public Task<int> GracefulCloseAppsAsync(CancellationToken ct) =>
         Done("health.gracefulClose", 2);
+    public CareSnapshot CareSnapshot { get; set; } = new(
+        new HealthSignalSnapshot(), new CareExtraSignals(),
+        DateTimeOffset.UtcNow.ToString("o"), false);
+    public Task<CareSnapshot> CareSignalsAsync(bool deep, CancellationToken ct) =>
+        Done("care.signals", CareSnapshot with { Deep = deep });
+    public Task<List<(string Name, string Path, long? Bytes)>>
+        CareFolderReportAsync(CancellationToken ct) =>
+        Done("care.folderReport", new List<(string, string, long?)>
+            { ("Documents", "C:\\Users\\Test\\Documents", 1024L),
+              ("Desktop", "C:\\Users\\Test\\Desktop", null) });
+    public int BackupRuns { get; private set; }
+    public Task<(bool Ok, string Detail, int Files, long Bytes)>
+        RunCareBackupAsync(CareBackupConfig config, CancellationToken ct)
+    {
+        BackupRuns++;
+        return Done("care.backup", (true, "fake backup", 3, 2048L));
+    }
     public Func<string, HealthRepairActionResult>? RepairHandler { get; set; }
     public List<string> RepairCalls { get; } = new();
     public Task<HealthRepairActionResult> RunHealthRepairAsync(

@@ -33,6 +33,16 @@ restart / power loss or a step needing a user decision. Use task-create
 + task-checkpoint to record scope/steps, task-resume after fresh login.
 Workspaces isolate each project; connectors never carry passwords/keys;
 credits need --approved before spending.
+
+Care / "har cheez ka khyal" (v0.4.0): care-status (care.status,
+login-exempt read, STOP par bhi halat dikhti hai), care-check [--deep]
+(care.check), care-report (care.report), care-folders
+(care.folderReport) aur care-backup-run (care.backupRun, sensitive:
+fresh login + --approved lazmi, voice par refused). Backup set karna
+(care.backupConfigure) LOCAL-ONLY hai: folder/jagah user khud app ke
+Khyal page par chunta hai, controller se yah command kabhi nahi bheja
+jata (generic send se bhi policy local_only refuse karti hai, agent
+bhi remote hamesha refuse karta hai).
 """
 
 from __future__ import annotations
@@ -370,10 +380,13 @@ def _policy_gate(task: str | None, command_type: str, params: dict,
 def _send_and_wait(args, config: dict, command_type: str, params: dict,
                    direct: tuple[str, int] | None) -> dict:
     """Build envelope, deliver via relay or direct HTTP, return result object."""
-    # Login gate (chat + voice): every command except status.ping needs
-    # the Gmail login inside the PC app. status.ping is always allowed so
-    # Muse can still check the PC/app state while logged out.
-    if command_type != "status.ping":
+    # Login gate (chat + voice): every command except status.ping and
+    # care.status needs the Gmail login inside the PC app. status.ping
+    # and care.status (khyal ki halat, sirf parhna) are always allowed
+    # so Muse can still check the PC/app state while logged out; the
+    # agent enforces the same exemption (care.check/report/folderReport/
+    # backupRun still need login, backupRun fresh login + approval).
+    if command_type not in ("status.ping", "care.status"):
         _require_login(args, config, direct)
     shared_secret = crypto.b64d(config["sharedSecret"])
     device_id = config["deviceId"]
@@ -880,6 +893,56 @@ def build_parser() -> argparse.ArgumentParser:
                             "approval (fresh login + --approved lazmi)")
     _add_security_options(p)
     p.set_defaults(func=lambda a: cmd_typed(a, "health.repairApprove", {}))
+
+    # Care guardian ("har cheez ka khyal"): halat/check/report/backup.
+    # Backup SET karna (care.backupConfigure) LOCAL-ONLY hai — folder aur
+    # jagah user khud PC par app ke Khyal page mein chunta hai; controller
+    # se yah command kabhi nahi bheja jata (koi subcommand hi nahi hai,
+    # generic send bhi policy local_only se refuse hota hai).
+    p = sub.add_parser(
+        "care-status",
+        help="care.status: khyal dashboard ki halat (score + tiles); "
+             "login ke baghair bhi chalti hai, STOP par bhi halat dikhti "
+             "hai. Note: backup set karna (care.backupConfigure) "
+             "LOCAL-ONLY hai, sirf app ke Khyal page se hota hai, "
+             "controller se kabhi nahi bheja jata")
+    _add_security_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(a, "care.status", {}))
+
+    p = sub.add_parser(
+        "care-check",
+        help="care.check: abhi khyal-check karo (login lazmi; safe masla "
+             "khud solve, approval wala kaam queue mein). --deep = gehra "
+             "check (Windows Update/drivers/disk safai bhi)")
+    _add_security_options(p)
+    p.add_argument("--deep", action="store_true",
+                   help="gehra check (roz wala), warna halka check")
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "care.check", {"deep": a.deep}))
+
+    p = sub.add_parser(
+        "care-report",
+        help="care.report: rozana subah wali 'PC ka khyal' report "
+             "(login lazmi)")
+    _add_security_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(a, "care.report", {}))
+
+    p = sub.add_parser(
+        "care-folders",
+        help="care.folderReport: Documents/Desktop ka size report "
+             "(sirf report, copy shuru nahi hoti; login lazmi)")
+    _add_security_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(a, "care.folderReport", {}))
+
+    p = sub.add_parser(
+        "care-backup-run",
+        help="care.backupRun: set shuda backup abhi chalao (SENSITIVE: "
+             "fresh login + --approved lazmi, voice par mana hai). "
+             "Backup set karna sirf app ke Khyal page se hota hai "
+             "(care.backupConfigure LOCAL-ONLY, controller se kabhi "
+             "nahi). Bari backup ho to --timeout barha lein")
+    _add_security_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(a, "care.backupRun", {}))
 
     p = sub.add_parser("login-status",
                        help="show app login state (loggedIn/fresh/masked "
