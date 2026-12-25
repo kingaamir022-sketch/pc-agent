@@ -106,6 +106,25 @@ public sealed class MainForm : Form
     private string _timelineSignature = "";
     private string _logFilter = "sab";
     private readonly Dictionary<string, FilterChip> _logChips = new();
+    // v0.3.2 responsive auto-fit: har screen/window/scaling par khud
+    // set. Grids/form-rows register hote hain, ApplyResponsive unhein
+    // breakpoint ke mutabik dobara bichhata hai.
+    private Panel _sidebar = new();
+    private Panel _brand = new();
+    private PictureBox _brandLogo = new();
+    private Label _brandTitle = new();
+    private Label _brandSub = new();
+    private FlowLayoutPanel _navHost = new();
+    private Panel _sidebarBottom = new();
+    private Label _sidebarHint = new();
+    private FlowLayoutPanel _headerChips = new();
+    private readonly ToolTip _toolTip = new();
+    private readonly List<(TableLayoutPanel Grid, Control[] Items,
+        int MaxCols, string Kind)> _responsiveGrids = new();
+    private readonly List<(TableLayoutPanel Row, Label Label,
+        Control[] Controls)> _formRows = new();
+    private UiLayout.SidebarMode? _appliedMode;
+    private bool _applyingResponsive;
 
     [DllImport("user32.dll")]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -150,6 +169,10 @@ public sealed class MainForm : Form
 
         BuildSections();
         ShowSection("home");
+        // Resize / maximize / restore / doosri screen (DPI badle) —
+        // har dafa layout screen ke mutabik khud set ho jata hai.
+        Resize += (_, _) => ApplyResponsive();
+        DpiChanged += (_, _) => ApplyResponsive(force: true);
 
         // Tray
         var trayMenu = new ContextMenuStrip();
@@ -201,6 +224,8 @@ public sealed class MainForm : Form
 
         Load += (_, _) =>
         {
+            FitWindowToScreen();
+            ApplyResponsive(force: true);
             RegisterHotKey(Handle, HotkeyId, 0x0002 | 0x0001 | 0x0004, (uint)Keys.S);
             RefreshUi();
             _ = CheckUpdateAsync(silent: true);
@@ -235,6 +260,7 @@ public sealed class MainForm : Form
             Width = UiLayout.SidebarWidth,
             BackColor = Theme.SidebarTop,
         };
+        _sidebar = sidebar;
         sidebar.Resize += (_, _) => sidebar.Invalidate(true);
         sidebar.Paint += (_, e) =>
         {
@@ -275,12 +301,15 @@ public sealed class MainForm : Form
         brand.Controls.Add(logo);
         brand.Controls.Add(title);
         brand.Controls.Add(sub);
+        _brand = brand; _brandLogo = logo;
+        _brandTitle = title; _brandSub = sub;
 
         var navHost = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
+            AutoScroll = true,
             BackColor = Color.Transparent,
             Padding = new Padding(12, 12, 12, 0),
         };
@@ -290,6 +319,8 @@ public sealed class MainForm : Form
             {
                 Width = UiLayout.SidebarWidth - 24,
             };
+            btn.AccessibleName = label;
+            _toolTip.SetToolTip(btn, label);
             btn.Click += (_, _) => ShowSection(id);
             _nav[id] = btn;
             navHost.Controls.Add(btn);
@@ -334,6 +365,9 @@ public sealed class MainForm : Form
         bottom.Controls.Add(_reenableButton);
         bottom.Controls.Add(_stopButton);
 
+        _navHost = navHost;
+        _sidebarBottom = bottom;
+        _sidebarHint = hint;
         sidebar.Controls.Add(navHost);
         sidebar.Controls.Add(bottom);
         sidebar.Controls.Add(brand);
@@ -397,6 +431,7 @@ public sealed class MainForm : Form
         chips.Controls.Add(_chipRelay);
         chips.Controls.Add(_chipLogin);
         chips.Controls.Add(_chipStop);
+        _headerChips = chips;
         header.Controls.Add(titles, 0, 0);
         header.Controls.Add(chips, 1, 0);
 
@@ -407,14 +442,15 @@ public sealed class MainForm : Form
         _updateBanner.Height = 78;
         _updateBanner.Visible = false;
         _updateLabel.ForeColor = Theme.WarningInk;
-        _updateLabel.Dock = DockStyle.Left;
-        _updateLabel.Width = 560;
+        _updateLabel.Dock = DockStyle.Fill;
         var updateNow = new RoundedButton
         {
             Text = "Abhi Update Karo (one-tap)",
             Dock = DockStyle.Right,
             Width = 280,
         };
+        _updateBanner.Resize += (_, _) => updateNow.Width =
+            Math.Clamp(_updateBanner.ClientSize.Width * 2 / 5, 170, 280);
         updateNow.Click += async (_, _) => await UpdateNowAsync();
         _updateBanner.Controls.Add(updateNow);
         _updateBanner.Controls.Add(_updateLabel);
@@ -450,6 +486,182 @@ public sealed class MainForm : Form
         }
         _sectionTitle.Text = NavItems.First(n => n.Id == id).Title;
         _sectionSubtitle.Text = PageSubtitleLocal(id);
+    }
+
+    // ---------- v0.3.2 responsive auto-fit ----------
+    // Koi bhi screen size/resolution/scaling ho, app khud set ho jati
+    // hai: chhoti window par icon-only sidebar (label tooltip mein),
+    // darmiyani/bari par poora sidebar, ultrawide par content cap
+    // centered, tiles 2x2 -> ek row, form label upar/neeche.
+    private int _lastResponsiveKey;
+
+    private void FitWindowToScreen()
+    {
+        try
+        {
+            var wa = Screen.FromControl(this).WorkingArea;
+            Width = Math.Min(Width, Math.Max(620, wa.Width - 24));
+            Height = Math.Min(Height, Math.Max(520, wa.Height - 24));
+            Left = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
+            Top = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
+        }
+        catch { /* screen maloom na ho to default size rehne do */ }
+    }
+
+    private void ApplyResponsive(bool force = false)
+    {
+        if (_applyingResponsive || ClientSize.Width <= 0 ||
+            _sidebar.Width == 0) return;
+        var scale = DeviceDpi / 96.0;
+        var key = ClientSize.Width * 1000 + DeviceDpi;
+        if (!force && key == _lastResponsiveKey) return;
+        _lastResponsiveKey = key;
+        _applyingResponsive = true;
+        try
+        {
+            var r = UiLayout.ResponsiveFor(ClientSize.Width, scale);
+            var compact = r.Mode == UiLayout.SidebarMode.IconOnly;
+            int Px(int logical) => (int)Math.Round(logical * scale);
+            // Aadhi-snap bhi chalni chahiye: minimum physical hai,
+            // scaling se phoolta nahi.
+            MinimumSize = new Size(620, 540);
+            SuspendLayout();
+            if (_sidebar.Width != r.SidebarPx)
+                _sidebar.Width = r.SidebarPx;
+            _brandTitle.Visible = !compact;
+            _brandSub.Visible = !compact;
+            _brandLogo.Location = compact
+                ? new Point(Math.Max(0, (r.SidebarPx - Px(52)) / 2), Px(24))
+                : new Point(Px(20), Px(24));
+            _navHost.Padding = new Padding(Px(compact ? 8 : 12),
+                Px(12), Px(compact ? 8 : 12), 0);
+            foreach (var btn in _nav.Values)
+            {
+                btn.Compact = compact;
+                btn.Width = r.SidebarPx - Px(compact ? 16 : 24);
+                btn.Invalidate();
+            }
+            _sidebarBottom.Padding = new Padding(Px(compact ? 8 : 16),
+                Px(8), Px(compact ? 8 : 16), Px(16));
+            _sidebarBottom.Height = Px(compact ? 148 : 176);
+            _stopButton.Font = Theme.Font(compact ? 13f : 16f,
+                FontStyle.Bold);
+            _toolTip.SetToolTip(_stopButton, "STOP — sab band karo");
+            _reenableButton.Text = compact ? "ON" : "Dobara ON Karo";
+            _toolTip.SetToolTip(_reenableButton, "Dobara ON Karo");
+            _sidebarHint.Visible = !compact;
+            _headerChips.Visible = r.HeaderChipsVisible;
+            _sectionSubtitle.Visible = r.HeaderSubtitleVisible;
+            _sectionTitle.Font = Theme.Font(
+                compact ? (float)UiLayout.CompactPageTitlePt : 21f,
+                FontStyle.Bold);
+            foreach (var (grid, items, maxCols, kind) in _responsiveGrids)
+            {
+                var cols = kind switch
+                {
+                    "tiles" => UiLayout.ColumnsFor(items.Length,
+                        r.TileColumns),
+                    "quick" => UiLayout.ColumnsFor(items.Length,
+                        r.QuickColumns),
+                    _ => UiLayout.ColumnsFor(items.Length,
+                        r.ButtonColumns),
+                };
+                ReflowGrid(grid, items, Math.Min(cols, maxCols));
+            }
+            foreach (var (row, label, controls) in _formRows)
+                ReflowFormRow(row, label, controls, r.FormStacked);
+            _appliedMode = r.Mode;
+            ResumeLayout(true);
+            // Content pages ko nayi padding/width par fit karo.
+            foreach (var page in _sections.Values)
+                if (page.Visible) page.PerformLayout();
+        }
+        finally { _applyingResponsive = false; }
+    }
+
+    private static void ReflowGrid(TableLayoutPanel grid,
+        Control[] items, int cols)
+    {
+        if (grid.ColumnCount == cols &&
+            grid.RowCount == (items.Length + cols - 1) / cols &&
+            grid.GetCellPosition(items[0]).Column == 0 &&
+            (items.Length < 2 ||
+             grid.GetCellPosition(items[1]).Column == (cols > 1 ? 1 : 0)))
+            return;
+        grid.SuspendLayout();
+        grid.ColumnStyles.Clear();
+        grid.RowStyles.Clear();
+        grid.ColumnCount = cols;
+        grid.RowCount = (items.Length + cols - 1) / cols;
+        for (var c = 0; c < cols; c++)
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,
+                100f / cols));
+        for (var i = 0; i < grid.RowCount; i++)
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        for (var i = 0; i < items.Length; i++)
+            grid.SetCellPosition(items[i],
+                new TableLayoutPanelCellPosition(i % cols, i / cols));
+        grid.ResumeLayout(true);
+    }
+
+    private static void ReflowFormRow(TableLayoutPanel row, Label label,
+        Control[] controls, bool stacked)
+    {
+        var wantCols = stacked ? Math.Max(1, controls.Length)
+            : controls.Length + 1;
+        if (row.ColumnCount == wantCols) return;
+        row.SuspendLayout();
+        row.ColumnStyles.Clear();
+        row.RowStyles.Clear();
+        if (!stacked)
+        {
+            row.ColumnCount = controls.Length + 1;
+            row.RowCount = 1;
+            if (controls.Length == 1)
+            {
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
+            }
+            else
+            {
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            }
+            row.SetColumnSpan(label, 1);
+            label.Height = 40;
+            for (var i = 0; i < controls.Length; i++)
+                controls[i].Margin = new Padding(12, 0, 0, 0);
+            row.SetCellPosition(label, new TableLayoutPanelCellPosition(0, 0));
+            for (var i = 0; i < controls.Length; i++)
+                row.SetCellPosition(controls[i],
+                    new TableLayoutPanelCellPosition(i + 1, 0));
+        }
+        else
+        {
+            // Label upar poori width, control(s) neeche.
+            row.ColumnCount = Math.Max(1, controls.Length);
+            row.RowCount = 2;
+            if (controls.Length == 1)
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            else
+            {
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            }
+            row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            row.SetColumnSpan(label, row.ColumnCount);
+            row.SetCellPosition(label, new TableLayoutPanelCellPosition(0, 0));
+            label.Height = 26;
+            for (var i = 0; i < controls.Length; i++)
+            {
+                controls[i].Margin = new Padding(0, 2, 0, 4);
+                row.SetCellPosition(controls[i],
+                    new TableLayoutPanelCellPosition(i, 1));
+            }
+        }
+        row.ResumeLayout(true);
     }
 
     /// <summary>Scrollable section page; cards stack full-width, nothing cut.</summary>
@@ -497,7 +709,9 @@ public sealed class MainForm : Form
             // padding barha kar); aam width par poori jagah istemal.
             var scale = DeviceDpi / 96.0;
             var capPx = (int)Math.Round(UiLayout.ContentMaxWidth * scale);
-            var padPx = (int)Math.Round(UiLayout.ContentPadding * scale);
+            var resp = UiLayout.ResponsiveFor(ClientSize.Width, scale);
+            var padPx = (int)Math.Round(
+                resp.ContentPaddingLogical * scale);
             var side = Math.Max(padPx,
                 (page.ClientSize.Width - capPx) / 2);
             var top = (int)Math.Round(24 * scale);
@@ -575,6 +789,8 @@ public sealed class MainForm : Form
             BackColor = Color.Transparent,
         };
         header.Controls.Add(heading);
+        header.Resize += (_, _) => heading.Width =
+            Math.Max(120, header.Width - 58);
         if (subtitle is not null)
         {
             var sub = new Label
@@ -624,13 +840,16 @@ public sealed class MainForm : Form
             host[t.Id] = tile;
             grid.Controls.Add(tile);
         }
+        _responsiveGrids.Add((grid,
+            grid.Controls.Cast<Control>().ToArray(), tiles.Length, "tiles"));
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         stack.Controls.Add(grid);
         return grid;
     }
 
-    /// <summary>Label bayein, control dayein — saaf form row.</summary>
-    private static Panel FormRow(string label, Control control,
+    /// <summary>Label bayein, control dayein — saaf form row.
+    /// Tang screen par label upar, control neeche (responsive).</summary>
+    private Panel FormRow(string label, Control control,
         int controlWidth = 0)
     {
         var row = new TableLayoutPanel
@@ -658,11 +877,12 @@ public sealed class MainForm : Form
         control.Margin = new Padding(12, 0, 0, 0);
         row.Controls.Add(lab, 0, 0);
         row.Controls.Add(control, 1, 0);
+        _formRows.Add((row, lab, new[] { control }));
         return row;
     }
 
     /// <summary>Buttons ki row: barabar columns, hierarchy ke saath.</summary>
-    private static TableLayoutPanel ButtonRow(params RoundedButton[] buttons)
+    private TableLayoutPanel ButtonRow(params RoundedButton[] buttons)
     {
         var row = new TableLayoutPanel
         {
@@ -682,6 +902,8 @@ public sealed class MainForm : Form
                 i == buttons.Length - 1 ? 0 : 6, 4);
             row.Controls.Add(buttons[i], i, 0);
         }
+        _responsiveGrids.Add((row,
+            buttons.Cast<Control>().ToArray(), buttons.Length, "buttons"));
         return row;
     }
 
@@ -847,7 +1069,7 @@ public sealed class MainForm : Form
         var heroChips = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
+            WrapContents = true,
             AutoSize = true,
             BackColor = Color.Transparent,
             Location = new Point(124, 122),
@@ -860,6 +1082,12 @@ public sealed class MainForm : Form
         hero.Controls.Add(_heroOnline);
         hero.Controls.Add(_heroMeta);
         hero.Controls.Add(heroChips);
+        hero.Resize += (_, _) =>
+        {
+            heroChips.MaximumSize = new Size(
+                Math.Max(160, hero.Width - 148), 0);
+            hero.Height = heroChips.Bottom + 18;
+        };
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         stack.Controls.Add(hero);
 
@@ -899,6 +1127,9 @@ public sealed class MainForm : Form
             btn.Click += async (_, _) => await QuickActionAsync(id);
             grid.Controls.Add(btn);
         }
+        _responsiveGrids.Add((grid,
+            grid.Controls.Cast<Control>().ToArray(),
+            UiLayout.QuickActionColumns, "quick"));
         Row(quick, grid);
         Row(quick, _quickStatus);
         _shotPreview.SizeMode = PictureBoxSizeMode.Zoom;
@@ -1101,6 +1332,7 @@ public sealed class MainForm : Form
         row.Controls.Add(lab, 0, 0);
         row.Controls.Add(box, 1, 0);
         row.Controls.Add(show, 2, 0);
+        _formRows.Add((row, lab, new Control[] { box, show }));
         return row;
     }
 

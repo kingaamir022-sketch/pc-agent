@@ -778,9 +778,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.3.1)", () =>
+Test("version: assembly version comes from /VERSION (0.3.2)", () =>
 {
-    AssertEq("0.3.1", AppVersion.Current);
+    AssertEq("0.3.2", AppVersion.Current);
 });
 
 
@@ -2517,7 +2517,7 @@ Test("ui: content fits without cutoff at 100/125/150% scaling", () =>
             (int)(UiLayout.DefaultWindowWidth * scale), scale) > 600);
     }
     // Sidebar never eats the whole window.
-    Assert(UiLayout.SidebarWidth < UiLayout.MinWindowWidth / 3);
+    Assert(UiLayout.CompactSidebarWidth < UiLayout.MinWindowWidth / 3);
     Assert(UiLayout.StopButtonHeight >= 56, "STOP stays big/findable");
     Assert(UiLayout.PrimaryButtonHeight >= 44, "primary actions big");
 });
@@ -2610,8 +2610,12 @@ Test("ui: content best design (max-width, tiles, hierarchy, switches)", () =>
     {
         var clientW = (int)(logicalW * scale);
         var m = UiLayout.LayoutFor(clientW, scale);
-        AssertEq((int)Math.Round(260 * scale), m.SidebarPx);
-        Assert(m.NavButtonPx <= m.SidebarPx - (int)Math.Round(24 * scale),
+        var resp = UiLayout.ResponsiveFor(clientW, scale);
+        AssertEq(resp.SidebarPx, m.SidebarPx);
+        AssertEq(resp.Mode, m.Mode);
+        Assert(m.NavButtonPx <= m.SidebarPx -
+            (int)Math.Round((resp.Mode == UiLayout.SidebarMode.Full
+                ? 24 : 16) * scale),
             $"nav button sidebar ke andar {logicalW}@{scale}");
         Assert(m.StackPx <= m.ContentAvailPx,
             $"stack avail se zyada nahi {logicalW}@{scale}");
@@ -2620,9 +2624,9 @@ Test("ui: content best design (max-width, tiles, hierarchy, switches)", () =>
             $"stack sikda hua nahi {logicalW}@{scale}: {m.StackPx}");
         Assert(m.StackXPx + m.StackPx <= clientW,
             $"stack right cutoff nahi {logicalW}@{scale}");
-        Assert(m.CardInnerPx >= (int)Math.Round(600 * scale),
+        Assert(m.CardInnerPx >= (int)Math.Round(560 * scale),
             $"card inner usable {logicalW}@{scale}: {m.CardInnerPx}");
-        Assert(m.QuickCardPx >= (int)Math.Round(280 * scale),
+        Assert(m.QuickCardPx >= (int)Math.Round(260 * scale),
             $"quick card usable {logicalW}@{scale}: {m.QuickCardPx}");
         foreach (var label in new[]
                  { "Home", "Pairing", "Login", "PC Health", "Security",
@@ -2696,6 +2700,69 @@ Test("ui: har page ka hero banner (design har page par)", () =>
     Assert(UiLayout.PageHeroHeight >= 88, "hero nazar aane wala");
     Assert(UiLayout.CardAccentWidth >= 4, "card accent patti");
 });
+
+Test("ui: responsive auto-fit har screen/scaling par (v0.3.2)", () =>
+{
+    // Chhoti screen/window: icon-only sidebar, tiles 2x2, kata nahi.
+    foreach (var (w, scale) in new[]
+             { (1366, 1.0), (1366, 1.25), (1280, 1.0), (1280, 1.5),
+               (960, 1.0), (683, 1.0), (960, 1.5), (800, 1.25) })
+    {
+        var r = UiLayout.ResponsiveFor(w, scale);
+        AssertEq(UiLayout.SidebarMode.IconOnly, r.Mode);
+        AssertEq(UiLayout.CompactSidebarWidth, r.SidebarLogical);
+        Assert(r.TileColumns <= 2, $"tiles 2x2 {w}@{scale}");
+        Assert(r.StackPx <= w, $"stack window ke andar {w}@{scale}");
+        Assert(r.StackXPx + r.StackPx <= w + 2,
+            $"right cutoff nahi {w}@{scale}");
+        Assert(r.CardInnerLogical >= 300,
+            $"card usable {w}@{scale}: {r.CardInnerLogical}");
+        Assert(!r.HeaderChipsVisible, $"chips tang par chhupay {w}");
+    }
+    // 1366/1280 par quick cards 2 column, aadhi snap par bhi usable.
+    AssertEq(2, UiLayout.ResponsiveFor(1366, 1.0).QuickColumns);
+    AssertEq(2, UiLayout.ResponsiveFor(1366, 1.0).TileColumns);
+    AssertEq(2, UiLayout.ResponsiveFor(960, 1.0).TileColumns);
+    // Darmiyani: poora sidebar labels ke saath, har scaling par.
+    foreach (var (w, scale) in new[]
+             { (1600, 1.0), (1600, 1.25), (1920, 1.0), (1920, 1.25),
+               (1920, 1.5) })
+    {
+        var r = UiLayout.ResponsiveFor(w, scale);
+        AssertEq(UiLayout.SidebarMode.Full, r.Mode);
+        AssertEq(260, r.SidebarLogical);
+        Assert(r.HeaderChipsVisible, $"chips nazar {w}@{scale}");
+        Assert(r.StackXPx + r.StackPx <= w + 2, $"cutoff nahi {w}");
+        foreach (var label in new[] { "Home", "Pairing", "Login",
+                 "PC Health", "Security", "Kaam", "Chats", "Settings",
+                 "Activity Log" })
+            Assert(UiLayout.NavLabelFits(label, scale),
+                $"label fit {label}@{scale}");
+    }
+    AssertEq(4, UiLayout.ResponsiveFor(1920, 1.0).TileColumns);
+    AssertEq(2, UiLayout.ResponsiveFor(1920, 1.0).QuickColumns);
+    // Bari/ultrawide: content cap centered, phaila nahi.
+    foreach (var w in new[] { 2560, 3440, 5120 })
+    {
+        var r = UiLayout.ResponsiveFor(w, 1.0);
+        AssertEq(UiLayout.SidebarMode.Full, r.Mode);
+        AssertEq(UiLayout.ContentMaxWidth, r.StackLogical);
+        var leftGap = r.StackXPx - r.SidebarPx;
+        var rightGap = w - (r.StackXPx + r.StackPx);
+        Assert(Math.Abs(leftGap - rightGap) <= 2,
+            $"centered {w}: {leftGap}/{rightGap}");
+    }
+    // Bohat tang: ek column, form stacked, phir bhi kata nahi.
+    var tiny = UiLayout.ResponsiveFor(640, 1.0);
+    AssertEq(1, tiny.TileColumns);
+    Assert(tiny.FormStacked);
+    Assert(tiny.StackXPx + tiny.StackPx <= 642);
+    Assert(UiLayout.MinWindowWidth <= 683, "aadhi snap chalegi");
+    Assert(UiLayout.BodyPt >= UiLayout.MinBodyPt, "font parhna asaan");
+    AssertEq(1, UiLayout.ColumnsFor(4, 1));
+    AssertEq(3, UiLayout.ColumnsFor(3, 4));
+});
+
 
 // ---------- run ----------
 

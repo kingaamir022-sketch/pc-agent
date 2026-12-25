@@ -9,10 +9,25 @@ namespace PcAgent.Core;
 public static class UiLayout
 {
     public const int SidebarWidth = 260;
+    // v0.3.2 responsive auto-fit (user: "koi bi screen ho auto screen
+    // ky mutabik set ho jay"): chhoti window par icon-only sidebar,
+    // darmiyani/bari par poora labels wala, ultrawide par content cap
+    // centered. Breakpoint physical width par hai taake 1920x1080 har
+    // scaling (100/125/150%) par full rahe, 1366/1280/aadhi-snap
+    // icon-only ho jaye; logical guard bohat zyada scaling par bhi
+    // content ko usable rakhta hai.
+    public const int CompactSidebarWidth = 76;
+    public const int FullSidebarMinPhysicalWidth = 1500;
+    public const int FullSidebarMinLogicalWidth = 1000;
     public const int ContentPadding = 28;
+    public const int CompactContentPadding = 16;
+    public const int NarrowContentPadding = 12;
     public const int CardPadding = 20;
-    public const int MinWindowWidth = 1080;
-    public const int MinWindowHeight = 700;
+    public const int CompactCardPadding = 16;
+    // Aadhi screen snap (1366/2=683, 1920/2=960) bhi chalni chahiye,
+    // is liye minimum chhota hai; content scroll hota hai, kata nahi.
+    public const int MinWindowWidth = 640;
+    public const int MinWindowHeight = 520;
     public const int DefaultWindowWidth = 1280;
     public const int DefaultWindowHeight = 820;
     public const int HeaderHeight = 68;
@@ -25,6 +40,8 @@ public static class UiLayout
     public const double PageTitlePt = 21;
     public const double CardTitlePt = 14;
     public const double BodyPt = 10.5;
+    public const double CompactPageTitlePt = 17;
+    public const double MinBodyPt = 10; // parhna asaan, is se chhota nahi
     public const int PrimaryButtonHeight = 48;
     public const int StopButtonHeight = 64;
     // World-reference patterns (2026-12-24, patterns only — no copied
@@ -190,41 +207,108 @@ public static class UiLayout
         return Math.Min(available, cap);
     }
 
-    /// <summary>Ek window size + DPI par poora layout hisaab (physical
-    /// px). WinForms AutoScale logical sizes ko dpiScale se barhata hai;
-    /// yah math tests mein pin hai ke sidebar/nav/content/card kabhi
-    /// overlap ya cutoff na hon.</summary>
+    public enum SidebarMode { IconOnly, Full }
+
+    /// <summary>Ek window size + DPI par poora responsive hisaab.
+    /// Logical = 96-DPI design px (WinForms AutoScale inhein physical
+    /// banata hai), Px = asal screen px. Har size/scaling par:
+    /// sidebar mode, content width, tiles/quick/button columns,
+    /// form stack, header chips — kuch kata/overlap nahi, scroll
+    /// sirf content mein.</summary>
+    public readonly record struct ResponsiveLayout(
+        SidebarMode Mode, int LogicalWidth, int SidebarLogical,
+        int ContentPaddingLogical, int CardPaddingLogical,
+        int ContentAvailLogical, int StackLogical, int CardInnerLogical,
+        int TileColumns, int QuickColumns, int ButtonColumns,
+        bool FormStacked, bool HeaderChipsVisible,
+        bool HeaderSubtitleVisible, bool HeroCompact,
+        int SidebarPx, int StackPx, int StackXPx,
+        int TileWidthLogical, int QuickCardLogical);
+
+    public static ResponsiveLayout ResponsiveFor(int clientWidthPx,
+        double dpiScale, int tileCount = 4)
+    {
+        var scale = Math.Clamp(dpiScale, 0.75, 3.0);
+        var logicalW = (int)Math.Round(clientWidthPx / scale);
+        var full = clientWidthPx >= FullSidebarMinPhysicalWidth &&
+            logicalW >= FullSidebarMinLogicalWidth;
+        var mode = full ? SidebarMode.Full : SidebarMode.IconOnly;
+        var sidebar = full ? SidebarWidth : CompactSidebarWidth;
+        var padding = full ? ContentPadding
+            : logicalW < 760 ? NarrowContentPadding
+            : CompactContentPadding;
+        var avail = Math.Max(0, logicalW - sidebar - padding * 2);
+        var stack = Math.Min(avail, ContentMaxWidth);
+        var cardPad = stack < 560 ? CompactCardPadding : CardPadding;
+        var cardInner = Math.Max(0, stack - cardPad * 2);
+        // Chhoti screen par tiles 2x2, darmiyani/bari par ek row;
+        // bohat tang par ek column (kata kabhi nahi).
+        var tiles = tileCount <= 1 ? 1
+            : !full ? (stack >= 560 ? Math.Min(2, tileCount) : 1)
+            : stack >= 980 ? Math.Min(4, tileCount)
+            : stack >= 520 ? Math.Min(2, tileCount) : 1;
+        var quick = stack >= 520 ? QuickActionColumns : 1;
+        var buttons = stack >= 760 ? 3 : stack >= 520 ? 2 : 1;
+        int Px(int logical) => (int)Math.Round(logical * scale);
+        var stackPx = CenteredContentWidth(Px(avail), scale);
+        var stackX = Px(sidebar + padding) +
+            Math.Max(0, (Px(avail) - stackPx) / 2);
+        var tileW = tiles > 0
+            ? Math.Max(0, (stack - 12 * (tiles - 1)) / tiles) : 0;
+        var quickW = quick > 0
+            ? Math.Max(0, (cardInner - 12 * (quick - 1)) / quick) : 0;
+        return new ResponsiveLayout(mode, logicalW, sidebar, padding,
+            cardPad, avail, stack, cardInner, tiles, quick, buttons,
+            FormStacked: stack < 640,
+            HeaderChipsVisible: full && logicalW >= 1180,
+            HeaderSubtitleVisible: logicalW >= 820,
+            HeroCompact: !full || stack < 760,
+            Px(sidebar), stackPx, stackX, tileW, quickW);
+    }
+
+    /// <summary>Columns kisi grid ke liye: item count aur responsive
+    /// max dono ka khayal (tiles/quick/buttons sab isi se).</summary>
+    public static int ColumnsFor(int itemCount, int maxColumns) =>
+        Math.Max(1, Math.Min(Math.Max(1, itemCount),
+            Math.Max(1, maxColumns)));
+
+    /// <summary>Ek window size + DPI par layout hisaab (physical px),
+    /// v0.3.1 tests ke liye barqarar, ab responsive mode ke saath.</summary>
     public readonly record struct LayoutMath(
         int SidebarPx, int NavButtonPx, int NavLabelPx,
         int ContentAvailPx, int StackPx, int StackXPx,
-        int CardInnerPx, int QuickCardPx);
+        int CardInnerPx, int QuickCardPx, SidebarMode Mode);
 
     public static LayoutMath LayoutFor(int clientWidth, double dpiScale)
     {
-        var scale = Math.Max(1.0, dpiScale);
+        var scale = Math.Clamp(dpiScale, 0.75, 3.0);
         int S(int logical) => (int)Math.Round(logical * scale);
-        var sidebar = S(SidebarWidth);
-        var navButton = sidebar - S(24);
-        // NavButton paint: icon x16 w20, text x48, right margin 8.
-        var navLabel = navButton - S(56);
-        var avail = Math.Max(0, clientWidth - sidebar - S(ContentPadding * 2));
-        var stack = CenteredContentWidth(avail, scale);
-        var stackX = sidebar + S(ContentPadding) +
-            Math.Max(0, (avail - stack) / 2);
-        var cardInner = Math.Max(0, stack - S(CardPadding * 2));
-        var quick = Math.Max(0, (cardInner - S(12)) / QuickActionColumns);
+        var r = ResponsiveFor(clientWidth, scale);
+        var sidebar = S(r.SidebarLogical);
+        var navButton = sidebar - S(r.Mode == SidebarMode.Full ? 24 : 16);
+        // Full nav paint: icon x16 w20, text x48, right margin 8.
+        // Icon-only mein label hi nahi (tooltip hai), label width 0.
+        var navLabel = r.Mode == SidebarMode.Full
+            ? navButton - S(56) : 0;
+        var avail = S(r.ContentAvailLogical);
+        var cardInner = S(r.CardInnerLogical);
+        var quick = S(r.QuickCardLogical);
         return new LayoutMath(sidebar, navButton, navLabel, avail,
-            stack, stackX, cardInner, quick);
+            r.StackPx, r.StackXPx, cardInner, quick, r.Mode);
     }
 
     /// <summary>Nav label ka takhmeena text width (10.5pt bold Segoe UI,
-    /// ~7.4 logical px/char) — label jagah se chhota rehna chahiye.</summary>
+    /// ~7.4 logical px/char) — full sidebar mein label jagah se
+    /// chhota rehna chahiye.</summary>
     public static int NavLabelTextPx(string label, double dpiScale) =>
         (int)Math.Ceiling(label.Length * 7.4 * Math.Max(1.0, dpiScale));
 
-    public static bool NavLabelFits(string label, double dpiScale) =>
-        NavLabelTextPx(label, dpiScale) <=
-            LayoutFor(int.MaxValue / 4, dpiScale).NavLabelPx;
+    public static bool NavLabelFits(string label, double dpiScale)
+    {
+        var scale = Math.Clamp(dpiScale, 0.75, 3.0);
+        var labelPx = (int)Math.Round((SidebarWidth - 24 - 56) * scale);
+        return NavLabelTextPx(label, scale) <= labelPx;
+    }
 
     /// <summary>Home quick actions: (id, label, subtitle, icon, command).
     /// Every one runs through the existing local dispatcher path — no
@@ -289,13 +373,13 @@ public static class UiLayout
     /// </summary>
     public static int ContentWidth(int clientWidth, double dpiScale)
     {
-        var sidebar = (int)Math.Round(SidebarWidth * dpiScale);
-        var padding = (int)Math.Round((ContentPadding * 2 + CardPadding * 2) * dpiScale);
-        return clientWidth - sidebar - padding;
+        var r = ResponsiveFor(clientWidth, dpiScale);
+        return (int)Math.Round(r.CardInnerLogical *
+            Math.Clamp(dpiScale, 0.75, 3.0));
     }
 
     /// <summary>Minimum content width that keeps labels/buttons uncut.</summary>
-    public const int MinUsableContentWidth = 420;
+    public const int MinUsableContentWidth = 360;
 
     public static bool FitsWithoutCutoff(int clientWidth, double dpiScale) =>
         ContentWidth(clientWidth, dpiScale) >= MinUsableContentWidth;

@@ -150,3 +150,19 @@ tha; sirf "OTP Session" ki jagah **Login** (person+teer icon) aaya hai.
   `03-otp.png` ki jagah `03-login.png`, Home par recent kaam + naya
   logo, Settings mein SMTP nahi. Khud dekh kar verify: koi kata
   text/tofu/overlap nahi.
+
+## v0.3.2 responsive auto-fit (2026-12-24)
+User: "isi pc par nhi koi bi screen ho auto screen ky mutabik set ho jay".
+- Chhoti window (1366x768, 1280x720, aadhi-screen snap): icon-only
+  sidebar (76 logical, label tooltip + accessible name mein), content
+  ek column, status tiles 2x2, form label upar/control neeche, header
+  chips chhupay, scroll sirf content mein, kuch kata/overlap nahi.
+- Darmiyani (1600x900, 1920x1080 100/125/150%): poora sidebar labels
+  ke saath, content full width.
+- Bari/ultrawide (2560, 3440+): content 1280 logical cap par centered.
+- Resize/maximize/restore/doosri screen (DPI change) par live adjust;
+  window screen ke working area se bari kabhi nahi khulti; minimum
+  620x540 physical taake aadhi-snap bhi chale. Font body >=10pt,
+  custom-paint controls (nav/tiles/chips/switch) DPI-scaled metrics.
+- Layout math `UiLayout.ResponsiveFor` mein hai, tests har
+  size/scaling matrix par pin karte hain.

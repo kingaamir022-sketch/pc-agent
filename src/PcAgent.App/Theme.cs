@@ -219,22 +219,27 @@ internal sealed class PageHero : Panel
             g.FillEllipse(soft, Width - 90, 46, 130, 130);
         }
         // Icon tile: halka safed gol chokor, safed icon.
-        var tile = new Rectangle(24, (Height - UiLayout.PageHeroIconTile) / 2,
-            UiLayout.PageHeroIconTile, UiLayout.PageHeroIconTile);
+        var scale = DeviceDpi / 96f;
+        var tileSize = (int)(UiLayout.PageHeroIconTile * scale);
+        var tile = new Rectangle((int)(24 * scale),
+            (Height - tileSize) / 2, tileSize, tileSize);
         using (var tp = Theme.Rounded(tile, 16))
         using (var tb = new SolidBrush(Color.FromArgb(48, 255, 255, 255)))
             g.FillPath(tb, tp);
         Icons.Draw(g, _icon,
-            new RectangleF(tile.X + 13, tile.Y + 13, 30, 30),
-            Color.White, 2.1f);
+            new RectangleF(tile.X + 13 * scale, tile.Y + 13 * scale,
+                30 * scale, 30 * scale),
+            Color.White, 2.1f * scale);
         using var titleFont = Theme.Font(17f, FontStyle.Bold);
         using var subFont = Theme.Font(10.5f);
         TextRenderer.DrawText(g, _title, titleFont,
-            new Rectangle(98, 22, Width - 130, 34), Color.White,
+            new Rectangle((int)(98 * scale), (int)(22 * scale),
+                Width - (int)(130 * scale), (int)(34 * scale)), Color.White,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, _subtitle, subFont,
-            new Rectangle(98, 58, Width - 130, 30),
+            new Rectangle((int)(98 * scale), (int)(58 * scale),
+                Width - (int)(130 * scale), (int)(30 * scale)),
             Color.FromArgb(219, 234, 254),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
@@ -305,8 +310,10 @@ internal sealed class ChipLabel : Label
             : Color.FromArgb(226, 232, 240);
         ChipInk = bad ? Color.FromArgb(153, 27, 27)
             : ok ? Color.FromArgb(22, 101, 52) : Theme.Muted;
-        Width = TextRenderer.MeasureText(text, Font).Width + 38;
-        Height = 28;
+        var scale = DeviceDpi / 96f;
+        Width = TextRenderer.MeasureText(text, Font).Width +
+            (int)(38 * scale);
+        Height = (int)(28 * scale);
         Invalidate();
     }
 
@@ -318,10 +325,13 @@ internal sealed class ChipLabel : Label
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         using var path = Theme.Rounded(rect, Height / 2);
         using (var brush = new SolidBrush(ChipFill)) g.FillPath(brush, path);
+        var sc = DeviceDpi / 96f;
         using (var dot = new SolidBrush(ChipInk))
-            g.FillEllipse(dot, 11, (Height - 7) / 2f, 7, 7);
+            g.FillEllipse(dot, 11 * sc, (Height - 7 * sc) / 2f,
+                7 * sc, 7 * sc);
         TextRenderer.DrawText(g, Text, Font,
-            new Rectangle(20, 0, Width - 26, Height), ChipInk,
+            new Rectangle((int)(20 * (DeviceDpi / 96f)), 0,
+                Width - (int)(26 * (DeviceDpi / 96f)), Height), ChipInk,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
     }
 }
@@ -332,6 +342,9 @@ internal sealed class NavButton : Button
     public string SectionId { get; }
     public string IconKind { get; }
     public bool Selected { get; set; }
+    /// <summary>v0.3.2 icon-only sidebar: sirf icon center mein,
+    /// label tooltip/accessible name mein rehta hai.</summary>
+    public bool Compact { get; set; }
     private bool _hover;
 
     public NavButton(string sectionId, string iconKind, string label)
@@ -385,11 +398,22 @@ internal sealed class NavButton : Button
             g.FillPath(brush, bar);
         }
         var ink = Selected || _hover ? Color.White : Color.FromArgb(199, 214, 236);
+        // Paint metrics DPI ke mutabik (physical px mein draw hota hai).
+        var scale = DeviceDpi / 96f;
+        var icon = UiLayout.NavIconSize * scale;
+        if (Compact)
+        {
+            Icons.Draw(g, IconKind,
+                new RectangleF((Width - icon) / 2f, (Height - icon) / 2f,
+                    icon, icon), ink, 1.9f * scale);
+            return;
+        }
         Icons.Draw(g, IconKind,
-            new RectangleF(16, (Height - UiLayout.NavIconSize) / 2f,
-                UiLayout.NavIconSize, UiLayout.NavIconSize), ink);
+            new RectangleF(16 * scale, (Height - icon) / 2f, icon, icon),
+            ink, 1.9f * scale);
         TextRenderer.DrawText(g, Text, Font,
-            new Rectangle(48, 0, Width - 56, Height), ink,
+            new Rectangle((int)(48 * scale), 0,
+                Width - (int)(56 * scale), Height), ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
     }
@@ -471,18 +495,24 @@ internal sealed class ActionCardButton : Button
                    _hover && Enabled ? 2f : 1f))
             g.DrawPath(pen, path);
         // Icon in a soft blue disc, title + subtitle to its right.
-        var disc = new Rectangle(16, (Height - 48) / 2, 48, 48);
+        var sc = DeviceDpi / 96f;
+        var discSize = (int)(48 * sc);
+        var disc = new Rectangle((int)(16 * sc),
+            (Height - discSize) / 2, discSize, discSize);
         using (var b = new SolidBrush(Color.FromArgb(219, 234, 254)))
             g.FillEllipse(b, disc);
         Icons.Draw(g, IconKind,
-            new RectangleF(disc.X + 12, disc.Y + 12, 24, 24), Theme.Primary, 1.9f);
+            new RectangleF(disc.X + 12 * sc, disc.Y + 12 * sc,
+                24 * sc, 24 * sc), Theme.Primary, 1.9f * sc);
         var ink = Enabled ? Theme.Ink : Theme.Muted;
         TextRenderer.DrawText(g, Text, Font,
-            new Rectangle(80, Height / 2 - 26, Width - 92, 28), ink,
+            new Rectangle((int)(80 * sc), Height / 2 - (int)(26 * sc),
+                Width - (int)(92 * sc), (int)(28 * sc)), ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, Subtitle, Theme.Font(10f),
-            new Rectangle(80, Height / 2 + 2, Width - 92, 24), Theme.Muted,
+            new Rectangle((int)(80 * sc), Height / 2 + (int)(2 * sc),
+                Width - (int)(92 * sc), (int)(24 * sc)), Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
     }
@@ -638,21 +668,26 @@ internal sealed class StatusTile : Panel
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
         using (var brush = new SolidBrush(Theme.CardBg)) g.FillPath(brush, path);
         using (var pen = new Pen(Theme.CardBorder)) g.DrawPath(pen, path);
-        var tile = new Rectangle(14, 14, 40, 40);
+        var sc = DeviceDpi / 96f;
+        var tile = new Rectangle((int)(14 * sc), (int)(14 * sc),
+            (int)(40 * sc), (int)(40 * sc));
         using (var tp = Theme.Rounded(tile, 11))
         using (var tb = new SolidBrush(tileBg)) g.FillPath(tb, tp);
-        Icons.Draw(g, IconKind, new RectangleF(23, 23, 22, 22), ink, 1.9f);
+        Icons.Draw(g, IconKind, new RectangleF(23 * sc, 23 * sc,
+            22 * sc, 22 * sc), ink, 1.9f * sc);
         TextRenderer.DrawText(g, TileLabel.ToUpperInvariant(),
             Theme.Font(8.5f, FontStyle.Bold),
-            new Rectangle(66, 16, Width - 78, 18), Theme.Muted,
+            new Rectangle((int)(66 * sc), (int)(16 * sc),
+                Width - (int)(78 * sc), (int)(18 * sc)), Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
-            new Rectangle(66, 36, Width - 78, 30), Theme.Ink,
+            new Rectangle((int)(66 * sc), (int)(36 * sc),
+                Width - (int)(78 * sc), (int)(30 * sc)), Theme.Ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         using var dot = new SolidBrush(ink);
-        g.FillEllipse(dot, 18, Height - 20, 8, 8);
+        g.FillEllipse(dot, 18 * sc, Height - 20 * sc, 8 * sc, 8 * sc);
     }
 }
 
@@ -676,19 +711,24 @@ internal sealed class ToggleSwitch : CheckBox
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Theme.Erase(g, this);
-        var track = new Rectangle(0, (Height - UiLayout.ToggleSwitchHeight) / 2,
-            UiLayout.ToggleSwitchWidth, UiLayout.ToggleSwitchHeight);
-        using var path = Theme.Rounded(track, UiLayout.ToggleSwitchHeight / 2);
+        var sc = DeviceDpi / 96f;
+        var trackH = (int)(UiLayout.ToggleSwitchHeight * sc);
+        var trackW = (int)(UiLayout.ToggleSwitchWidth * sc);
+        var track = new Rectangle(0, (Height - trackH) / 2, trackW, trackH);
+        using var path = Theme.Rounded(track, trackH / 2);
         using (var brush = new SolidBrush(!Enabled
                    ? Color.FromArgb(203, 213, 225)
                    : Checked ? Theme.Success : Color.FromArgb(148, 163, 184)))
             g.FillPath(brush, path);
-        var knobX = Checked ? track.Right - 23 : track.X + 3;
+        var knobSize = (int)(20 * sc);
+        var knobX = Checked ? track.Right - knobSize - (int)(3 * sc)
+            : track.X + (int)(3 * sc);
         using (var knob = new SolidBrush(Color.White))
-            g.FillEllipse(knob, knobX, track.Y + 3, 20, 20);
+            g.FillEllipse(knob, knobX, track.Y + (int)(3 * sc),
+                knobSize, knobSize);
         TextRenderer.DrawText(g, Text, Font,
-            new Rectangle(UiLayout.ToggleSwitchWidth + 12, 0,
-                Width - UiLayout.ToggleSwitchWidth - 16, Height),
+            new Rectangle(trackW + (int)(12 * sc), 0,
+                Width - trackW - (int)(16 * sc), Height),
             Enabled ? ForeColor : Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.WordBreak);
@@ -754,7 +794,9 @@ internal sealed class TaskCard : Panel
                    ? Theme.Primary : Theme.CardBorder,
                    SelectedCard || _hover ? 2f : 1f))
             g.DrawPath(pen, path);
-        var tile = new Rectangle(14, 14, 40, 40);
+        var sc = DeviceDpi / 96f;
+        var tile = new Rectangle((int)(14 * sc), (int)(14 * sc),
+            (int)(40 * sc), (int)(40 * sc));
         using (var tp = Theme.Rounded(tile, 11))
         using (var tb = new SolidBrush(Theme.AmberBg)) g.FillPath(tb, tp);
         Icons.Draw(g, "pause", new RectangleF(23, 23, 22, 22), Theme.Amber, 2f);
