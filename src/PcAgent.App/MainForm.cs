@@ -273,7 +273,7 @@ public sealed class MainForm : Form
         };
         _tray.DoubleClick += (_, _) => ShowWindow();
 
-        _host.Health.AlertRaised += alert => BeginInvoke(() =>
+        _host.Health.AlertRaised += alert => SafeBeginInvoke(() =>
         {
             System.Media.SystemSounds.Exclamation.Play();
             ShowWindow();
@@ -282,14 +282,14 @@ public sealed class MainForm : Form
                 alert.RomanUrduText, ToolTipIcon.Warning);
             RefreshUi();
         });
-        _host.Health.StateChanged += () => BeginInvoke(RefreshUi);
-        _host.StateChanged += () => BeginInvoke(RefreshUi);
-        _host.Relay.StatusChanged += () => BeginInvoke(RefreshUi);
+        _host.Health.StateChanged += () => SafeBeginInvoke(() => RefreshUi());
+        _host.StateChanged += () => SafeBeginInvoke(() => RefreshUi());
+        _host.Relay.StatusChanged += () => SafeBeginInvoke(() => RefreshUi());
         _host.Security.EventRecorded += ev =>
         {
             if (ev.Severity == "high")
             {
-                BeginInvoke(() =>
+                SafeBeginInvoke(() =>
                 {
                     var alert = SecurityAlertBuilder.Build(ev);
                     _tray.ShowBalloonTip(10000, "PC Agent Security Alert",
@@ -300,10 +300,36 @@ public sealed class MainForm : Form
         };
 
         _refreshTimer = new System.Windows.Forms.Timer { Interval = 3000 };
-        _refreshTimer.Tick += (_, _) => RefreshUi();
+        _refreshTimer.Tick += (_, _) =>
+            _host.StartupGuard.TryRun(() => RefreshUi(), "refresh_timer");
         _refreshTimer.Start();
 
         Load += (_, _) =>
+        {
+            // Load ka koi hissa fail ho to window phir bhi nazar aaye:
+            // exception app ko band na kare, crash.log mein jaye aur
+            // agli launch safe mode mein ho (v0.5.2).
+            _host.StartupGuard.TryRun(LoadSafely, "load",
+                onError: (_, _) =>
+                {
+                    try
+                    {
+                        ShowWindow();
+                        MessageBox.Show(this,
+                            StartupGuard.RomanUrduCrashMessage(
+                                "load", appStillRunning: true),
+                            "PC Agent", MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }
+                    catch { }
+                },
+                safeModeNextLaunch: true);
+        };
+        WireFormClosing();
+    }
+
+    private void LoadSafely()
+    {
         {
             // Pehli dafa poora tree asal DPI par scale karo (logical
             // design px -> physical px), phir window screen mein fit.
@@ -324,21 +350,42 @@ public sealed class MainForm : Form
             // ek-ek karke tayyar — click par page banana hi 7-second
             // blank/ghost ki jad tha. UI har tick ke darmiyan saans
             // leti hai, window foran khulti rehti hai.
-            foreach (var id in UiLayout.PrebuildOrder)
-                if (!_sections.ContainsKey(id)) _prebuildQueue.Enqueue(id);
-            _prebuildTimer.Tick += (_, _) =>
+            var policy = StartupSafeModePolicy.For(_host.SafeMode);
+            if (policy.PrebuildPages)
             {
-                if (_prebuildQueue.Count == 0)
+                foreach (var id in UiLayout.PrebuildOrder)
+                    if (!_sections.ContainsKey(id))
+                        _prebuildQueue.Enqueue(id);
+                _prebuildTimer.Tick += (_, _) =>
                 {
-                    _prebuildTimer.Stop();
-                    return;
-                }
-                EnsureSection(_prebuildQueue.Dequeue());
-            };
-            _prebuildTimer.Start();
-            _ = CheckUpdateAsync(silent: true);
-            _ = RefreshSecurityAsync();
-        };
+                    if (_prebuildQueue.Count == 0)
+                    {
+                        _prebuildTimer.Stop();
+                        return;
+                    }
+                    // Har page alag mehfooz: ek page fail ho to
+                    // baaki app chalti rahe, woh page click par
+                    // dobara try hoga (v0.5.2).
+                    TryEnsureSection(_prebuildQueue.Dequeue(),
+                        out _);
+                };
+                _prebuildTimer.Start();
+            }
+            else
+            {
+                _statusLabel.Text =
+                    "Safe mode: sirf Home khula hai. Baaki pages " +
+                    "click par ek-ek karke baneinge.";
+            }
+            if (policy.CheckUpdate)
+                _ = CheckUpdateAsync(silent: true);
+            if (policy.RefreshSecurity)
+                _ = RefreshSecurityAsync();
+        }
+    }
+
+    private void WireFormClosing()
+    {
         FormClosing += (_, e) =>
         {
             if (!_exiting)
@@ -680,8 +727,31 @@ public sealed class MainForm : Form
         _header.Refresh();
         // (2) Page tayyar (prebuilt ho to foran; na ho to purana
         // page saaf dikhta rehta hai, naya peeche banta hai).
-        EnsureSection(id);
-        if (!_sections.TryGetValue(id, out var shown)) return;
+        // Page banne mein fail ho to app band nahi hogi: purana page
+        // wapas, saaf paigham, aur click par dobara try (v0.5.2).
+        if (!TryEnsureSection(id, out _) ||
+            !_sections.TryGetValue(id, out var shown))
+        {
+            foreach (var (key, btn) in _nav)
+            {
+                btn.Selected = key == _currentSection;
+                btn.Invalidate();
+            }
+            _sectionTitle.Text =
+                NavItems.First(n => n.Id == _currentSection).Title;
+            _sectionSubtitle.Text =
+                PageSubtitleLocal(_currentSection);
+            _sidebar.Refresh();
+            _header.Refresh();
+            MessageBox.Show(this,
+                StartupGuard.RomanUrduCrashMessage(
+                    "prebuild", appStillRunning: true) +
+                "\n\nIsi option par dobara click karke phir " +
+                "koshish kar sakte hain.",
+                "PC Agent", MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            return;
+        }
         // Data + layout switch se PEHLE, taake naya page pehli paint
         // mein hi poora aur sahi aaye.
         RefreshUi(id);
@@ -1302,9 +1372,14 @@ public sealed class MainForm : Form
         BuildHome();
     }
 
-    private void EnsureSection(string id)
+    /// <summary>Page mehfooz banao (v0.5.2): exception app ko na
+    /// giraye. Fail ho to aadha bana page hata do taake click par
+    /// dobara try ho sakay; error crash.log mein, agli launch
+    /// safe mode mein.</summary>
+    private bool TryEnsureSection(string id, out string? error)
     {
-        if (_sections.ContainsKey(id)) return;
+        error = null;
+        if (_sections.ContainsKey(id)) return true;
         var gridStart = _responsiveGrids.Count;
         var rowStart = _formRows.Count;
         // Building ke dauran maujooda page saaf dikhta rahe: host
@@ -1325,7 +1400,7 @@ public sealed class MainForm : Form
                 case "chats": BuildChats(); break;
                 case "settings": BuildSettings(); break;
                 case "log": BuildLog(); break;
-                default: return;
+                default: return true;
             }
             // Baad mein bana page bhi asal DPI par scale ho.
             if (_treeScaled && _sections.TryGetValue(id, out var panel))
@@ -1334,6 +1409,29 @@ public sealed class MainForm : Form
                 ApplyResponsiveToNew(panel, gridStart, rowStart);
                 panel.PerformLayout();
             }
+            return _sections.ContainsKey(id);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            _host.StartupGuard.RecordError(ex, "prebuild:" + id,
+                safeModeNextLaunch: true);
+            // Aadha bana page rollback: section hatao (controls
+            // dispose NAHI — field controls dobara try mein phir
+            // istemal honge), responsive registrations bhi wapas.
+            if (_sections.TryGetValue(id, out var partial))
+            {
+                _sections.Remove(id);
+                try { _sectionHost.Controls.Remove(partial); }
+                catch { }
+            }
+            if (_responsiveGrids.Count > gridStart)
+                _responsiveGrids.RemoveRange(gridStart,
+                    _responsiveGrids.Count - gridStart);
+            if (_formRows.Count > rowStart)
+                _formRows.RemoveRange(rowStart,
+                    _formRows.Count - rowStart);
+            return false;
         }
         finally { _sectionHost.ResumeLayout(false); }
     }
@@ -3033,18 +3131,63 @@ public sealed class MainForm : Form
         RefreshUi();
     }
 
+    /// <summary>Window lazmi saamne (v0.5.2): tray mein chhupi ho,
+    /// minimized ho ya peeche ho — double-click par hamesha nazar
+    /// aaye. Koi hissa fail ho to baaki phir bhi try hon.</summary>
     private void ShowWindow()
     {
-        Show();
-        ShowInTaskbar = true;
-        WindowState = FormWindowState.Normal;
-        Activate();
-        BringToFront();
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            SafeBeginInvoke(ShowWindow);
+            return;
+        }
+        try { ShowInTaskbar = true; } catch { }
+        try { Show(); } catch { }
+        try
+        {
+            if (WindowState == FormWindowState.Minimized)
+                WindowState = FormWindowState.Normal;
+        }
+        catch { }
+        try
+        {
+            // Peeche chhupi window ko saamne lane ke liye TopMost
+            // ek pal ke liye ON, phir wapas OFF.
+            TopMost = true;
+            BringToFront();
+            Activate();
+            TopMost = false;
+            Focus();
+        }
+        catch { }
     }
 
     /// <summary>Doosri dafa double-click: maujooda window foran
     /// saamne (Program ka named-event signal yahan aata hai).</summary>
     public void ShowWindowFromSecondLaunch() => ShowWindow();
+
+    /// <summary>Crash ke baad dobara kholne ke liye saaf exit:
+    /// tray mein chhupne ke bajaye asal band ho, taake nayi copy
+    /// safe mode mein khul sakay.</summary>
+    public void RequestExitForRestart()
+    {
+        _exiting = true;
+        try { Close(); } catch { }
+    }
+
+    /// <summary>Background event se UI kaam mehfooz: handle na bana
+    /// ho ya form band ho raha ho to exception app na giraye.</summary>
+    private void SafeBeginInvoke(Action action)
+    {
+        try
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+                _host.StartupGuard.TryRun(action, "ui_event"));
+        }
+        catch { /* band ho rahi hai */ }
+    }
 
     /// <summary>Sirf maujooda (ya switch honay walay) page ka
     /// bhaari refresh — har page ki lists/log har 3 second parhna

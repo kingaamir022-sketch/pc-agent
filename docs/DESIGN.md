@@ -241,3 +241,19 @@ khulta hai, recent work mein asal kaam ka naam (task title/app naam,
 script kabhi nahi), duplicate rows jama count ke saath, security
 alerts Roman Urdu khulasa, purani health seed maujooda rule se
 badli, dropdown/number/password placeholder fit.
+
+## v0.5.2 — urgent startup crash fix (2026-12-25)
+
+User: double-click par icon aata hai phir kuch second baad hat jata
+hai, app khulti hi nahi. Fix: global exception handlers (UI thread,
+AppDomain, background tasks) — koi exception khamoshi se app na
+giraye, tafseel `startup.log` + `crash.log` mein, saaf Roman Urdu
+message "Dobara kholo / Dobara koshish" buttons ke saath. Splash ke
+baad main window ka watchdog (20s): window nazar na aaye to pehle
+saamne lane ki koshish, phir error + safe-mode restart. Pichli launch
+crash hui ho ya window nazar aane se pehle band ho gayi ho to agli
+launch safe mode: sirf Home, prebuild/care/health/security/update
+band. Har prebuild page alag mehfooz (fail ho to rollback, click par
+dobara try, baaki app chalti rahe). Doosri double-click tray mein
+chhupi window ko bhi lazmi saamne laye; window abhi bani na ho to
+darkhwast yaad rahe.

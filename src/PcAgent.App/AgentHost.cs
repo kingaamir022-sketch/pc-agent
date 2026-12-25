@@ -14,6 +14,11 @@ namespace PcAgent.App;
 public sealed class AgentHost : IDisposable
 {
     public string DataDir { get; }
+    /// <summary>Crash guard: startup/crash log + safe-mode faisla.</summary>
+    public StartupGuard StartupGuard { get; }
+    /// <summary>Pichli launch crash hui thi to is launch mein sirf
+    /// Home; prebuild/care/health band (v0.5.2).</summary>
+    public bool SafeMode { get; }
     public AgentSettings Settings { get; private set; }
     public DeviceIdentity Identity { get; }
     public string DeviceId => Identity.DeviceId;
@@ -68,11 +73,14 @@ public sealed class AgentHost : IDisposable
     private string TokenPath => Path.Combine(DataDir, "device-token.bin");
     private string RsaPath => Path.Combine(DataDir, "device-rsa.bin");
 
-    public AgentHost()
+    public AgentHost(bool safeMode = false,
+        StartupGuard? startupGuard = null)
     {
+        SafeMode = safeMode;
         DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PcAgent");
         Directory.CreateDirectory(DataDir);
+        StartupGuard = startupGuard ?? new StartupGuard(DataDir);
         Settings = AgentSettings.Load(SettingsPath);
         if (string.IsNullOrWhiteSpace(Settings.DeviceId))
             Settings.DeviceId = Guid.NewGuid().ToString();
@@ -211,7 +219,9 @@ public sealed class AgentHost : IDisposable
         // re-checks PC health FIRST. Still critical = alert + resume
         // blocked; safe = shutdown reason + paused tasks shown, resume
         // after fresh login at the exact step.
-        ApplyStartWithWindows(Settings.StartWithWindows);
+        StartupGuard.TryRun(
+            () => ApplyStartWithWindows(Settings.StartWithWindows),
+            "start_with_windows");
         _ = BootCheckThenStartAsync();
     }
 
@@ -227,15 +237,26 @@ public sealed class AgentHost : IDisposable
             Security.Record("transport_error", "medium", null, null,
                 "Loopback server start nahi hua: " + ex.Message);
         }
-        Relay.Start();
+        StartupGuard.TryRun(() => Relay.Start(), "relay_start");
         _ = Task.Run(() =>
         {
             // Crash/restart recovery: interrupted tasks checkpoint
             // par pause; resume fresh login ke baad.
-            try { Tasks.RecoverInterrupted(); } catch { /* log neeche */ }
-            try { Care.NoteStartup(); } catch { /* khyal note */ }
-            StateChanged?.Invoke();
+            StartupGuard.TryRun(() => Tasks.RecoverInterrupted(),
+                "task_recovery");
+            // Safe mode mein care bilkul band: sirf Home khulna hai.
+            if (!SafeMode)
+                StartupGuard.TryRun(() => Care.NoteStartup(),
+                    "care_note_startup");
+            try { StateChanged?.Invoke(); } catch { }
         });
+        if (SafeMode)
+        {
+            // Bhaari health/care loop safe mode mein nahi chalega.
+            // Relay/loopback chal rahe hain taake rabta bana rahe.
+            try { StateChanged?.Invoke(); } catch { }
+            return;
+        }
         try
         {
             using var cts = new CancellationTokenSource(

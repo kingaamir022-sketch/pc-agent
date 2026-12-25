@@ -1,0 +1,264 @@
+using System.Text.Json;
+
+namespace PcAgent.Core;
+
+/// <summary>Ek launch ka faisla: aam halat ya safe mode.</summary>
+public sealed record StartupLaunchDecision(bool SafeMode, string Reason);
+
+/// <summary>Safe mode mein kya band rahega. Sirf Home khulta hai;
+/// bhaari prebuild/care/health/security/update check nahi chalte.</summary>
+public sealed record StartupSafeModePolicy(
+    bool PrebuildPages,
+    bool RunCare,
+    bool RunHealth,
+    bool RefreshSecurity,
+    bool CheckUpdate)
+{
+    public static StartupSafeModePolicy For(bool safeMode) => safeMode
+        ? new(false, false, false, false, false)
+        : new(true, true, true, true, true);
+}
+
+/// <summary>
+/// Startup crash guard (v0.5.2, user: double-click par icon aata hai
+/// phir kuch second baad hat jata hai — app khulti hi nahi).
+///
+/// Kaam:
+/// - Har crash/error startup.log + crash.log mein likho (khamoshi se
+///   band kabhi nahi).
+/// - Pichli launch crash hui ho, ya window nazar aane se pehle band
+///   ho gayi ho, to agli launch safe mode mein ho: sirf Home,
+///   prebuild/care/health band.
+/// - Background kaam TryRun se chalao: ek hisse ka exception poori
+///   app ko na giraye.
+///
+/// State file chhoti JSON hai; parhna/likhna fail ho to bhi app
+/// khulni chahiye, is liye har file kaam guarded hai.
+/// </summary>
+public sealed class StartupGuard
+{
+    private readonly object _lock = new();
+    private readonly Func<DateTimeOffset> _clock;
+
+    public string DataDir { get; }
+    public string StartupLogPath => Path.Combine(DataDir, "startup.log");
+    public string CrashLogPath => Path.Combine(DataDir, "crash.log");
+    public string StatePath => Path.Combine(DataDir, "startup-state.json");
+
+    public StartupGuard(string dataDir,
+        Func<DateTimeOffset>? clock = null)
+    {
+        DataDir = dataDir;
+        _clock = clock ?? (() => DateTimeOffset.Now);
+        try { Directory.CreateDirectory(DataDir); } catch { }
+    }
+
+    private sealed class State
+    {
+        public bool Running { get; set; }
+        public bool WindowShown { get; set; }
+        public bool CrashPending { get; set; }
+        public string LastPhase { get; set; } = "";
+        public string UpdatedAt { get; set; } = "";
+    }
+
+    /// <summary>Launch ke bilkul shuru mein bulao. Pichli halat dekh
+    /// kar safe mode ka faisla, phir is launch ka nishan lag jata hai
+    /// (window nazar aane tak WindowShown=false rehta hai).</summary>
+    public StartupLaunchDecision BeginLaunch(bool forceSafeMode = false)
+    {
+        lock (_lock)
+        {
+            var previous = LoadState();
+            var safe = forceSafeMode || previous.CrashPending ||
+                (previous.Running && !previous.WindowShown);
+            var reason = forceSafeMode
+                ? "safe mode khaas tor par manga gaya"
+                : previous.CrashPending
+                    ? "pichli dafa crash hua tha"
+                    : previous.Running && !previous.WindowShown
+                        ? "pichli dafa window nazar aane se pehle band ho gayi thi"
+                        : "aam launch";
+            SaveState(new State
+            {
+                Running = true,
+                WindowShown = false,
+                // CrashPending yahin consume ho jata hai: safe launch
+                // saaf chal jaye to agli launch aam hogi. Is launch
+                // mein phir crash ho to RecordCrash dobara laga dega.
+                CrashPending = false,
+                LastPhase = "starting",
+                UpdatedAt = Stamp(),
+            });
+            AppendLine(StartupLogPath,
+                $"{Stamp()} startup begin safeMode={safe} ({reason})");
+            return new StartupLaunchDecision(safe, reason);
+        }
+    }
+
+    /// <summary>Asli window nazar aa gayi: ab process tray mein rahe
+    /// ya PC band ho jaye, agli launch safe mode nahi hogi.</summary>
+    public void MarkWindowShown()
+    {
+        lock (_lock)
+        {
+            var state = LoadState();
+            state.Running = true;
+            state.WindowShown = true;
+            state.LastPhase = "window_shown";
+            state.UpdatedAt = Stamp();
+            SaveState(state);
+            AppendLine(StartupLogPath,
+                $"{Stamp()} startup window_shown");
+        }
+    }
+
+    /// <summary>Saaf exit. Record shuda crash ka nishan jaan boojh kar
+    /// nahi mitaya jata: crash ke baad app chalti rahi aur user ne
+    /// saaf band bhi kar diya, tab bhi agli launch safe mode mein ho
+    /// taake wahi crash dobara na ho.</summary>
+    public void MarkCleanExit()
+    {
+        lock (_lock)
+        {
+            var state = LoadState();
+            state.Running = false;
+            state.WindowShown = false;
+            state.LastPhase = "clean_exit";
+            state.UpdatedAt = Stamp();
+            SaveState(state);
+            AppendLine(StartupLogPath,
+                $"{Stamp()} startup clean_exit");
+        }
+    }
+
+    /// <summary>Asal crash: dono logs mein tafseel + agli launch ke
+    /// liye safe-mode nishan.</summary>
+    public void RecordCrash(Exception exception, string phase)
+    {
+        lock (_lock)
+        {
+            var state = LoadState();
+            state.CrashPending = true;
+            state.LastPhase = phase;
+            state.UpdatedAt = Stamp();
+            SaveState(state);
+            var text = Format(exception, phase);
+            AppendLine(CrashLogPath, text);
+            AppendLine(StartupLogPath, text);
+        }
+    }
+
+    /// <summary>Ghair-crash error (ek page/kaam fail, app chalti
+    /// rahi): log lazmi, safe-mode nishan sirf jab manga jaye.</summary>
+    public void RecordError(Exception exception, string phase,
+        bool safeModeNextLaunch = false)
+    {
+        lock (_lock)
+        {
+            if (safeModeNextLaunch)
+            {
+                var state = LoadState();
+                state.CrashPending = true;
+                state.LastPhase = phase;
+                state.UpdatedAt = Stamp();
+                SaveState(state);
+            }
+            var text = Format(exception, phase);
+            AppendLine(CrashLogPath, text);
+            AppendLine(StartupLogPath, text);
+        }
+    }
+
+    /// <summary>Background/startup kaam mehfooz chalao: exception
+    /// app ko na giraye, log ho jaye, onError ko khabar mil jaye.</summary>
+    public bool TryRun(Action action, string phase,
+        Action<Exception, string>? onError = null,
+        bool safeModeNextLaunch = false)
+    {
+        try
+        {
+            action();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            RecordError(ex, phase, safeModeNextLaunch);
+            try { onError?.Invoke(ex, phase); } catch { }
+            return false;
+        }
+    }
+
+    /// <summary>User ko dikhane wala saaf Roman Urdu paigham. Asal
+    /// technical tafseel crash.log mein hoti hai, screen par sirf
+    /// samajh aane wali baat.</summary>
+    public static string RomanUrduCrashMessage(string phase,
+        bool appStillRunning)
+    {
+        var where = phase switch
+        {
+            "startup" or "host" or "form" or "load" =>
+                "App khulte waqt ek masla aa gaya hai.",
+            "prebuild" =>
+                "Ek page tayyar karte waqt masla aa gaya hai.",
+            "window_watchdog" =>
+                "App ki window nazar nahi aa rahi thi.",
+            _ => "PC Agent mein ek masla aa gaya hai.",
+        };
+        return where + "\n\n" +
+            (appStillRunning
+                ? "App band nahi hui. \"Dobara koshish\" dabayen to " +
+                  "window saamne aa jayegi. Agar masla phir aaye to " +
+                  "app band karke dobara kholein — agli dafa safe " +
+                  "mode mein sirf Home khulega."
+                : "\"Dobara kholo\" dabayen to app safe mode mein " +
+                  "dobara khulegi (sirf Home, bhaari cheezein band).") +
+            "\n\nTafseel crash.log mein save ho gayi hai.";
+    }
+
+    private string Stamp() =>
+        _clock().ToString("yyyy-MM-dd HH:mm:ss");
+
+    private string Format(Exception exception, string phase) =>
+        $"{Stamp()} error phase={phase} " +
+        $"{exception.GetType().FullName}: {exception.Message}" +
+        Environment.NewLine + (exception.StackTrace ?? "(no stack)");
+
+    private State LoadState()
+    {
+        try
+        {
+            if (!File.Exists(StatePath)) return new State();
+            return JsonSerializer.Deserialize<State>(
+                File.ReadAllText(StatePath)) ?? new State();
+        }
+        catch
+        {
+            // Kharab state file startup na rokay: aam launch samjho.
+            return new State();
+        }
+    }
+
+    private void SaveState(State state)
+    {
+        try
+        {
+            Directory.CreateDirectory(DataDir);
+            var temp = StatePath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(state));
+            File.Move(temp, StatePath, overwrite: true);
+        }
+        catch { /* state na likha jaye to bhi app khule */ }
+    }
+
+    private static void AppendLine(string path, string line)
+    {
+        try
+        {
+            Directory.CreateDirectory(
+                Path.GetDirectoryName(path) ?? ".");
+            File.AppendAllText(path, line + Environment.NewLine);
+        }
+        catch { /* log fail ho to app phir bhi khule */ }
+    }
+}

@@ -1,89 +1,427 @@
+using System.Diagnostics;
 using PcAgent.Core;
 
 namespace PcAgent.App;
 
+/// <summary>
+/// Single-instance WinForms entry. `--tray` starts minimized to tray
+/// (used by the Start-with-Windows registry entry).
+///
+/// Startup speed (user 2026-12-24: app khulne mein dair): splash
+/// window sab se pehle foran nazar aati hai, phir host/form banta
+/// hai, bhaari kaam (relay, health/care check) background mein.
+/// Doosri dafa double-click par maujooda window foran saamne
+/// aati hai (named event signal). Har step ka waqt startup.log
+/// mein likha jata hai.
+///
+/// v0.5.2 urgent crash fix (user: double-click par icon aata hai
+/// phir kuch second baad hat jata hai, app khulti hi nahi):
+/// global exception handlers, crash.log, splash ke baad window
+/// lazmi nazar aaye (watchdog), pichli crash ke baad safe mode
+/// (sirf Home, prebuild/care/health band), aur saaf Roman Urdu
+/// message dobara kholne ke button ke saath. Khamoshi se band
+/// kabhi nahi.
+/// </summary>
 internal static class Program
 {
-    /// <summary>
-    /// Single-instance WinForms entry. `--tray` starts minimized to tray
-    /// (used by the Start-with-Windows registry entry).
-    ///
-    /// Startup speed (user 2026-12-24: app khulne mein dair): splash
-    /// window sab se pehle foran nazar aati hai, phir host/form banta
-    /// hai, bhaari kaam (relay, health/care check) background mein.
-    /// Doosri dafa double-click par maujooda window foran saamne
-    /// aati hai (named event signal). Har step ka waqt startup.log
-    /// mein likha jata hai.
-    /// </summary>
+    private enum CrashChoice { Continue, Restart, Exit }
+
     [STAThread]
     private static void Main(string[] args)
     {
         var timing = new StartupTiming();
-        using var mutex = new Mutex(true, "PcAgent-SingleInstance",
-            out bool isNew);
+        var tray = args.Contains("--tray");
+        var forceSafeMode = args.Contains("--safe-mode");
+        var restartAfterCrash = args.Contains("--restart-after-crash");
+
+        using var mutex = new Mutex(false, "PcAgent-SingleInstance");
         using var showSignal = new EventWaitHandle(false,
             EventResetMode.AutoReset, "PcAgent-ShowWindow");
-        if (!isNew)
+        if (!TryAcquireMutex(mutex,
+                restartAfterCrash ? TimeSpan.FromSeconds(15)
+                    : TimeSpan.Zero))
         {
-            // App pehle se chal rahi hai: usi window ko saamne lao,
-            // doosri copy mat kholo.
+            // App pehle se chal rahi hai (shayad tray mein chhupi):
+            // usi window ko saamne lao, doosri copy mat kholo.
             try { showSignal.Set(); } catch { /* purani copy */ }
             return;
         }
 
-        ApplicationConfiguration.Initialize();
-        var tray = args.Contains("--tray");
+        var dataDir = Path.Combine(
+            Environment.GetFolderPath(
+                Environment.SpecialFolder.ApplicationData),
+            "PcAgent");
+        var guard = new StartupGuard(dataDir);
+        var decision = guard.BeginLaunch(forceSafeMode);
+        timing.Mark(decision.SafeMode
+            ? "safe_mode" : "normal_mode");
 
-        // Splash pehle: double-click ke foran baad kuch nazar aaye,
-        // host/form banne ka intezar screen par khali na lage.
+        MainForm? form = null;
         SplashForm? splash = null;
-        if (!tray)
-        {
-            splash = new SplashForm();
-            splash.Show();
-            splash.Update();
-            timing.Mark("splash_shown");
-        }
+        var windowShown = 0;
+        var showRequested = 0;
+        var dialogShowing = 0;
 
-        var host = new AgentHost();
-        timing.Mark("host_ready");
-        host.StartTransports();
-        timing.Mark("transports_started");
-
-        var form = new MainForm(host);
-        timing.Mark("form_built");
-        form.Shown += (_, _) =>
+        void CloseSplash()
         {
-            timing.Mark("window_shown");
-            splash?.Close();
-            splash?.Dispose();
+            try { splash?.Close(); } catch { }
+            try { splash?.Dispose(); } catch { }
             splash = null;
-            timing.AppendToFile(Path.Combine(host.DataDir,
-                "startup.log"));
-        };
-        if (tray)
-        {
-            form.WindowState = FormWindowState.Minimized;
-            form.ShowInTaskbar = false;
-            form.Load += (_, _) => form.Hide();
-            timing.AppendToFile(Path.Combine(host.DataDir,
-                "startup.log"));
         }
 
-        // Doosri dafa click: maujooda window foran saamne.
+        CrashChoice ShowCrashDialog(string phase,
+            bool appStillRunning, bool allowContinue)
+        {
+            if (Interlocked.Exchange(ref dialogShowing, 1) == 1)
+                return CrashChoice.Continue;
+            try
+            {
+                var choice = CrashChoice.Continue;
+                void Show()
+                {
+                    using var dialog = new CrashDialog(
+                        StartupGuard.RomanUrduCrashMessage(
+                            phase, appStillRunning),
+                        allowContinue);
+                    dialog.ShowDialog();
+                    choice = dialog.Choice;
+                }
+                if (Thread.CurrentThread.GetApartmentState() ==
+                    ApartmentState.STA)
+                {
+                    Show();
+                }
+                else
+                {
+                    // Watchdog/background thread se dialog: alag
+                    // STA thread par dikhao, UI thread phansa ho
+                    // tab bhi paigham nazar aaye.
+                    var thread = new Thread(Show);
+                    thread.SetApartmentState(ApartmentState.STA);
+                    thread.Start();
+                    thread.Join();
+                }
+                return choice;
+            }
+            catch
+            {
+                return CrashChoice.Continue;
+            }
+            finally
+            {
+                Interlocked.Exchange(ref dialogShowing, 0);
+            }
+        }
+
+        void RestartInSafeMode()
+        {
+            try
+            {
+                var exe = Environment.ProcessPath ??
+                    Application.ExecutablePath;
+                var start = new ProcessStartInfo(exe)
+                {
+                    UseShellExecute = true,
+                };
+                start.ArgumentList.Add("--restart-after-crash");
+                start.ArgumentList.Add("--safe-mode");
+                Process.Start(start);
+            }
+            catch (Exception ex)
+            {
+                guard.RecordError(ex, "restart_launch");
+            }
+        }
+
+        void ExitApp()
+        {
+            try
+            {
+                if (form is { IsDisposed: false })
+                {
+                    if (form.InvokeRequired)
+                        form.BeginInvoke(form.RequestExitForRestart);
+                    else
+                        form.RequestExitForRestart();
+                    return;
+                }
+            }
+            catch { }
+            try { Application.Exit(); } catch { }
+        }
+
+        // Global handlers: koi exception khamoshi se app na giraye.
+        Application.SetUnhandledExceptionMode(
+            UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) =>
+        {
+            guard.RecordCrash(e.Exception, "ui_thread");
+            var choice = ShowCrashDialog("ui_thread",
+                appStillRunning: true, allowContinue: true);
+            if (choice == CrashChoice.Restart)
+            {
+                RestartInSafeMode();
+                ExitApp();
+            }
+            else if (choice == CrashChoice.Exit)
+            {
+                ExitApp();
+            }
+            else
+            {
+                try { form?.ShowWindowFromSecondLaunch(); }
+                catch { }
+            }
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            var ex = e.ExceptionObject as Exception ??
+                new Exception("Unknown unhandled exception: " +
+                    e.ExceptionObject);
+            guard.RecordCrash(ex, "appdomain");
+            if (e.IsTerminating)
+            {
+                var choice = ShowCrashDialog("startup",
+                    appStillRunning: false, allowContinue: false);
+                if (choice == CrashChoice.Restart)
+                    RestartInSafeMode();
+            }
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            // Background task ka exception app band na kare.
+            guard.RecordError(e.Exception, "background_task");
+            e.SetObserved();
+        };
+
+        // Doosri dafa click: maujooda window foran saamne. Window
+        // abhi bani na ho to darkhwast yaad rakho, Shown par poori
+        // karo — click kabhi ghayb na ho.
         ThreadPool.RegisterWaitForSingleObject(showSignal,
             (_, _) =>
             {
+                Interlocked.Exchange(ref showRequested, 1);
                 try
                 {
-                    if (!form.IsDisposed)
-                        form.BeginInvoke(form.ShowWindowFromSecondLaunch);
+                    if (form is { IsDisposed: false,
+                            IsHandleCreated: true })
+                        form.BeginInvoke(() =>
+                        {
+                            Interlocked.Exchange(
+                                ref showRequested, 0);
+                            form.ShowWindowFromSecondLaunch();
+                        });
                 }
-                catch { /* band ho rahi hai */ }
+                catch { /* Shown par darkhwast poori hogi */ }
             }, null, Timeout.Infinite, false);
 
-        using (host)
-            Application.Run(form);
+        AgentHost? host = null;
+        System.Threading.Timer? watchdog = null;
+        try
+        {
+            ApplicationConfiguration.Initialize();
+
+            // Splash pehle: double-click ke foran baad kuch nazar
+            // aaye. Splash fail ho to bhi app khule.
+            if (!tray)
+            {
+                guard.TryRun(() =>
+                {
+                    splash = new SplashForm();
+                    splash.Show();
+                    splash.Update();
+                    timing.Mark("splash_shown");
+                }, "splash");
+            }
+
+            host = new AgentHost(decision.SafeMode, guard);
+            timing.Mark("host_ready");
+            guard.TryRun(host.StartTransports, "start_transports",
+                safeModeNextLaunch: true);
+            timing.Mark("transports_started");
+
+            form = new MainForm(host);
+            timing.Mark("form_built");
+            form.Shown += (_, _) =>
+            {
+                Interlocked.Exchange(ref windowShown, 1);
+                guard.MarkWindowShown();
+                timing.Mark("window_shown");
+                CloseSplash();
+                timing.AppendToFile(Path.Combine(dataDir,
+                    "startup.log"));
+                if (Interlocked.Exchange(ref showRequested, 0) == 1)
+                    form.ShowWindowFromSecondLaunch();
+            };
+            if (tray)
+            {
+                form.WindowState = FormWindowState.Minimized;
+                form.ShowInTaskbar = false;
+                form.Load += (_, _) =>
+                {
+                    form.Hide();
+                    // Tray launch mukammal: agli launch safe mode
+                    // nahi hogi sirf is liye ke window chhupi thi.
+                    Interlocked.Exchange(ref windowShown, 1);
+                    guard.MarkWindowShown();
+                };
+                timing.AppendToFile(Path.Combine(dataDir,
+                    "startup.log"));
+            }
+            else
+            {
+                // Watchdog: splash ke baad main window lazmi nazar
+                // aaye. 20 second mein na aaye to pehle saamne lane
+                // ki koshish, phir saaf error + dobara kholne ka
+                // button — khamoshi se band kabhi nahi.
+                var watchdogStage = 0;
+                watchdog = new System.Threading.Timer(_ =>
+                {
+                    if (Volatile.Read(ref windowShown) == 1)
+                        return;
+                    if (Interlocked.Increment(ref watchdogStage) == 1)
+                    {
+                        guard.RecordError(
+                            new TimeoutException(
+                                "Main window 20 second mein nazar " +
+                                "nahi aayi."),
+                            "window_watchdog",
+                            safeModeNextLaunch: true);
+                        try
+                        {
+                            if (form is { IsDisposed: false,
+                                    IsHandleCreated: true })
+                                form.BeginInvoke(
+                                    form.ShowWindowFromSecondLaunch);
+                        }
+                        catch { }
+                        watchdog?.Change(TimeSpan.FromSeconds(5),
+                            Timeout.InfiniteTimeSpan);
+                        return;
+                    }
+                    if (Volatile.Read(ref windowShown) == 1)
+                        return;
+                    guard.RecordCrash(
+                        new TimeoutException(
+                            "Main window splash ke baad nazar " +
+                            "nahi aayi."),
+                        "window_watchdog");
+                    CloseSplash();
+                    var choice = ShowCrashDialog("window_watchdog",
+                        appStillRunning: true, allowContinue: true);
+                    if (choice == CrashChoice.Restart)
+                    {
+                        RestartInSafeMode();
+                        ExitApp();
+                    }
+                    else if (choice == CrashChoice.Exit)
+                    {
+                        ExitApp();
+                    }
+                    else
+                    {
+                        try
+                        {
+                            form?.ShowWindowFromSecondLaunch();
+                        }
+                        catch { }
+                    }
+                }, null, TimeSpan.FromSeconds(20),
+                    Timeout.InfiniteTimeSpan);
+            }
+
+            using (host)
+                Application.Run(form);
+
+            guard.MarkCleanExit();
+        }
+        catch (Exception ex)
+        {
+            // Startup crash: log + saaf paigham + dobara kholne ka
+            // button (safe mode). Icon khamoshi se ghayb nahi hoga.
+            guard.RecordCrash(ex, "startup");
+            CloseSplash();
+            var choice = ShowCrashDialog("startup",
+                appStillRunning: false, allowContinue: false);
+            if (choice == CrashChoice.Restart)
+                RestartInSafeMode();
+            try { host?.Dispose(); } catch { }
+        }
+        finally
+        {
+            watchdog?.Dispose();
+            CloseSplash();
+            try { mutex.ReleaseMutex(); } catch { }
+        }
+    }
+
+    private static bool TryAcquireMutex(Mutex mutex, TimeSpan wait)
+    {
+        try
+        {
+            return mutex.WaitOne(wait);
+        }
+        catch (AbandonedMutexException)
+        {
+            // Pichli copy crash ho kar mutex chhor gayi: ab hamari hai.
+            return true;
+        }
+    }
+
+    /// <summary>Crash paigham Roman Urdu buttons ke saath:
+    /// "Dobara koshish" / "Band karke dobara kholo" / "Band karo".</summary>
+    private sealed class CrashDialog : Form
+    {
+        public CrashChoice Choice { get; private set; } =
+            CrashChoice.Exit;
+
+        public CrashDialog(string message, bool allowContinue)
+        {
+            Text = "PC Agent";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterScreen;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            TopMost = true;
+            ShowInTaskbar = true;
+            ClientSize = new Size(520, 280);
+            Font = new Font("Segoe UI", 11f);
+
+            var label = new Label
+            {
+                Text = message,
+                Location = new Point(24, 24),
+                Size = new Size(472, 170),
+            };
+            Controls.Add(label);
+
+            var x = 24;
+            void AddButton(string text, CrashChoice choice,
+                int width)
+            {
+                var button = new Button
+                {
+                    Text = text,
+                    Location = new Point(x, 216),
+                    Size = new Size(width, 40),
+                };
+                button.Click += (_, _) =>
+                {
+                    Choice = choice;
+                    Close();
+                };
+                Controls.Add(button);
+                x += width + 12;
+            }
+
+            if (allowContinue)
+                AddButton("Dobara koshish", CrashChoice.Continue, 150);
+            AddButton(allowContinue
+                    ? "Band karke dobara kholo"
+                    : "Dobara kholo",
+                CrashChoice.Restart, 190);
+            AddButton("Band karo", CrashChoice.Exit, 110);
+        }
     }
 }
 

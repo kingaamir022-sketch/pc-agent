@@ -792,9 +792,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.5.1)", () =>
+Test("version: assembly version comes from /VERSION (0.5.2)", () =>
 {
-    AssertEq("0.5.1", AppVersion.Current);
+    AssertEq("0.5.2", AppVersion.Current);
 });
 
 
@@ -3388,7 +3388,7 @@ Test("startup: splash pehle, lazy pages, relay boot-check se pehle", () =>
         "src", "PcAgent.App", "Program.cs"));
     Assert(program.IndexOf("splash.Show()") >= 0 &&
            program.IndexOf("splash.Show()") <
-           program.IndexOf("new AgentHost()"),
+           program.IndexOf("new AgentHost("),
         "splash host se pehle nazar aaye");
     Assert(program.Contains("PcAgent-ShowWindow"),
         "doosri click par maujooda window saamne");
@@ -3398,7 +3398,7 @@ Test("startup: splash pehle, lazy pages, relay boot-check se pehle", () =>
     var buildSections = mainForm[
         mainForm.IndexOf("private void BuildSections()")..];
     buildSections = buildSections[..buildSections.IndexOf(
-        "private void EnsureSection")];
+        "private bool TryEnsureSection")];
     Assert(buildSections.Contains("BuildHome()"));
     Assert(!buildSections.Contains("BuildKhyal()") &&
            !buildSections.Contains("BuildIjazat()") &&
@@ -3603,6 +3603,134 @@ Test("shell v0.5.1: purani health seed maujooda rule se badli", () =>
         m.Value.Contains("Gmail+password")), "login rule seed");
     AssertEq("user ki apni value",
         memory.First(m => m.Key == "meri_marzii").Value);
+});
+
+
+// ---------- v0.5.2 urgent startup crash fix ----------
+
+Test("startup v0.5.2: crash ke baad safe mode, saaf launch ke baad aam", () =>
+{
+    var dir = TempDir("startup-guard");
+    var guard = new StartupGuard(dir);
+    // Pehli launch aam, window nazar aayi, saaf band.
+    Assert(!guard.BeginLaunch().SafeMode);
+    guard.MarkWindowShown();
+    guard.MarkCleanExit();
+    Assert(!guard.BeginLaunch().SafeMode,
+        "saaf exit ke baad safe mode nahi");
+    guard.MarkWindowShown();
+    // Crash record: agli launch safe mode, chahe saaf band bhi ho.
+    guard.RecordCrash(new InvalidOperationException("boom"), "prebuild");
+    guard.MarkCleanExit();
+    var safe = guard.BeginLaunch();
+    Assert(safe.SafeMode, "crash ke baad safe mode: " + safe.Reason);
+    // Safe launch window tak pohonch jaye aur saaf band ho to
+    // agli launch phir aam.
+    guard.MarkWindowShown();
+    guard.MarkCleanExit();
+    Assert(!guard.BeginLaunch().SafeMode,
+        "safe launch saaf ho to agli aam");
+    guard.MarkCleanExit();
+    // Window nazar aane se pehle band (icon aaya, hat gaya):
+    // agli launch safe mode.
+    Assert(!guard.BeginLaunch().SafeMode);
+    Assert(guard.BeginLaunch().SafeMode,
+        "window se pehle band = safe mode");
+    guard.MarkWindowShown();
+    guard.MarkCleanExit();
+    // Force safe mode (dobara kholne wala button).
+    Assert(guard.BeginLaunch(forceSafeMode: true).SafeMode);
+    guard.MarkWindowShown();
+    guard.MarkCleanExit();
+    // Logs: crash dono files mein.
+    var crashLog = File.ReadAllText(guard.CrashLogPath);
+    var startupLog = File.ReadAllText(guard.StartupLogPath);
+    Assert(crashLog.Contains("phase=prebuild") &&
+           crashLog.Contains("boom"), crashLog);
+    Assert(startupLog.Contains("safeMode=True"), startupLog);
+});
+
+Test("startup v0.5.2: TryRun exception app na giraye, policy band", () =>
+{
+    var dir = TempDir("startup-tryrun");
+    var guard = new StartupGuard(dir);
+    guard.BeginLaunch();
+    var ran = false;
+    Assert(guard.TryRun(() => ran = true, "ok") && ran);
+    string? errorPhase = null;
+    Assert(!guard.TryRun(
+        () => throw new InvalidOperationException("page fail"),
+        "prebuild:ijazat",
+        onError: (_, phase) => errorPhase = phase,
+        safeModeNextLaunch: true));
+    AssertEq("prebuild:ijazat", errorPhase);
+    guard.MarkWindowShown();
+    guard.MarkCleanExit();
+    Assert(guard.BeginLaunch().SafeMode,
+        "page fail ke baad agli launch safe");
+    guard.MarkWindowShown();
+    guard.MarkCleanExit();
+    // Safe mode policy: prebuild/care/health/security/update band.
+    var safe = StartupSafeModePolicy.For(true);
+    Assert(!safe.PrebuildPages && !safe.RunCare && !safe.RunHealth &&
+           !safe.RefreshSecurity && !safe.CheckUpdate);
+    var normal = StartupSafeModePolicy.For(false);
+    Assert(normal.PrebuildPages && normal.RunCare &&
+           normal.RunHealth && normal.RefreshSecurity &&
+           normal.CheckUpdate);
+    // Roman Urdu paigham saaf, dobara kholne ki baat ke saath.
+    var msg = StartupGuard.RomanUrduCrashMessage(
+        "startup", appStillRunning: false);
+    Assert(msg.Contains("Dobara kholo") &&
+           msg.Contains("safe mode") && msg.Contains("crash.log"), msg);
+});
+
+Test("startup v0.5.2: global handler, watchdog, prebuild mehfooz", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var root = dir!.FullName;
+    var program = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "Program.cs"));
+    // Global handlers teeno.
+    Assert(program.Contains("Application.ThreadException"),
+        "UI thread handler");
+    Assert(program.Contains("UnhandledException"),
+        "AppDomain handler");
+    Assert(program.Contains("UnobservedTaskException"),
+        "background task handler");
+    Assert(program.Contains("SetUnhandledExceptionMode"),
+        "CatchException mode");
+    // Splash ke baad window watchdog + dobara kholne ka rasta.
+    Assert(program.Contains("window_watchdog"), "watchdog");
+    Assert(program.Contains("--restart-after-crash") &&
+           program.Contains("--safe-mode"), "safe restart");
+    Assert(program.Contains("Dobara kholo"), "dobara button");
+    Assert(program.Contains("MarkWindowShown") &&
+           program.Contains("MarkCleanExit"), "state nishan");
+    // Doosri click: signal + darkhwast yaad (window bani na ho to bhi).
+    Assert(program.Contains("PcAgent-ShowWindow") &&
+           program.Contains("showRequested"), "doosri click");
+    var mainForm = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "MainForm.cs"));
+    // Har prebuild page alag mehfooz, fail par rollback + dobara try.
+    Assert(mainForm.Contains("TryEnsureSection(_prebuildQueue"),
+        "prebuild mehfooz");
+    Assert(mainForm.Contains("safeModeNextLaunch: true"),
+        "page fail par agli launch safe");
+    Assert(mainForm.Contains("StartupSafeModePolicy.For(_host.SafeMode)"),
+        "safe mode mein prebuild/update/security band");
+    Assert(mainForm.Contains("ShowInTaskbar = true") &&
+           mainForm.Contains("TopMost = true"),
+        "tray se window lazmi saamne");
+    var host = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "AgentHost.cs"));
+    Assert(host.Contains("if (SafeMode)") &&
+           host.Contains("if (!SafeMode)"),
+        "safe mode mein care/health band");
 });
 
 int passed = 0, failed = 0;
