@@ -786,9 +786,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.4.0)", () =>
+Test("version: assembly version comes from /VERSION (0.4.1)", () =>
 {
-    AssertEq("0.4.0", AppVersion.Current);
+    AssertEq("0.4.1", AppVersion.Current);
 });
 
 
@@ -2542,7 +2542,7 @@ Test("ui: palette contrast (dark sidebar, light content, readable ink)", () =>
 
 Test("ui: professional polish constants (nav 44, radius, type scale)", () =>
 {
-    AssertEq(44, UiLayout.NavItemHeight);
+    AssertEq(48, UiLayout.NavItemHeight);
     AssertEq(10, UiLayout.ButtonRadius);
     Assert(UiLayout.PageTitlePt >= 20 && UiLayout.PageTitlePt <= 22);
     Assert(UiLayout.CardTitlePt >= 13 && UiLayout.CardTitlePt <= 14);
@@ -2646,7 +2646,7 @@ Test("ui: content best design (max-width, tiles, hierarchy, switches)", () =>
     AssertEq(200, UiLayout.CenteredContentWidth(200));
     AssertEq(0, UiLayout.CenteredContentWidth(0));
     AssertEq(260, UiLayout.SidebarWidth);
-    AssertEq(40, UiLayout.InputHeight);
+    AssertEq(44, UiLayout.InputHeight);
     AssertEq(20, UiLayout.CardPadding);
     // Har page ki subtitle hai
     foreach (var sec in UiLayout.Sections)
@@ -2769,6 +2769,59 @@ Test("ui: responsive auto-fit har screen/scaling par (v0.3.2)", () =>
     Assert(UiLayout.BodyPt >= UiLayout.MinBodyPt, "font parhna asaan");
     AssertEq(1, UiLayout.ColumnsFor(4, 1));
     AssertEq(3, UiLayout.ColumnsFor(3, 4));
+});
+
+
+Test("ui: text height math har scaling par kata nahi (v0.4.1 video)", () =>
+{
+    // User video (150% scaling): font pt se barha, control height
+    // logical reh gayi, har title/label neeche se kata. Ab har text
+    // control ki logical height font line-height + padding se
+    // barhi hai, aur tree DeviceDpi se scale hota hai — scaled
+    // height har scaling par min text height se kam nahi.
+    foreach (var scale in new[] { 1.0, 1.25, 1.5, 1.75 })
+    foreach (var (name, pt, height, lines) in UiLayout.TextHeights)
+    {
+        var scaled = (int)Math.Ceiling(height * scale);
+        var min = UiLayout.MinTextHeightPx(pt, scale, lines);
+        Assert(scaled >= min,
+            $"{name} {pt}pt @{scale}: height {scaled} < min {min}");
+        Assert(UiLayout.TextLineHeightPx(pt, scale) >=
+            pt * 96.0 / 72.0 * scale,
+            $"{name} line height em se kam nahi @{scale}");
+    }
+    // Brand: title+sub brand panel ke andar, sidebar width mein
+    // logo + text dono fit (video mein sirf "PC" nazar aata tha).
+    Assert(UiLayout.BrandTitleHeight + UiLayout.BrandSubHeight + 24 <=
+        UiLayout.BrandHeight, "brand text panel ke andar");
+    Assert(84 + 150 <= UiLayout.SidebarWidth,
+        "brand logo+text sidebar mein fit");
+    // Header: title+subtitle header panel ke andar.
+    Assert(UiLayout.HeaderTitleHeight +
+        UiLayout.HeaderSubtitleHeight + 20 <= UiLayout.HeaderHeight,
+        "header text panel ke andar");
+    // Card header: heading+sub card header ke andar.
+    Assert(UiLayout.CardHeadingHeight + UiLayout.CardSubHeight + 6 <=
+        UiLayout.CardHeaderHeight, "card heading+sub andar");
+    // Sidebar bottom: STOP + ON + hint sab fit.
+    Assert(UiLayout.StopButtonHeight + UiLayout.PrimaryButtonHeight +
+        UiLayout.SidebarHintHeight + 24 <=
+        UiLayout.SidebarBottomHeight, "sidebar bottom sab fit");
+    // Hero: device+online+meta+chips hero card ke andar.
+    Assert(UiLayout.HeroDeviceHeight + UiLayout.HeroOnlineHeight +
+        UiLayout.HeroMetaHeight + UiLayout.ChipHeight + 40 <=
+        UiLayout.HeroCardHeight, "hero sab fit");
+    // Care tile: value(2) + detail(3) + action(2) tile ke andar.
+    foreach (var scale in new[] { 1.0, 1.5, 1.75 })
+    {
+        var need = (int)Math.Ceiling(62 * scale) +
+            UiLayout.MinTextHeightPx(13, scale, lines: 2) +
+            UiLayout.MinTextHeightPx(9.5, scale, lines: 3) +
+            UiLayout.MinTextHeightPx(9.5, scale, lines: 2) +
+            (int)Math.Ceiling(16 * scale);
+        Assert((int)Math.Ceiling(UiLayout.CareTileHeight * scale) >= need,
+            $"care tile text fit @{scale}");
+    }
 });
 
 

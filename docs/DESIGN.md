@@ -198,3 +198,13 @@ design bilkul waisa hi hai.
   ke sidebar mein bhi Khyal item aa gaya hai taake sab ek jaisi
   rahen). Khud dekh kar verify: koi kata text/tofu/overlap nahi,
   ek maloom-nahi tile bhi dikhai gayi hai.
+
+## v0.4.1 — paint/clipping fix (user video, 150% scaling)
+Font pt mein DPI se barhta tha lekin control bounds logical reh
+jate thay, har title/label neeche se kata, brand "PC" tak simta.
+Ab AutoScale band, Load par poora control tree DeviceDpi se
+manually scale hota hai, har text control ki height font
+line-height + padding se banti hai (`UiLayout.TextHeights`,
+100/125/150/175% par test), page switch par double-buffer +
+poora invalidate (ghost/overlap khatam), STOP mode mein STOP
+button saaf gray disabled.

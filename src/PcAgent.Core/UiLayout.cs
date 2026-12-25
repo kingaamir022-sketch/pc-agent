@@ -30,8 +30,8 @@ public static class UiLayout
     public const int MinWindowHeight = 520;
     public const int DefaultWindowWidth = 1280;
     public const int DefaultWindowHeight = 820;
-    public const int HeaderHeight = 68;
-    public const int NavItemHeight = 44;
+    public const int HeaderHeight = 96;
+    public const int NavItemHeight = 48;
     public const int NavIconSize = 20;
     public const int ButtonRadius = 10;
     public const int CardRadius = 14;
@@ -42,44 +42,142 @@ public static class UiLayout
     public const double BodyPt = 10.5;
     public const double CompactPageTitlePt = 17;
     public const double MinBodyPt = 10; // parhna asaan, is se chhota nahi
-    public const int PrimaryButtonHeight = 48;
-    public const int StopButtonHeight = 64;
+    public const int PrimaryButtonHeight = 52;
+    public const int StopButtonHeight = 68;
     // World-reference patterns (2026-12-24, patterns only — no copied
     // art/branding): TeamViewer/RustDesk-style device identity hero card
     // first on Home, one clear primary action, uncrowded; ChatGPT/Claude
     // desktop-agent style clean chat thread + live step list in plain
     // words with stop at every checkpoint; Windows 11 Settings/Linear
     // left nav + cards + 8px grid (already above).
-    public const int HeroCardHeight = 168;
-    public const int QuickActionCardHeight = 92;
+    public const int HeroCardHeight = 196;
+    public const int QuickActionCardHeight = 100;
     public const int QuickActionColumns = 2;
-    public const int StepRowHeight = 40;
+    public const int StepRowHeight = 46;
     public const int MaxLiveSteps = 8;
-    public const int ComposerHeight = 64;
+    public const int ComposerHeight = 68;
     public const int BubbleMaxWidthPercent = 72;
     public const int BubbleRadius = 16;
     // Content-side best design (2026-12-24, sidebar unchanged): content
     // column capped + centered so cards never stretch absurdly wide,
     // icon-tile card headers, status tiles, button hierarchy, switches.
     public const int ContentMaxWidth = 1280;
-    public const int InputHeight = 40;
+    public const int InputHeight = 44;
     public const int CardHeaderIconTile = 40;
-    public const int StatusTileHeight = 84;
+    public const int StatusTileHeight = 96;
     public const int StatusTileColumns = 4;
     public const int NumberInputWidth = 140;
     public const int SaveButtonWidth = 260;
-    public const int SecondaryButtonHeight = 44;
-    public const int DangerButtonHeight = 44;
+    public const int SecondaryButtonHeight = 48;
+    public const int DangerButtonHeight = 48;
     public const int ToggleSwitchWidth = 46;
     public const int ToggleSwitchHeight = 26;
-    public const int TaskCardHeight = 76;
+    public const int TaskCardHeight = 84;
     public const int ProgressBarHeight = 8;
     // Har page ka rang-daar hero banner (2026-12-24, user: "koi degine
     // nhi dya hy un mein" — har page par design nazar aana chahiye, sirf
     // Home par nahi). Sidebar unchanged.
-    public const int PageHeroHeight = 104;
+    public const int PageHeroHeight = 116;
     public const int PageHeroIconTile = 56;
     public const int CardAccentWidth = 5;
+
+    // v0.4.1 paint/clipping fix (user video, 150% scaling): font pt
+    // mein hota hai is liye DPI ke saath khud barta hai, lekin control
+    // ki height/width logical reh jati thi — har title/label neeche
+    // se kata. Ab har text control ki logical height font ki asal
+    // line-height + padding se banti hai, aur MainForm poora control
+    // tree DeviceDpi se manually scale karta hai (AutoScaleMode.Dpi
+    // bounds scale nahi kar raha tha, sirf font barh raha tha).
+    /// <summary>Segoe UI line height / em size (conservative).</summary>
+    public const double LineHeightFactor = 1.42;
+
+    /// <summary>Ek line ki asal pixel height: pt -> px (96dpi par
+    /// pt*96/72) x line factor x DPI scale, hamesha upar round.</summary>
+    public static int TextLineHeightPx(double pt, double dpiScale) =>
+        (int)Math.Ceiling(pt * 96.0 / 72.0 * LineHeightFactor *
+            Math.Clamp(dpiScale, 0.75, 3.0));
+
+    /// <summary>Text control ki kam-az-kam height (physical px):
+    /// lines x font line-height + padding (logical, scale ke saath).</summary>
+    public static int MinTextHeightPx(double pt, double dpiScale,
+        int lines = 1, int padLogical = 6) =>
+        (int)Math.Ceiling((Math.Max(1, lines) * pt * 96.0 / 72.0 *
+            LineHeightFactor + padLogical) *
+            Math.Clamp(dpiScale, 0.75, 3.0));
+
+    // Har text-bearing control ki logical height (96dpi design px).
+    // Har ek apne font ki line-height + padding se barhi hai —
+    // tests har scaling (100/125/150/175%) par yahi assert karte hain.
+    public const int HeaderTitleHeight = 46;      // 21pt
+    public const int HeaderSubtitleHeight = 26;   // 10pt
+    public const int BrandHeight = 112;
+    public const int BrandTitleHeight = 42;       // 18pt
+    public const int BrandSubHeight = 24;         // 9.5pt
+    public const int SidebarHintHeight = 48;      // 9pt x 2 lines
+    public const int SidebarBottomHeight = 196;
+    public const int SidebarBottomCompactHeight = 168;
+    public const int CardHeaderHeight = 66;
+    public const int CardHeaderNoSubHeight = 52;
+    public const int CardHeadingHeight = 34;      // 14pt
+    public const int CardSubHeight = 26;          // 9.5pt
+    public const int HeroDeviceHeight = 50;       // 22pt
+    public const int HeroOnlineHeight = 30;       // 11.5pt
+    public const int HeroMetaHeight = 28;         // 10pt
+    public const int ChipHeight = 32;             // 9.5pt
+    public const int CareTileHeight = 244;
+    public const int FilterChipHeight = 38;       // 10pt
+    public const int ToggleHeight = 44;           // 11pt
+    public const int ListItemHeight = 36;         // 10.5pt
+    public const int StepHeaderHeight = 60;
+    public const int StepTitleHeight = 30;        // 12.5pt
+    public const int StepSubHeight = 26;          // 9.5pt
+    public const int PageHeroTitleHeight = 40;    // 17pt
+    public const int PageHeroSubHeight = 28;      // 10.5pt
+    public const int TileLabelHeight = 24;        // 8.5pt
+    public const int TileValueHeight = 34;        // 13pt
+    public const int QuickTitleHeight = 30;       // 12pt
+    public const int QuickSubHeight = 26;         // 10pt
+    public const int CareScoreHeight = 72;        // 34pt
+    public const int DirectCodeHeight = 56;       // 24pt Consolas
+
+    /// <summary>(naam, font pt, logical height, lines) — height-math
+    /// test in sab ko har scaling par check karta hai.</summary>
+    public static readonly (string Name, double Pt, int Height, int Lines)[]
+        TextHeights =
+    {
+        ("header title", 21, HeaderTitleHeight, 1),
+        ("header subtitle", 10, HeaderSubtitleHeight, 1),
+        ("brand title", 18, BrandTitleHeight, 1),
+        ("brand sub", 9.5, BrandSubHeight, 1),
+        ("sidebar hint", 9, SidebarHintHeight, 2),
+        ("nav item", 10.5, NavItemHeight, 1),
+        ("chip", 9.5, ChipHeight, 1),
+        ("card heading", 14, CardHeadingHeight, 1),
+        ("card sub", 9.5, CardSubHeight, 1),
+        ("hero device", 22, HeroDeviceHeight, 1),
+        ("hero online", 11.5, HeroOnlineHeight, 1),
+        ("hero meta", 10, HeroMetaHeight, 1),
+        ("page hero title", 17, PageHeroTitleHeight, 1),
+        ("page hero sub", 10.5, PageHeroSubHeight, 1),
+        ("tile label", 8.5, TileLabelHeight, 1),
+        ("tile value", 13, TileValueHeight, 1),
+        ("quick title", 12, QuickTitleHeight, 1),
+        ("quick sub", 10, QuickSubHeight, 1),
+        ("primary button", 11, PrimaryButtonHeight, 1),
+        ("secondary button", 11, SecondaryButtonHeight, 1),
+        ("stop button", 16, StopButtonHeight, 1),
+        ("input", 11, InputHeight, 1),
+        ("step row", 11, StepRowHeight, 1),
+        ("task card title", 11.5, TaskCardHeight, 2),
+        ("filter chip", 10, FilterChipHeight, 1),
+        ("toggle", 11, ToggleHeight, 1),
+        ("list item", 10.5, ListItemHeight, 1),
+        ("step title", 12.5, StepTitleHeight, 1),
+        ("step sub", 9.5, StepSubHeight, 1),
+        ("care score", 34, CareScoreHeight, 1),
+        ("direct code", 24, DirectCodeHeight, 1),
+        ("composer", 11, ComposerHeight, 2),
+    };
 
     /// <summary>Har page ka hero: (id, icon, gradient-from, gradient-to).
     /// Home ka hero device card hai, baaki pages par yah banner aata hai.</summary>

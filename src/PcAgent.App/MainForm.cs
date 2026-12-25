@@ -154,6 +154,9 @@ public sealed class MainForm : Form
     private readonly List<(TableLayoutPanel Row, Label Label,
         Control[] Controls)> _formRows = new();
     private UiLayout.SidebarMode? _appliedMode;
+    private Panel _header = new();
+    private double _appliedScale = 1.0;
+    private bool _treeScaled;
     private bool _applyingResponsive;
 
     [DllImport("user32.dll")]
@@ -182,12 +185,15 @@ public sealed class MainForm : Form
         _host = host;
         Text = "PC Agent — apne PC ka control";
         Icon = Logo.CreateIcon(64);
-        // v0.3.1 DPI fix: design 96 DPI par hai, yah PEHLE set karna
-        // lazmi hai warna AutoScale current DPI ko hi design samajh
-        // kar kuch scale nahi karta (sidebar tang, font bara — user
-        // screenshot). Ab har logical size scaling se barhta hai.
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        // v0.4.1 paint/clipping fix (user video, 150% scaling):
+        // AutoScaleMode.Dpi bounds scale NAHI kar raha tha — font pt
+        // mein hai is liye DPI se barh gaya, lekin har control ki
+        // height/width logical reh gayi, har title/label neeche se
+        // kata, brand "PC" tak simat gaya. Ab AutoScale band hai aur
+        // Load par poora control tree DeviceDpi se manually scale
+        // hota hai (ScaleTree); font pt se khud scale hota hai.
+        AutoScaleMode = AutoScaleMode.None;
+        DoubleBuffered = true;
         Width = UiLayout.DefaultWindowWidth;
         Height = UiLayout.DefaultWindowHeight;
         MinimumSize = new Size(UiLayout.MinWindowWidth, UiLayout.MinWindowHeight);
@@ -203,7 +209,19 @@ public sealed class MainForm : Form
         // Resize / maximize / restore / doosri screen (DPI badle) —
         // har dafa layout screen ke mutabik khud set ho jata hai.
         Resize += (_, _) => ApplyResponsive();
-        DpiChanged += (_, _) => ApplyResponsive(force: true);
+        DpiChanged += (_, e) =>
+        {
+            // Doosri screen / scaling badle: tree naye scale ke
+            // hisaab se dobara scale, phir responsive layout.
+            var newScale = e.DeviceDpiNew / 96.0;
+            if (_treeScaled && Math.Abs(newScale - _appliedScale) > 0.01)
+            {
+                ScaleTree(newScale / _appliedScale);
+                _appliedScale = newScale;
+            }
+            ApplyResponsive(force: true);
+            Invalidate(true);
+        };
 
         // Tray
         var trayMenu = new ContextMenuStrip();
@@ -255,6 +273,16 @@ public sealed class MainForm : Form
 
         Load += (_, _) =>
         {
+            // Pehli dafa poora tree asal DPI par scale karo (logical
+            // design px -> physical px), phir window screen mein fit.
+            _appliedScale = DeviceDpi / 96.0;
+            if (Math.Abs(_appliedScale - 1.0) > 0.01)
+                ScaleTree(_appliedScale);
+            _treeScaled = true;
+            Width = (int)Math.Ceiling(
+                UiLayout.DefaultWindowWidth * _appliedScale);
+            Height = (int)Math.Ceiling(
+                UiLayout.DefaultWindowHeight * _appliedScale);
             FitWindowToScreen();
             ApplyResponsive(force: true);
             RegisterHotKey(Handle, HotkeyId, 0x0002 | 0x0001 | 0x0004, (uint)Keys.S);
@@ -287,11 +315,74 @@ public sealed class MainForm : Form
         };
     }
 
+    /// <summary>Poora control tree ek ratio se scale karo: bounds,
+    /// margin, padding, min/max, TableLayout absolute styles.
+    /// Dock wale control ki sirf wahi dimension jo layout istemal
+    /// karta hai (Top/Bottom=height, Left/Right=width, Fill=koi
+    /// nahi). Font NAHI scale hota — pt font DPI se khud barta hai,
+    /// yahi asal wajah thi ke sirf bounds scale karne se text fit
+    /// ho jata hai.</summary>
+    private void ScaleTree(double ratio)
+    {
+        if (Math.Abs(ratio - 1.0) < 0.001) return;
+        SuspendLayout();
+        foreach (Control c in Controls) ScaleControl(c, ratio);
+        ResumeLayout(true);
+    }
+
+    private static void ScaleControl(Control c, double ratio)
+    {
+        int S(double v) => (int)Math.Ceiling(v * ratio);
+        Padding ScalePad(Padding p) => new(
+            S(p.Left), S(p.Top), S(p.Right), S(p.Bottom));
+        c.Margin = ScalePad(c.Margin);
+        c.Padding = ScalePad(c.Padding);
+        if (c.MinimumSize != Size.Empty)
+            c.MinimumSize = new Size(S(c.MinimumSize.Width),
+                S(c.MinimumSize.Height));
+        if (c.MaximumSize != Size.Empty)
+            c.MaximumSize = new Size(
+                c.MaximumSize.Width > 0 ? S(c.MaximumSize.Width) : 0,
+                c.MaximumSize.Height > 0 ? S(c.MaximumSize.Height) : 0);
+        var loc = c.Location;
+        var size = c.Size;
+        switch (c.Dock)
+        {
+            case DockStyle.Top:
+            case DockStyle.Bottom:
+                c.Height = S(size.Height);
+                break;
+            case DockStyle.Left:
+            case DockStyle.Right:
+                c.Width = S(size.Width);
+                break;
+            case DockStyle.Fill:
+                break;
+            default:
+                c.Bounds = new Rectangle(S(loc.X), S(loc.Y),
+                    S(size.Width), S(size.Height));
+                break;
+        }
+        if (c is TableLayoutPanel table)
+        {
+            foreach (ColumnStyle col in table.ColumnStyles)
+                if (col.SizeType == SizeType.Absolute)
+                    col.Width = (float)(col.Width * ratio);
+            foreach (RowStyle row in table.RowStyles)
+                if (row.SizeType == SizeType.Absolute)
+                    row.Height = (float)(row.Height * ratio);
+        }
+        if (c is ListBox list)
+            list.ItemHeight = Math.Max(1, S(list.ItemHeight));
+        foreach (Control child in c.Controls)
+            ScaleControl(child, ratio);
+    }
+
     // ---------- layout scaffolding ----------
 
     private Panel BuildSidebar()
     {
-        var sidebar = new Panel
+        var sidebar = new BufferedPanel
         {
             Dock = DockStyle.Left,
             Width = UiLayout.SidebarWidth,
@@ -306,7 +397,7 @@ public sealed class MainForm : Form
             e.Graphics.FillRectangle(grad, sidebar.ClientRectangle);
         };
 
-        var brand = new Panel { Dock = DockStyle.Top, Height = 104, BackColor = Color.Transparent };
+        var brand = new BufferedPanel { Dock = DockStyle.Top, Height = UiLayout.BrandHeight, BackColor = Color.Transparent };
         var logo = new PictureBox
         {
             Image = Logo.CreateBitmap(128),
@@ -321,7 +412,7 @@ public sealed class MainForm : Form
             Font = Theme.Font(18f, FontStyle.Bold),
             ForeColor = Color.White,
             AutoSize = false,
-            Size = new Size(UiLayout.SidebarWidth - 96, 34),
+            Size = new Size(UiLayout.SidebarWidth - 96, UiLayout.BrandTitleHeight),
             Location = new Point(84, 22),
             BackColor = Color.Transparent,
         };
@@ -331,8 +422,8 @@ public sealed class MainForm : Form
             Font = Theme.Font(9.5f),
             ForeColor = Color.FromArgb(165, 200, 240),
             AutoSize = false,
-            Size = new Size(UiLayout.SidebarWidth - 96, 22),
-            Location = new Point(86, 58),
+            Size = new Size(UiLayout.SidebarWidth - 96, UiLayout.BrandSubHeight),
+            Location = new Point(86, 22 + UiLayout.BrandTitleHeight),
             BackColor = Color.Transparent,
         };
         brand.Controls.Add(logo);
@@ -366,7 +457,7 @@ public sealed class MainForm : Form
         var bottom = new Panel
         {
             Dock = DockStyle.Bottom,
-            Height = 176,
+            Height = UiLayout.SidebarBottomHeight,
             BackColor = Color.Transparent,
             Padding = new Padding(16, 8, 16, 16),
         };
@@ -394,7 +485,7 @@ public sealed class MainForm : Form
             Font = Theme.Font(9f),
             ForeColor = Color.FromArgb(165, 200, 240),
             Dock = DockStyle.Top,
-            Height = 40,
+            Height = UiLayout.SidebarHintHeight,
             TextAlign = ContentAlignment.TopCenter,
             BackColor = Color.Transparent,
         };
@@ -413,12 +504,12 @@ public sealed class MainForm : Form
 
     private Panel BuildContent()
     {
-        var content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.ContentBg };
+        var content = new BufferedPanel { Dock = DockStyle.Fill, BackColor = Theme.ContentBg };
 
         var header = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = UiLayout.HeaderHeight + 24,
+            Height = UiLayout.HeaderHeight,
             BackColor = Color.White,
             ColumnCount = 2,
             Padding = new Padding(UiLayout.ContentPadding, 12,
@@ -443,13 +534,13 @@ public sealed class MainForm : Form
         _sectionTitle.Font = Theme.Font(21f, FontStyle.Bold);
         _sectionTitle.ForeColor = Theme.Ink;
         _sectionTitle.AutoSize = false;
-        _sectionTitle.Height = 38;
+        _sectionTitle.Height = UiLayout.HeaderTitleHeight;
         _sectionTitle.Dock = DockStyle.Fill;
         _sectionTitle.Margin = new Padding(0);
         _sectionSubtitle.Font = Theme.Font(10f);
         _sectionSubtitle.ForeColor = Theme.Muted;
         _sectionSubtitle.AutoSize = false;
-        _sectionSubtitle.Height = 22;
+        _sectionSubtitle.Height = UiLayout.HeaderSubtitleHeight;
         _sectionSubtitle.Dock = DockStyle.Fill;
         _sectionSubtitle.Margin = new Padding(2, 0, 0, 0);
         titles.Controls.Add(_sectionTitle, 0, 0);
@@ -476,7 +567,7 @@ public sealed class MainForm : Form
         _updateBanner.Dock = DockStyle.Top;
         _updateBanner.BackColor = Theme.WarningBg;
         _updateBanner.Padding = new Padding(UiLayout.ContentPadding, 10, UiLayout.ContentPadding, 10);
-        _updateBanner.Height = 78;
+        _updateBanner.Height = 84;
         _updateBanner.Visible = false;
         _updateLabel.ForeColor = Theme.WarningInk;
         _updateLabel.Dock = DockStyle.Fill;
@@ -487,16 +578,18 @@ public sealed class MainForm : Form
             Width = 280,
         };
         _updateBanner.Resize += (_, _) => updateNow.Width =
-            Math.Clamp(_updateBanner.ClientSize.Width * 2 / 5, 170, 280);
+            Math.Clamp(_updateBanner.ClientSize.Width * 2 / 5,
+                Theme.Px(this, 170), Theme.Px(this, 280));
         updateNow.Click += async (_, _) => await UpdateNowAsync();
         _updateBanner.Controls.Add(updateNow);
         _updateBanner.Controls.Add(_updateLabel);
 
-        var host = new Panel { Dock = DockStyle.Fill, BackColor = Theme.ContentBg, Name = "sectionHost" };
+        var host = new BufferedPanel { Dock = DockStyle.Fill, BackColor = Theme.ContentBg, Name = "sectionHost" };
         content.Controls.Add(host);
         content.Controls.Add(_updateBanner);
         content.Controls.Add(header);
         _sectionHost = host;
+        _header = header;
         return content;
     }
 
@@ -514,8 +607,13 @@ public sealed class MainForm : Form
 
     private void ShowSection(string id)
     {
+        // Page switch par purana page ghost/overlap na kare: layout
+        // suspend karke visibility badlo, phir poora host + header +
+        // sidebar invalidate (double-buffer ke saath saaf paint).
+        _sectionHost.SuspendLayout();
         foreach (var (key, panel) in _sections)
             panel.Visible = key == id;
+        _sectionHost.ResumeLayout(true);
         foreach (var (key, btn) in _nav)
         {
             btn.Selected = key == id;
@@ -523,6 +621,14 @@ public sealed class MainForm : Form
         }
         _sectionTitle.Text = NavItems.First(n => n.Id == id).Title;
         _sectionSubtitle.Text = PageSubtitleLocal(id);
+        if (_sections.TryGetValue(id, out var shown))
+        {
+            shown.PerformLayout();
+            shown.Invalidate(true);
+        }
+        _sectionHost.Invalidate(true);
+        _header.Invalidate(true);
+        _sidebar.Invalidate(true);
         if (id == "khyal" && !_careFolderReportFetched)
             _ = RefreshCareFolderReportAsync();
     }
@@ -569,9 +675,22 @@ public sealed class MainForm : Form
                 _sidebar.Width = r.SidebarPx;
             _brandTitle.Visible = !compact;
             _brandSub.Visible = !compact;
+            _brand.Height = Px(UiLayout.BrandHeight);
+            _brandLogo.Size = new Size(Px(52), Px(52));
             _brandLogo.Location = compact
                 ? new Point(Math.Max(0, (r.SidebarPx - Px(52)) / 2), Px(24))
                 : new Point(Px(20), Px(24));
+            // Brand text poori bachi hui chauraai le, height font se
+            // barhi — "PC Agent" / "apne PC ka control" kata nahi.
+            _brandTitle.Location = new Point(Px(84), Px(20));
+            _brandTitle.Size = new Size(
+                Math.Max(Px(80), r.SidebarPx - Px(96)),
+                Px(UiLayout.BrandTitleHeight));
+            _brandSub.Location = new Point(Px(86),
+                Px(20 + UiLayout.BrandTitleHeight));
+            _brandSub.Size = new Size(
+                Math.Max(Px(80), r.SidebarPx - Px(96)),
+                Px(UiLayout.BrandSubHeight));
             _navHost.Padding = new Padding(Px(compact ? 8 : 12),
                 Px(12), Px(compact ? 8 : 12), 0);
             foreach (var btn in _nav.Values)
@@ -582,7 +701,10 @@ public sealed class MainForm : Form
             }
             _sidebarBottom.Padding = new Padding(Px(compact ? 8 : 16),
                 Px(8), Px(compact ? 8 : 16), Px(16));
-            _sidebarBottom.Height = Px(compact ? 148 : 176);
+            _sidebarBottom.Height = Px(compact
+                ? UiLayout.SidebarBottomCompactHeight
+                : UiLayout.SidebarBottomHeight);
+            _sidebarHint.Height = Px(UiLayout.SidebarHintHeight);
             _stopButton.Font = Theme.Font(compact ? 13f : 16f,
                 FontStyle.Bold);
             _toolTip.SetToolTip(_stopButton, "STOP — sab band karo");
@@ -594,6 +716,11 @@ public sealed class MainForm : Form
             _sectionTitle.Font = Theme.Font(
                 compact ? (float)UiLayout.CompactPageTitlePt : 21f,
                 FontStyle.Bold);
+            _header.Height = Px(UiLayout.HeaderHeight);
+            _sectionTitle.Height = Px(UiLayout.HeaderTitleHeight);
+            _sectionSubtitle.Height = Px(UiLayout.HeaderSubtitleHeight);
+            foreach (var list in AllControls(this).OfType<ListBox>())
+                list.ItemHeight = Px(UiLayout.ListItemHeight);
             foreach (var (grid, items, maxCols, kind) in _responsiveGrids)
             {
                 var cols = kind switch
@@ -610,6 +737,13 @@ public sealed class MainForm : Form
             foreach (var (row, label, controls) in _formRows)
                 ReflowFormRow(row, label, controls, r.FormStacked);
             _appliedMode = r.Mode;
+            // Dynamic rows/bubbles/cards naye scale ki height ke
+            // saath dobara banein (signature saaf, refresh timer
+            // agle tick par bana dega).
+            _stepsSignature = "";
+            _timelineSignature = "";
+            _taskCardsSignature = "";
+            _threadSignature = "";
             ResumeLayout(true);
             // Content pages ko nayi padding/width par fit karo.
             foreach (var page in _sections.Values)
@@ -668,7 +802,7 @@ public sealed class MainForm : Form
                 row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             }
             row.SetColumnSpan(label, 1);
-            label.Height = 40;
+            label.Height = Theme.Px(label, UiLayout.InputHeight);
             for (var i = 0; i < controls.Length; i++)
                 controls[i].Margin = new Padding(12, 0, 0, 0);
             row.SetCellPosition(label, new TableLayoutPanelCellPosition(0, 0));
@@ -692,7 +826,7 @@ public sealed class MainForm : Form
             row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             row.SetColumnSpan(label, row.ColumnCount);
             row.SetCellPosition(label, new TableLayoutPanelCellPosition(0, 0));
-            label.Height = 26;
+            label.Height = Theme.Px(label, 28);
             for (var i = 0; i < controls.Length; i++)
             {
                 controls[i].Margin = new Padding(0, 2, 0, 4);
@@ -706,7 +840,7 @@ public sealed class MainForm : Form
     /// <summary>Scrollable section page; cards stack full-width, nothing cut.</summary>
     private (Panel Page, TableLayoutPanel Stack) NewSection(string id)
     {
-        var page = new Panel
+        var page = new BufferedPanel
         {
             Dock = DockStyle.Fill,
             AutoScroll = true,
@@ -795,7 +929,9 @@ public sealed class MainForm : Form
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         var header = new Panel
         {
-            Height = subtitle is null ? 44 : 56,
+            Height = subtitle is null
+                ? UiLayout.CardHeaderNoSubHeight
+                : UiLayout.CardHeaderHeight,
             BackColor = Color.Transparent,
             Margin = new Padding(0, 0, 0, 10),
         };
@@ -821,15 +957,16 @@ public sealed class MainForm : Form
             Font = Theme.Font(14f, FontStyle.Bold),
             ForeColor = Theme.Ink,
             AutoSize = false,
-            Size = new Size(720, 28),
+            Size = new Size(720, UiLayout.CardHeadingHeight),
             Anchor = AnchorStyles.Top | AnchorStyles.Left |
                 AnchorStyles.Right,
-            Location = new Point(54, subtitle is null ? 9 : 2),
+            Location = new Point(54, subtitle is null ? 9 : 4),
             BackColor = Color.Transparent,
         };
         header.Controls.Add(heading);
         header.Resize += (_, _) => heading.Width =
-            Math.Max(120, header.Width - 58);
+            Math.Max(Theme.Px(header, 120),
+                header.Width - Theme.Px(header, 58));
         if (subtitle is not null)
         {
             var sub = new Label
@@ -838,12 +975,13 @@ public sealed class MainForm : Form
                 Font = Theme.Font(9.5f),
                 ForeColor = Theme.Muted,
                 AutoSize = false,
-                Location = new Point(54, 30),
-                Height = 24,
+                Location = new Point(54, 4 + UiLayout.CardHeadingHeight),
+                Height = UiLayout.CardSubHeight,
                 BackColor = Color.Transparent,
             };
             header.Resize += (_, _) => sub.Width =
-                Math.Max(120, header.Width - 58);
+                Math.Max(Theme.Px(header, 120),
+                    header.Width - Theme.Px(header, 58));
             header.Controls.Add(sub);
         }
         Row(body, header);
@@ -972,7 +1110,7 @@ public sealed class MainForm : Form
     {
         var host = new Panel
         {
-            Height = 52, BackColor = Color.Transparent,
+            Height = UiLayout.StepHeaderHeight, BackColor = Color.Transparent,
             Margin = new Padding(0, 0, 0, 6),
         };
         host.Controls.Add(new StepBadge
@@ -983,7 +1121,7 @@ public sealed class MainForm : Form
         {
             Text = title, Font = Theme.Font(12.5f, FontStyle.Bold),
             ForeColor = Theme.Ink, AutoSize = false,
-            Size = new Size(720, 26),
+            Size = new Size(720, UiLayout.StepTitleHeight),
             Anchor = AnchorStyles.Top | AnchorStyles.Left |
                 AnchorStyles.Right,
             Location = new Point(46, 4), BackColor = Color.Transparent,
@@ -992,10 +1130,12 @@ public sealed class MainForm : Form
         {
             Text = subtitle, Font = Theme.Font(9.5f),
             ForeColor = Theme.Muted, AutoSize = false,
-            Location = new Point(46, 28), Height = 22,
+            Location = new Point(46, 4 + UiLayout.StepTitleHeight),
+            Height = UiLayout.StepSubHeight,
             BackColor = Color.Transparent,
         };
-        host.Resize += (_, _) => sub.Width = Math.Max(120, host.Width - 50);
+        host.Resize += (_, _) => sub.Width = Math.Max(
+            Theme.Px(host, 120), host.Width - Theme.Px(host, 50));
         host.Controls.Add(sub);
         return host;
     }
@@ -1030,7 +1170,7 @@ public sealed class MainForm : Form
         Text = text,
         Checked = isChecked,
         AutoSize = false,
-        Height = 34,
+        Height = UiLayout.ToggleHeight,
         Font = Theme.Font(11f),
         ForeColor = Theme.Ink,
         Margin = new Padding(0, 4, 0, 8),
@@ -1089,26 +1229,27 @@ public sealed class MainForm : Form
         _heroDevice.Font = Theme.Font(22f, FontStyle.Bold);
         _heroDevice.ForeColor = Color.White;
         _heroDevice.AutoSize = false;
-        _heroDevice.Size = new Size(640, 38);
+        _heroDevice.Size = new Size(640, UiLayout.HeroDeviceHeight);
         _heroDevice.Anchor = AnchorStyles.Top | AnchorStyles.Left |
             AnchorStyles.Right;
-        _heroDevice.Location = new Point(128, 26);
+        _heroDevice.Location = new Point(128, 22);
         _heroDevice.BackColor = Color.Transparent;
         _heroOnline.Font = Theme.Font(11.5f, FontStyle.Bold);
         _heroOnline.ForeColor = Color.FromArgb(134, 239, 172);
         _heroOnline.AutoSize = false;
-        _heroOnline.Size = new Size(640, 26);
+        _heroOnline.Size = new Size(640, UiLayout.HeroOnlineHeight);
         _heroOnline.Anchor = AnchorStyles.Top | AnchorStyles.Left |
             AnchorStyles.Right;
-        _heroOnline.Location = new Point(128, 66);
+        _heroOnline.Location = new Point(128, 22 + UiLayout.HeroDeviceHeight);
         _heroOnline.BackColor = Color.Transparent;
         _heroMeta.Font = Theme.Font(10f);
         _heroMeta.ForeColor = Color.FromArgb(165, 200, 240);
         _heroMeta.AutoSize = false;
-        _heroMeta.Size = new Size(640, 24);
+        _heroMeta.Size = new Size(640, UiLayout.HeroMetaHeight);
         _heroMeta.Anchor = AnchorStyles.Top | AnchorStyles.Left |
             AnchorStyles.Right;
-        _heroMeta.Location = new Point(128, 92);
+        _heroMeta.Location = new Point(128,
+            22 + UiLayout.HeroDeviceHeight + UiLayout.HeroOnlineHeight);
         _heroMeta.BackColor = Color.Transparent;
         var heroChips = new FlowLayoutPanel
         {
@@ -1116,7 +1257,9 @@ public sealed class MainForm : Form
             WrapContents = true,
             AutoSize = true,
             BackColor = Color.Transparent,
-            Location = new Point(124, 122),
+            Location = new Point(124,
+                30 + UiLayout.HeroDeviceHeight +
+                UiLayout.HeroOnlineHeight + UiLayout.HeroMetaHeight),
         };
         heroChips.Controls.Add(_heroChipPair);
         heroChips.Controls.Add(_heroChipRelay);
@@ -1129,8 +1272,9 @@ public sealed class MainForm : Form
         hero.Resize += (_, _) =>
         {
             heroChips.MaximumSize = new Size(
-                Math.Max(160, hero.Width - 148), 0);
-            hero.Height = heroChips.Bottom + 18;
+                Math.Max(Theme.Px(hero, 160),
+                    hero.Width - Theme.Px(hero, 148)), 0);
+            hero.Height = heroChips.Bottom + Theme.Px(hero, 18);
         };
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         stack.Controls.Add(hero);
@@ -1316,7 +1460,7 @@ public sealed class MainForm : Form
         _directCodeLabel.Font = new Font("Consolas", 24f, FontStyle.Bold);
         _directCodeLabel.ForeColor = Theme.PrimaryDark;
         _directCodeLabel.Text = "— — — —";
-        _directCodeLabel.Height = 48;
+        _directCodeLabel.Height = UiLayout.DirectCodeHeight;
         _directCodeLabel.TextAlign = ContentAlignment.MiddleCenter;
         _directCodeLabel.BackColor = Theme.SlateBg;
         Row(step2, _directCodeLabel);
@@ -1513,7 +1657,7 @@ public sealed class MainForm : Form
             "Mein samajhta hoon: purana login khatam ho jayega, " +
             "naya setup hoga";
         _resetConfirm.AutoSize = false;
-        _resetConfirm.Height = 36;
+        _resetConfirm.Height = UiLayout.ToggleHeight;
         _resetConfirm.Font = Theme.Font(11f);
         _resetConfirm.ForeColor = Theme.Ink;
         _resetButton = Primary("Purana Login Khatam Karo (Reset)",
@@ -1655,7 +1799,7 @@ public sealed class MainForm : Form
         _careScoreValue.Font = Theme.Font(34f, FontStyle.Bold);
         _careScoreValue.ForeColor = Theme.Ink;
         _careScoreValue.AutoSize = false;
-        _careScoreValue.Height = 56;
+        _careScoreValue.Height = UiLayout.CareScoreHeight;
         _careScoreValue.Text = "—";
         Row(score, _careScoreValue);
         Row(score, _careScoreWords);
@@ -1665,7 +1809,7 @@ public sealed class MainForm : Form
         // Saari tiles grid (responsive: 3/2/1 columns, kuch kata nahi).
         TileRow(stack, UiLayout.CareTiles, _careTiles, maxCols: 3);
         foreach (var tile in _careTiles.Values)
-            tile.Height = 224;
+            tile.Height = UiLayout.CareTileHeight;
 
         // Abhi check karo (halka) + Gehra check.
         var check = Card(stack, "Abhi check karein",
@@ -2078,11 +2222,13 @@ public sealed class MainForm : Form
                 _careSolvedSignature = solvedSignature;
                 _careSolvedHost.SuspendLayout();
                 _careSolvedHost.Controls.Clear();
-                var width = Math.Max(320, _careSolvedHost.ClientSize.Width);
-                if (width <= 320 && _careSolvedHost.Parent is not null)
-                    width = Math.Max(320,
+                var width = Math.Max(Theme.Px(this, 320),
+                    _careSolvedHost.ClientSize.Width);
+                if (width <= Theme.Px(this, 320) &&
+                    _careSolvedHost.Parent is not null)
+                    width = Math.Max(Theme.Px(this, 320),
                         _careSolvedHost.Parent.ClientSize.Width -
-                        UiLayout.CardPadding * 2);
+                        Theme.Px(this, UiLayout.CardPadding * 2));
                 if (solved.Count == 0)
                 {
                     var empty = new WrapLabel(
@@ -2658,12 +2804,15 @@ public sealed class MainForm : Form
         _threadSignature = signature;
         _threadHost.SuspendLayout();
         _threadHost.Controls.Clear();
-        var width = Math.Max(320, _threadHost.ClientSize.Width - 24);
+        var width = Math.Max(Theme.Px(this, 320),
+            _threadHost.ClientSize.Width - Theme.Px(this, 24));
         if (messages.Count == 0)
         {
-            _threadHost.Controls.Add(new WrapLabel(
+            var emptyChat = new WrapLabel(
                 "Abhi is chat mein koi message nahi. Neeche likh kar bhejein.",
-                11f, muted: true));
+                11f, muted: true);
+            emptyChat.FitWidth(width);
+            _threadHost.Controls.Add(emptyChat);
         }
         foreach (var m in messages)
         {
@@ -2724,10 +2873,13 @@ public sealed class MainForm : Form
         _stepsSignature = signature;
         _stepsHost.SuspendLayout();
         _stepsHost.Controls.Clear();
-        var width = Math.Max(320, _stepsHost.ClientSize.Width);
-        if (width <= 320 && _stepsHost.Parent is not null)
-            width = Math.Max(320, _stepsHost.Parent.ClientSize.Width -
-                UiLayout.CardPadding * 2);
+        var width = Math.Max(Theme.Px(this, 320),
+            _stepsHost.ClientSize.Width);
+        if (width <= Theme.Px(this, 320) &&
+            _stepsHost.Parent is not null)
+            width = Math.Max(Theme.Px(this, 320),
+                _stepsHost.Parent.ClientSize.Width -
+                Theme.Px(this, UiLayout.CardPadding * 2));
         var entries = new List<(string Text, string Time, bool Ok)>();
         foreach (var line in lines)
         {
@@ -2764,6 +2916,8 @@ public sealed class MainForm : Form
                 Ok = entries[i].Ok,
                 IsLast = i == entries.Count - 1,
                 Width = width,
+                Height = Theme.Px(this, UiLayout.StepRowHeight),
+                Margin = new Padding(0),
             });
         }
         _stepsHost.ResumeLayout();
@@ -2844,10 +2998,13 @@ public sealed class MainForm : Form
         _taskCardsSignature = signature;
         _taskCardsHost.SuspendLayout();
         _taskCardsHost.Controls.Clear();
-        var width = Math.Max(320, _taskCardsHost.ClientSize.Width);
-        if (width <= 320 && _taskCardsHost.Parent is not null)
-            width = Math.Max(320, _taskCardsHost.Parent.ClientSize.Width -
-                UiLayout.CardPadding * 2);
+        var width = Math.Max(Theme.Px(this, 320),
+            _taskCardsHost.ClientSize.Width);
+        if (width <= Theme.Px(this, 320) &&
+            _taskCardsHost.Parent is not null)
+            width = Math.Max(Theme.Px(this, 320),
+                _taskCardsHost.Parent.ClientSize.Width -
+                Theme.Px(this, UiLayout.CardPadding * 2));
         if (paused.Count == 0)
             _taskCardsHost.Controls.Add(new WrapLabel(
                 "Koi ruka hua kaam nahi hai. Sab kaam chal raha hai ya " +
@@ -2863,6 +3020,8 @@ public sealed class MainForm : Form
                     (t.PausedReason.Length > 0 ? " — " + t.PausedReason : ""),
                 Percent = UiLayout.ProgressPercent(done, t.Steps.Count),
                 Width = width,
+                Height = Theme.Px(this, UiLayout.TaskCardHeight),
+                Margin = new Padding(0, 0, 0, Theme.Px(this, 10)),
             };
             var index = i;
             card.Click += (_, _) =>
@@ -2888,10 +3047,13 @@ public sealed class MainForm : Form
         _timelineSignature = signature;
         _timelineHost.SuspendLayout();
         _timelineHost.Controls.Clear();
-        var width = Math.Max(320, _timelineHost.ClientSize.Width);
-        if (width <= 320 && _timelineHost.Parent is not null)
-            width = Math.Max(320, _timelineHost.Parent.ClientSize.Width -
-                UiLayout.CardPadding * 2);
+        var width = Math.Max(Theme.Px(this, 320),
+            _timelineHost.ClientSize.Width);
+        if (width <= Theme.Px(this, 320) &&
+            _timelineHost.Parent is not null)
+            width = Math.Max(Theme.Px(this, 320),
+                _timelineHost.Parent.ClientSize.Width -
+                Theme.Px(this, UiLayout.CardPadding * 2));
         var entries = new List<(string Text, string Time, bool Ok)>();
         foreach (var line in lines)
         {
@@ -2922,6 +3084,8 @@ public sealed class MainForm : Form
                 Ok = entries[i].Ok,
                 IsLast = i == entries.Count - 1,
                 Width = width,
+                Height = Theme.Px(this, UiLayout.StepRowHeight),
+                Margin = new Padding(0),
             });
         _timelineHost.ResumeLayout();
     }
@@ -2956,7 +3120,7 @@ public sealed class MainForm : Form
                 _updateLabel.Text =
                     $"Naya version {_lastUpdate.LatestVersion} available hai " +
                     $"(aap ke paas {AppVersion.Current}).";
-                _updateLabel.FitWidth(560);
+                _updateLabel.FitWidth(Theme.Px(this, 560));
                 _updateBanner.Visible = true;
             }
             else

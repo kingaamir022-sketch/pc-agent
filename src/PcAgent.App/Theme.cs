@@ -44,6 +44,15 @@ internal static class Theme
         return ContentBg;
     }
 
+    /// <summary>Control ka DPI scale (1.0 = 96dpi). Paint metrics
+    /// hamesha isi se scale hon — font pt se khud barta hai, rect
+    /// agar logical reh jaye to text neeche se kat jata hai.</summary>
+    public static double Scale(Control control) =>
+        Math.Clamp(control.DeviceDpi / 96.0, 0.75, 3.0);
+
+    public static int Px(Control control, double logical) =>
+        (int)Math.Ceiling(logical * Scale(control));
+
     public static void Erase(Graphics g, Control control)
     {
         using var bg = new SolidBrush(EffectiveBackColor(control));
@@ -85,7 +94,7 @@ internal static class Theme
         list.ForeColor = Ink;
         list.Margin = new Padding(0, 4, 0, 12);
         list.IntegralHeight = false;
-        list.ItemHeight = 32;
+        list.ItemHeight = Px(list, UiLayout.ListItemHeight);
         list.DrawMode = DrawMode.OwnerDrawFixed;
         list.DrawItem += (_, e) =>
         {
@@ -97,8 +106,8 @@ internal static class Theme
                 e.Graphics.FillRectangle(bg, e.Bounds);
             TextRenderer.DrawText(e.Graphics,
                 list.Items[e.Index]?.ToString() ?? "", list.Font,
-                new Rectangle(e.Bounds.X + 12, e.Bounds.Y,
-                    e.Bounds.Width - 20, e.Bounds.Height),
+                new Rectangle(e.Bounds.X + Px(list, 12), e.Bounds.Y,
+                    e.Bounds.Width - Px(list, 20), e.Bounds.Height),
                 selected ? PrimaryDark : Ink,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis);
@@ -160,7 +169,14 @@ internal sealed class RoundedButton : Button
             _ => (_down ? Theme.PrimaryDark : _hover ? FillHover : Fill,
                 Color.White, Color.Transparent),
         };
-        if (!Enabled) { fill = Theme.SlateBg; ink = Theme.Muted; border = Theme.CardBorder; }
+        // Disabled (STOP mode mein STOP button): saaf gray, koi
+        // hover nahi — halat ek nazar mein samajh aaye.
+        if (!Enabled)
+        {
+            fill = Color.FromArgb(226, 232, 240);
+            ink = Color.FromArgb(148, 163, 184);
+            border = Color.FromArgb(203, 213, 225);
+        }
         using var path = Theme.Rounded(rect, Radius);
         if (fill != Color.Transparent)
             using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
@@ -170,12 +186,16 @@ internal sealed class RoundedButton : Button
         var textRect = rect;
         if (IconKind is not null)
         {
+            var sc = Theme.Scale(this);
+            var iconSize = (float)(22 * sc);
             var tw = TextRenderer.MeasureText(Text, Font).Width;
-            var ix = Math.Max(16, (Width - tw) / 2 - 30);
+            var ix = Math.Max(Theme.Px(this, 16),
+                (Width - tw) / 2 - Theme.Px(this, 30));
             Icons.Draw(g, IconKind,
-                new RectangleF(ix, (Height - 22) / 2f, 22, 22),
-                ink, 2f);
-            textRect = new Rectangle(ix + 28, 0, Width - ix - 28, Height);
+                new RectangleF(ix, (Height - iconSize) / 2f,
+                    iconSize, iconSize), ink, (float)(2 * sc));
+            textRect = new Rectangle(ix + Theme.Px(this, 28), 0,
+                Width - ix - Theme.Px(this, 28), Height);
         }
         TextRenderer.DrawText(g, Text, Font, textRect, ink,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
@@ -233,13 +253,16 @@ internal sealed class PageHero : Panel
         using var titleFont = Theme.Font(17f, FontStyle.Bold);
         using var subFont = Theme.Font(10.5f);
         TextRenderer.DrawText(g, _title, titleFont,
-            new Rectangle((int)(98 * scale), (int)(22 * scale),
-                Width - (int)(130 * scale), (int)(34 * scale)), Color.White,
+            new Rectangle((int)(98 * scale), (int)(18 * scale),
+                Width - (int)(130 * scale),
+                UiLayout.MinTextHeightPx(17, scale)), Color.White,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, _subtitle, subFont,
-            new Rectangle((int)(98 * scale), (int)(58 * scale),
-                Width - (int)(130 * scale), (int)(30 * scale)),
+            new Rectangle((int)(98 * scale),
+                (int)(18 * scale) + UiLayout.MinTextHeightPx(17, scale),
+                Width - (int)(130 * scale),
+                UiLayout.MinTextHeightPx(10.5, scale)),
             Color.FromArgb(219, 234, 254),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
@@ -313,7 +336,7 @@ internal sealed class ChipLabel : Label
         var scale = DeviceDpi / 96f;
         Width = TextRenderer.MeasureText(text, Font).Width +
             (int)(38 * scale);
-        Height = (int)(28 * scale);
+        Height = UiLayout.MinTextHeightPx(9.5, scale, padLogical: 12);
         Invalidate();
     }
 
@@ -442,7 +465,8 @@ internal sealed class WrapLabel : Label
         var measured = TextRenderer.MeasureText(Text, Font,
             new Size(width, int.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-        Height = Math.Max(measured.Height + 4, Font.Height + 4);
+        Height = Math.Max(measured.Height, Font.Height) +
+            Theme.Px(this, 8);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -505,14 +529,17 @@ internal sealed class ActionCardButton : Button
             new RectangleF(disc.X + 12 * sc, disc.Y + 12 * sc,
                 24 * sc, 24 * sc), Theme.Primary, 1.9f * sc);
         var ink = Enabled ? Theme.Ink : Theme.Muted;
+        var titleH = UiLayout.MinTextHeightPx(12, sc);
+        var subH = UiLayout.MinTextHeightPx(10, sc);
+        var textTop = Math.Max(0, (Height - titleH - subH) / 2);
         TextRenderer.DrawText(g, Text, Font,
-            new Rectangle((int)(80 * sc), Height / 2 - (int)(26 * sc),
-                Width - (int)(92 * sc), (int)(28 * sc)), ink,
+            new Rectangle((int)(80 * sc), textTop,
+                Width - (int)(92 * sc), titleH), ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, Subtitle, Theme.Font(10f),
-            new Rectangle((int)(80 * sc), Height / 2 + (int)(2 * sc),
-                Width - (int)(92 * sc), (int)(24 * sc)), Theme.Muted,
+            new Rectangle((int)(80 * sc), textTop + titleH,
+                Width - (int)(92 * sc), subH), Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
     }
@@ -541,23 +568,27 @@ internal sealed class StepRow : Panel
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Theme.Erase(g, this);
+        var sc = Theme.Scale(this);
+        int Px(double v) => (int)Math.Ceiling(v * sc);
         if (!IsLast)
-            using (var pen = new Pen(Theme.CardBorder, 2f))
-                g.DrawLine(pen, 13, 30, 13, Height);
-        var disc = new Rectangle(2, 6, 22, 22);
+            using (var pen = new Pen(Theme.CardBorder, (float)(2 * sc)))
+                g.DrawLine(pen, Px(13), Px(32), Px(13), Height);
+        var disc = new Rectangle(Px(2), Px(8), Px(22), Px(22));
         using (var b = new SolidBrush(Ok
                    ? Color.FromArgb(220, 252, 231)
                    : Color.FromArgb(254, 226, 226)))
             g.FillEllipse(b, disc);
         Icons.Draw(g, Ok ? "check" : "alert",
-            new RectangleF(6, 10, 14, 14),
-            Ok ? Theme.Success : Theme.Danger, 2.2f);
+            new RectangleF((float)(6 * sc), (float)(12 * sc),
+                (float)(14 * sc), (float)(14 * sc)),
+            Ok ? Theme.Success : Theme.Danger, (float)(2.2 * sc));
         TextRenderer.DrawText(g, StepText, Theme.Font(11f),
-            new Rectangle(36, 0, Math.Max(60, Width - 130), Height), Theme.Ink,
+            new Rectangle(Px(36), 0,
+                Math.Max(Px(60), Width - Px(130)), Height), Theme.Ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, TimeText, Theme.Font(9.5f),
-            new Rectangle(Width - 88, 0, 84, Height), Theme.Muted,
+            new Rectangle(Width - Px(88), 0, Px(84), Height), Theme.Muted,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
     }
 }
@@ -583,15 +614,20 @@ internal sealed class ChatBubble : Panel
 
     public void FitWidth(int hostWidth)
     {
-        var maxBubble = Math.Max(180,
+        var sc = Theme.Scale(this);
+        int Px(double v) => (int)Math.Ceiling(v * sc);
+        var maxBubble = Math.Max(Px(200),
             hostWidth * UiLayout.BubbleMaxWidthPercent / 100);
         var measured = TextRenderer.MeasureText(MessageText, Theme.Font(11f),
-            new Size(maxBubble - 32, int.MaxValue),
+            new Size(maxBubble - Px(32), int.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
         var bubbleW = Math.Min(maxBubble,
-            Math.Max(120, measured.Width + 32));
+            Math.Max(Px(140), measured.Width + Px(32)));
         Width = hostWidth;
-        Height = measured.Height + 34;
+        // Text + waqt wali line + padding, sab scale ke saath —
+        // tang column mein bubble kata nahi karega.
+        Height = measured.Height +
+            UiLayout.MinTextHeightPx(8.5, sc) + Px(18);
         _bubble = new Rectangle(
             UiLayout.BubbleOnRight(Role) ? hostWidth - bubbleW : 0,
             0, bubbleW, Height - 2);
@@ -615,14 +651,18 @@ internal sealed class ChatBubble : Panel
             using (var pen = new Pen(Theme.CardBorder))
                 g.DrawPath(pen, path);
         var ink = mine ? Color.White : Theme.Ink;
+        var sc = Theme.Scale(this);
+        int Px(double v) => (int)Math.Ceiling(v * sc);
+        var timeH = UiLayout.MinTextHeightPx(8.5, sc);
         TextRenderer.DrawText(g, MessageText, Theme.Font(11f),
-            new Rectangle(_bubble.X + 16, 10, _bubble.Width - 32,
-                _bubble.Height - 30), ink,
+            new Rectangle(_bubble.X + Px(16), Px(10),
+                _bubble.Width - Px(32),
+                _bubble.Height - timeH - Px(14)), ink,
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl |
             TextFormatFlags.Top | TextFormatFlags.Left);
         TextRenderer.DrawText(g, TimeText, Theme.Font(8.5f),
-            new Rectangle(_bubble.X + 16, _bubble.Bottom - 20,
-                _bubble.Width - 32, 16),
+            new Rectangle(_bubble.X + Px(16), _bubble.Bottom - timeH - Px(4),
+                _bubble.Width - Px(32), timeH),
             mine ? Color.FromArgb(191, 219, 254) : Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
     }
@@ -687,19 +727,22 @@ internal sealed class StatusTile : Panel
             22 * sc, 22 * sc), ink, 1.9f * sc);
         TextRenderer.DrawText(g, TileLabel.ToUpperInvariant(),
             Theme.Font(8.5f, FontStyle.Bold),
-            new Rectangle((int)(66 * sc), (int)(16 * sc),
-                Width - (int)(78 * sc), (int)(18 * sc)), Theme.Muted,
+            new Rectangle((int)(66 * sc), (int)(14 * sc),
+                Width - (int)(78 * sc),
+                UiLayout.MinTextHeightPx(8.5, sc)), Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         using var dot = new SolidBrush(ink);
         if (Detail.Length == 0 && UserAction.Length == 0)
         {
             TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
-                new Rectangle((int)(66 * sc), (int)(36 * sc),
-                    Width - (int)(78 * sc), (int)(30 * sc)), Theme.Ink,
+                new Rectangle((int)(66 * sc),
+                    (int)(14 * sc) + UiLayout.MinTextHeightPx(8.5, sc),
+                    Width - (int)(78 * sc),
+                    UiLayout.MinTextHeightPx(13, sc)), Theme.Ink,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis);
-            g.FillEllipse(dot, 18 * sc, Height - 20 * sc, 8 * sc, 8 * sc);
+            g.FillEllipse(dot, 18 * sc, Height - 22 * sc, 8 * sc, 8 * sc);
             return;
         }
         // Khyal wali bari tile: dot upar dayein, value poori chauraai
@@ -707,22 +750,27 @@ internal sealed class StatusTile : Panel
         // MainForm 224 rakhta hai taake tang tile par bhi kuch na kate.
         g.FillEllipse(dot, Width - 26 * sc, 20 * sc, 9 * sc, 9 * sc);
         var textW = Width - (int)(32 * sc);
+        var valueH = UiLayout.MinTextHeightPx(13, sc, lines: 2);
+        var detailH = UiLayout.MinTextHeightPx(9.5, sc, lines: 3);
         TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
-            new Rectangle((int)(16 * sc), (int)(60 * sc), textW,
-                (int)(42 * sc)), Theme.Ink,
+            new Rectangle((int)(16 * sc), (int)(62 * sc), textW,
+                valueH), Theme.Ink,
             TextFormatFlags.Left | TextFormatFlags.Top |
             TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
         if (Detail.Length > 0)
             TextRenderer.DrawText(g, Detail, Theme.Font(9.5f),
-                new Rectangle((int)(16 * sc), (int)(106 * sc), textW,
-                    (int)(62 * sc)), Theme.Muted,
+                new Rectangle((int)(16 * sc),
+                    (int)(62 * sc) + valueH + (int)(4 * sc), textW,
+                    detailH), Theme.Muted,
                 TextFormatFlags.Left | TextFormatFlags.Top |
                 TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
         if (UserAction.Length > 0)
             TextRenderer.DrawText(g, "Aap ko: " + UserAction,
                 Theme.Font(9.5f, FontStyle.Bold),
-                new Rectangle((int)(16 * sc), (int)(172 * sc), textW,
-                    (int)(48 * sc)), ink,
+                new Rectangle((int)(16 * sc),
+                    (int)(62 * sc) + valueH + detailH + (int)(8 * sc),
+                    textW, UiLayout.MinTextHeightPx(9.5, sc, lines: 2)),
+                ink,
                 TextFormatFlags.Left | TextFormatFlags.Top |
                 TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
     }
@@ -734,7 +782,7 @@ internal sealed class ToggleSwitch : CheckBox
     public ToggleSwitch()
     {
         AutoSize = false;
-        Height = 40;
+        Height = UiLayout.ToggleHeight;
         Font = Theme.Font(11f);
         ForeColor = Theme.Ink;
         Cursor = Cursors.Hand;
@@ -787,8 +835,9 @@ internal sealed class StepBadge : Panel
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Erase(g, this);
         using (var b = new SolidBrush(Theme.Primary))
-            g.FillEllipse(b, 1, 1, 32, 32);
+            g.FillEllipse(b, 1, 1, Width - 2, Height - 2);
         TextRenderer.DrawText(g, Number.ToString(),
             Theme.Font(13f, FontStyle.Bold), ClientRectangle, Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
@@ -836,20 +885,29 @@ internal sealed class TaskCard : Panel
             (int)(40 * sc), (int)(40 * sc));
         using (var tp = Theme.Rounded(tile, 11))
         using (var tb = new SolidBrush(Theme.AmberBg)) g.FillPath(tb, tp);
-        Icons.Draw(g, "pause", new RectangleF(23, 23, 22, 22), Theme.Amber, 2f);
+        Icons.Draw(g, "pause",
+            new RectangleF((float)(23 * sc), (float)(23 * sc),
+                (float)(22 * sc), (float)(22 * sc)),
+            Theme.Amber, (float)(2 * sc));
+        var titleH = UiLayout.MinTextHeightPx(11.5, sc);
         TextRenderer.DrawText(g, TaskTitle, Theme.Font(11.5f, FontStyle.Bold),
-            new Rectangle(66, 12, Width - 150, 24), Theme.Ink,
+            new Rectangle((int)(66 * sc), (int)(10 * sc),
+                Width - (int)(150 * sc), titleH), Theme.Ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, Percent + "%", Theme.Font(11f, FontStyle.Bold),
-            new Rectangle(Width - 76, 12, 60, 24), Theme.Primary,
+            new Rectangle(Width - (int)(76 * sc), (int)(10 * sc),
+                (int)(60 * sc), titleH), Theme.Primary,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
         TextRenderer.DrawText(g, Detail, Theme.Font(9.5f),
-            new Rectangle(66, 36, Width - 82, 20), Theme.Muted,
+            new Rectangle((int)(66 * sc),
+                (int)(10 * sc) + titleH, Width - (int)(82 * sc),
+                UiLayout.MinTextHeightPx(9.5, sc)), Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
-        var bar = new Rectangle(66, Height - 16, Width - 82,
-            UiLayout.ProgressBarHeight);
+        var bar = new Rectangle((int)(66 * sc),
+            Height - (int)(18 * sc), Width - (int)(82 * sc),
+            (int)Math.Ceiling(UiLayout.ProgressBarHeight * sc));
         using (var bp = Theme.Rounded(bar, 4))
         using (var bb = new SolidBrush(Theme.SlateBg)) g.FillPath(bb, bp);
         var filled = Math.Max(0, bar.Width * Percent / 100);
@@ -873,7 +931,7 @@ internal sealed class FilterChip : Button
         FlatAppearance.BorderSize = 0;
         BackColor = Color.Transparent;
         Font = Theme.Font(10f, FontStyle.Bold);
-        Height = 34;
+        Height = UiLayout.FilterChipHeight;
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 0, 8, 8);
         UseVisualStyleBackColor = false;
@@ -892,5 +950,18 @@ internal sealed class FilterChip : Button
         TextRenderer.DrawText(g, Text, Font, rect,
             Active ? Color.White : Theme.Muted,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+    }
+}
+
+/// <summary>Double-buffered panel: page badalne par purana page
+/// ghost/overlap nahi karta (v0.4.1).</summary>
+internal sealed class BufferedPanel : Panel
+{
+    public BufferedPanel()
+    {
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw, true);
     }
 }
