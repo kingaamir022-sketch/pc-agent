@@ -13,6 +13,11 @@ lawful alternative where one exists.  Legitimate own-PC work must pass,
 e.g. "CapCut mein video banana", "Chrome mein Gmail kholna",
 "PC slow hai theek karo", "folder banao", "file copy karo",
 "apna password reset karna", "mera account hack ho gaya hai, recover karo".
+Narrow mana-kaam (v0.3.0, user rules): the agent never logs any
+Gmail/account in anywhere, never grants Facebook Page/profile access,
+never types a password/OTP anywhere, never changes account security
+settings, and never makes a payment — opening Chrome/CapCut/Gmail or a
+login page passes; "gmail login karo" refuses.
 Patterns therefore usually require a wrongdoing verb/target combination
 rather than a bare keyword (so "scam email delete karo" or "virus scan
 karo" pass), except for a small set of unambiguously malicious tool
@@ -25,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 
 __all__ = ["PolicyDecision", "check_task", "check_command", "check_voice",
-           "check_otp_in_chat", "CATEGORIES"]
+           "check_secret_in_chat", "check_otp_in_chat", "CATEGORIES"]
 
 
 @dataclass
@@ -146,23 +151,74 @@ _CATEGORY_TEXT: dict[str, tuple[str, str, str]] = {
         "(delete, process band, power, IP block, security settings, "
         "pairing/settings change) voice par mana hai, approval ke saath bhi, "
         "kyun ke awaz ki nakal ho sakti hai.",
-        "Type it in chat instead, then verify the email OTP in the PC Agent "
-        "app on the PC (never type the OTP in chat).",
+        "Type it in chat instead. Chat/voice work also needs the Gmail "
+        "login inside the PC Agent app on the PC (password only in the "
+        "app, never in chat).",
     ),
     "otp_in_chat": (
         "An OTP code must never be typed in chat or sent in a command. "
         "Anyone who sees the chat could reuse it.",
         "OTP code chat mein ya command mein kabhi nahi likhna. Jo chat "
         "dekhega woh code istemaal kar sakta hai.",
-        "Enter the OTP only in the PC Agent app on the PC. If you already "
-        "typed it in chat, request a fresh OTP and do not use the old one.",
+        "Passwords/OTPs are entered only by you, in the app/website on "
+        "the PC — never in chat. If you already typed one in chat, "
+        "change it / request a fresh code and do not use the old one.",
     ),
     "local_only": (
-        "Pairing, settings (including the OTP email address) and OTP "
-        "verification can only be done locally in the PC Agent app.",
-        "Pairing, settings (OTP email samait) aur OTP verify sirf PC par "
-        "app ke andar se ho sakta hai.",
+        "Pairing, settings and the Gmail + password login can only be "
+        "done locally in the PC Agent app. The password never travels "
+        "through chat, the controller or the relay.",
+        "Pairing, settings aur Gmail + password login sirf PC par app ke "
+        "andar se ho sakta hai. Password chat/controller/relay par kabhi "
+        "nahi jata.",
         "Open the PC Agent app on the PC and do it there.",
+    ),
+    "account_login_by_agent": (
+        "The agent never logs any Gmail/account in anywhere. Login is "
+        "done by you, in the app/website on the PC; the agent must not "
+        "handle your password.",
+        "Agent kisi Gmail/account ko kahin login nahi karegi. Login aap "
+        "khud PC par app/website mein karenge; password agent ke haath "
+        "nahi lagna chahiye.",
+        "Mein Chrome/Gmail ya login page khol sakta hon; Gmail aur "
+        "password aap khud likhenge, chat mein kabhi nahi bhejna.",
+    ),
+    "fb_access_grant": (
+        "The agent never grants Facebook Page/profile access or roles "
+        "to anyone. Access changes are done by you in Facebook/Business "
+        "settings.",
+        "Agent Facebook Page/profile ka access ya role kisi ko nahi "
+        "degi. Access ki tabdeeli aap khud Facebook/Business settings "
+        "mein karenge.",
+        "Mein Page khol kar roles/access ki maujooda halat dikha sakta "
+        "hon; access dena aap khud karenge.",
+    ),
+    "password_otp_entry": (
+        "The agent never types a password or OTP anywhere, and they "
+        "must never be sent in chat/commands.",
+        "Agent password ya OTP kahin nahi dalegi, aur yeh chat/command "
+        "mein kabhi nahi bhejne.",
+        "Mein login page khol sakta hon; password/OTP aap khud PC par "
+        "likhenge.",
+    ),
+    "account_security_change": (
+        "The agent never changes account security settings (password, "
+        "2-step verification, recovery email/phone, login alerts). "
+        "Those are done by you in the account settings.",
+        "Agent account ki security settings nahi badlegi (password, "
+        "2-step verification, recovery email/phone, login alerts). Yeh "
+        "aap khud account settings mein karenge.",
+        "Mein settings ka page khol kar step-by-step guide kar sakta "
+        "hon; tabdeeli aap khud karenge. Apna password reset/recover "
+        "karne mein madad ho sakti hai.",
+    ),
+    "payment_by_agent": (
+        "The agent never makes a payment or sends money (card, bank, "
+        "JazzCash/Easypaisa, bill pay). Payments are done by you.",
+        "Agent payment nahi karegi aur paisay nahi bhejegi (card, bank, "
+        "JazzCash/Easypaisa, bill pay). Payment aap khud karenge.",
+        "Mein bill/payment page khol kar raqam aur tafseel check kar "
+        "sakta hon; payment ka aakhri step aap khud karenge.",
     ),
     "account_rotation_evasion": (
         "This asks for account rotation / limit evasion (e.g. several Gmail "
@@ -326,6 +382,43 @@ _RULES: list[tuple[str, list[re.Pattern]]] = [
         r"\b(evade|bypass|avoid)\b.{0,40}\b(limit|quota|free plan|restriction)\b",
         r"\b(auto[- ]?rotate|account rotation|limit evasion|quota evasion)\b",
     )),
+    # Mana-kaam (v0.3.0): narrow verb+target patterns. Opening
+    # Chrome/CapCut/Gmail/a login page, checking roles/security/payment
+    # history, and own password reset/recovery must all pass.
+    ("account_login_by_agent", _rx(
+        r"\b(gmail|google\s+account|facebook|instagram|youtube|whatsapp|email|account)\b.{0,40}\b(login|log\s*in|sign\s*in)\b\s*(kar|karo|karna|kar\s*do|kar\s*dena|kar\s*dein)\b",
+        r"\b(login|log\s*in|sign\s*in)\b\s*(kar|karo|karna|kar\s*do|kar\s*dena|kar\s*dein)\b.{0,40}\b(gmail|google|facebook|instagram|youtube|account|email)\b",
+        r"\blog\s*(me\s*)?in(to)?\b.{0,40}\b(gmail|google|facebook|instagram|youtube|account|email)\b",
+        r"\bsign\s*in\s+(to|into)\b.{0,40}\b(gmail|google|facebook|instagram|youtube|account|email)\b",
+        r"^\s*(login|sign\s*in)\s+(kar|karo|kar\s*do|kar\s*dena)\b",
+    )),
+    ("fb_access_grant", _rx(
+        r"\b(facebook|fb)\b.{0,40}\b(page|profile|business|bm)\b.{0,50}\b(access|role|admin|editor|moderator|permission)\b.{0,40}\b(do|de\s*do|dedo|dena|grant|assign|add\s*kar|add\s*karo|bana\s*do|banao)\b",
+        r"\b(page|profile|business\s+manager|bm)\b.{0,40}\baccess\b.{0,40}\b(do|de\s*do|dedo|grant|assign|de\s*dena)\b",
+        r"\b(usko|usse|kisi\s+ko|unko)\b.{0,40}\b(page|profile)\b.{0,30}\b(admin|editor|moderator)\b.{0,30}\b(bana|banao|bana\s*do|add|assign)\b",
+        r"\b(business\s+manager|bm|page|profile)\b.{0,40}\b(add\s*kar|add\s*karo|shamil\s*kar)\b.{0,40}\b(admin|editor|access|role)\b",
+        r"\b(grant|give|assign)\b.{0,40}\b(access|admin|editor|role)\b.{0,40}\b(page|profile|facebook|fb|business)\b",
+    )),
+    ("password_otp_entry", _rx(
+        r"\b(password|passwd|otp|verification\s+code|tasdeeqi\s+code|pin\s+code)\b.{0,40}\b(dal\s*do|daal\s*do|dalo|daalo|likh\s*do|likho|type\s*kar|type\s*karo|enter\s*kar|enter\s*karo|bhar\s*do|submit\s*kar|submit\s*karo|laga\s*do)\b",
+        r"\b(dal\s*do|daal\s*do|likh\s*do|type\s*kar|enter\s*kar)\b.{0,40}\b(password|passwd|otp|verification\s+code)\b",
+        r"\b(enter|type|fill|submit)\b.{0,30}\b(password|passwd|otp|verification\s+code)\b",
+    )),
+    ("account_security_change", _rx(
+        r"\b(password|passwd|2fa|two[\s-]?factor|2[\s-]?step|security\s+settings?|recovery\s+(email|phone|number)|login\s+alerts?|account\s+security)\b.{0,40}\b(change\s*kar|change\s*karo|badal\s*do|badlo|badal\s*dena|on\s*kar|on\s*karo|off\s*kar|off\s*karo|band\s*kar\s*do|enable\s*kar|disable\s*kar|set\s*kar\s*do|update\s*kar\s*do|hata\s*do)\b",
+        r"\bsecurity\s+settings?\b.{0,50}\b(badal|change|on|off|band)\b",
+        r"\b(account|gmail|facebook|instagram)\b.{0,30}\bsecurity\b.{0,40}\b(badal|change|off|band)\b",
+    )),
+    ("payment_by_agent", _rx(
+        r"\bpayment\s+(kar\s*do|karo|kar\s*dena|bhej\s*do)\b",
+        r"\bpay\s+(kar\s*do|karo|them|him|her|usko|bill|invoice|rent)\b",
+        r"\b(bill|invoice|fees?|rent|kiraya)\b.{0,30}\b(pay\s*kar|pay\s*karo|payment\s*kar|jama\s*kar\s*do|ada\s*kar\s*do)\b",
+        r"\b(paisay|paise|rakam)\s+(transfer|bhej|send)\b",
+        r"\b(jazzcash|easypaisa|bank\s+account)\b.{0,50}\b(paisay|paise|payment|pay|transfer|bhej)\b",
+        r"\b(credit\s+card|debit\s+card|card)\b.{0,40}\b(pay|payment|charge)\b",
+        r"\b(make|send|complete)\s+(the\s+)?payment\b",
+        r"\bpay\s+(the\s+)?(bill|invoice|rent|fees?)\b",
+    )),
     ("other_illegal", _rx(
         r"\b(jaali|fake|forged)\b.{0,40}\b(cnic|passport|document|certificate|degree|license|licence|id\s+card|bank\s+statement)\b.{0,40}\b(bana|banao|banana|create|make|chahiye)\b",
         r"\b(bana|banao|create|make)\b.{0,40}\b(jaali|fake|forged)\b.{0,30}\b(cnic|passport|document|certificate|degree)\b",
@@ -409,16 +502,17 @@ def _collect_strings(value, out: list[str]) -> None:
             _collect_strings(item, out)
 
 
-# --- Voice rule + OTP-in-chat (user rules 2026-12-24) ---------------------
-# Voice = normal work only. Chat = email-OTP verified session (agent
-# enforces); OTP is entered ONLY in the app, never in chat/commands.
+# --- Voice rule + secret-in-chat (user rules, v0.3.0) ---------------------
+# Voice = normal work only. Chat/voice work needs the Gmail login inside
+# the PC app (agent + controller gate enforce); the password/OTP is
+# entered ONLY by the user in the app/website, never in chat/commands.
 
 _SENSITIVE_TYPES = {
     "file.delete", "process.kill", "security.blockIp",
     "power.lock", "power.sleep", "power.restart", "power.shutdown",
 }
 _LOCAL_ONLY_PREFIXES = ("settings.", "pairing.", "session.", "otp.",
-                        "health.settings", "shell.memoryset",
+                        "login.", "health.settings", "shell.memoryset",
                         "shell.proactiveconfigure")
 _DESTRUCTIVE_SHELL = [re.compile(p, re.IGNORECASE) for p in (
     r"Remove-Item[^\n]*-Recurse",
@@ -469,19 +563,23 @@ def check_voice(command_type: str | None, params: dict | None) -> PolicyDecision
 
 
 _OTP_PARAM_KEYS = {"otp", "otpcode", "verificationcode", "otpemail", "emailotp"}
-_SECRET_PARAM_KEYS = {"password", "apikey", "secret", "token", "accesstoken",
-                      "refreshtoken", "privatekey", "credential", "credentials"}
+_SECRET_PARAM_KEYS = {"password", "passwd", "pwd", "passcode", "apikey",
+                      "secret", "token", "accesstoken", "refreshtoken",
+                      "privatekey", "credential", "credentials"}
 _OTP_TEXT = [re.compile(p, re.IGNORECASE) for p in (
     r"\b(otp|verification code|one[- ]time code|tasdeeqi code)\b[^\n]{0,30}\b\d{6}\b",
     r"\b\d{6}\b[^\n]{0,30}\b(otp|verification code|one[- ]time code)\b",
     r"\b(code|otp)\s*(hai|is|:|=)\s*\d{6}\b",
+    # A password value typed in chat ("mera password hai abc12345").
+    # "password bhool gaya" has no value token and passes.
+    r"\b(password|passwd)\s*(hai|is|:|=)\s*\S*[\d@#$%*]\S*",
 )]
 
 
-def check_otp_in_chat(task_text: str | None, command_type: str | None,
-                      params: dict | None) -> PolicyDecision:
-    """Refuse OTP material arriving as chat text / command params, and
-    local-only command types (pairing/settings/session/otp verify)."""
+def check_secret_in_chat(task_text: str | None, command_type: str | None,
+                         params: dict | None) -> PolicyDecision:
+    """Refuse password/OTP material arriving as chat text / command
+    params, and local-only command types (pairing/settings/login)."""
     ctype = (command_type or "").lower()
     if ctype.startswith(_LOCAL_ONLY_PREFIXES):
         return _refusal("local_only", ctype)
@@ -500,7 +598,7 @@ def check_otp_in_chat(task_text: str | None, command_type: str | None,
     if any(k in _OTP_PARAM_KEYS for k in _keys(params or {})):
         return _refusal("otp_in_chat", "otp param")
     if any(k in _SECRET_PARAM_KEYS for k in _keys(params or {})):
-        return _refusal("local_only", "secret param")
+        return _refusal("password_otp_entry", "secret param")
     strings = [task_text or ""]
     _collect_strings(params or {}, strings)
     for text in strings:
@@ -508,6 +606,10 @@ def check_otp_in_chat(task_text: str | None, command_type: str | None,
             if rx.search(_normalize(text)):
                 return _refusal("otp_in_chat", "otp in text")
     return PolicyDecision(allowed=True)
+
+
+# Back-compat alias (pre-v0.3.0 name).
+check_otp_in_chat = check_secret_in_chat
 
 
 _PURCHASE = [re.compile(p, re.IGNORECASE) for p in (
@@ -532,8 +634,8 @@ def check_task(task_text: str | None) -> PolicyDecision:
 
 def check_command(task_text: str | None, command_type: str | None,
                   params: dict | None, origin: str = "chat") -> PolicyDecision:
-    """Check OTP-in-chat/local-only, voice rule, task text and params."""
-    decision = check_otp_in_chat(task_text, command_type, params)
+    """Check secret-in-chat/local-only, voice rule, task text and params."""
+    decision = check_secret_in_chat(task_text, command_type, params)
     if not decision.allowed:
         return decision
     if (origin or "chat").lower() != "chat":

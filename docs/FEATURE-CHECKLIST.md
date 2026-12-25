@@ -1,5 +1,14 @@
 # PC Agent v0.1.0 — Feature checklist (verify-before-reporting)
 
+> **v0.3.0 (2026-12-24):** OTP system khatam. Ab app mein Gmail + apna password
+> login hai (password sirf app mein, PBKDF2 hash + DPAPI; relay/controller ko
+> sirf login halat). STOP persistent hai — restart/update ke baad bhi auto ON
+> nahi hota, sirf app mein "Dobara ON Karo" se ON hota hai. Mana-kaam: agent
+> kisi Gmail ko kahin login nahi karti, FB Page/profile access kisi ko nahi
+> deti, password/OTP kahin nahi dalti, account security settings nahi
+> badalti, payment nahi karti. Neeche jahan purana OTP zikr reh gaya ho, woh
+> isi login system se badla samjhein.
+
 Status key: **OK** = built + tested here · **Compile-only** = built, compiles,
 runtime untested on real Windows · **Not built** = honestly absent in v1.
 Test evidence (re-ran all suites 2026-12-24, checkpoint/resume + workspaces/

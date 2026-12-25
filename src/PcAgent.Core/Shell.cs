@@ -104,7 +104,7 @@ public sealed class ShellStoreDocument
 /// <summary>
 /// Shell state manager. Chat history lives in one file per chat under
 /// &lt;root&gt;/chats/&lt;chatId&gt;.jsonl — chats never mix. Memory is
-/// redacted and local-edit-only; secrets/OTP/passwords are never stored.
+/// redacted and local-edit-only; secrets/passwords are never stored.
 /// </summary>
 public sealed class ShellManager
 {
@@ -151,13 +151,13 @@ public sealed class ShellManager
             }
             Seed("language", "Roman Urdu (Latin script), Devanagari/Hindi nahi");
             Seed("completion_rule",
-                "Shuru kiya gaya approved kaam complete hoga; OTP expiry " +
+                "Shuru kiya gaya approved kaam complete hoga; login expiry " +
                 "sirf naya kaam rokegi, chal raha kaam nahi");
             Seed("health_alerts",
                 "Serious kharabi par 3 alerts, jawab na mile to mehfooz " +
                 "auto-shutdown; boot par pehle problem solve, phir resume");
             Seed("voice_rule",
-                "Voice sirf aam kaam; security/sensitive kaam chat + OTP se");
+                "Voice sirf aam kaam; security/sensitive kaam chat + fresh login se");
         });
     }
 
@@ -280,7 +280,7 @@ public sealed class ShellManager
         if (cleanKey.Length == 0 ||
             SecretKeyHints.Any(h => cleanKey.Contains(h)))
             throw new AgentException(ErrorCodes.LocalOnly,
-                "Memory mein password/OTP/secret kabhi save nahi hota.");
+                "Memory mein password/secret kabhi save nahi hota.");
         var entry = new ShellMemoryEntry
         {
             Key = cleanKey,
@@ -506,8 +506,8 @@ public sealed class ShellManager
                 throw new AgentException(ErrorCodes.InvalidCommand,
                     "Yeh approval pehle hi " + result.Status + " hai.");
             if (approve && result.Sensitive && !local && !freshSession)
-                throw new AgentException(ErrorCodes.OtpFreshRequired,
-                    "Sensitive approval ke liye fresh OTP verification lazmi hai.");
+                throw new AgentException(ErrorCodes.LoginFreshRequired,
+                    "Sensitive approval ke liye app mein Gmail+password se fresh login lazmi hai.");
             result.Status = approve ? "approved" : "denied";
             result.DecidedAtUtc = NowUtc;
         });

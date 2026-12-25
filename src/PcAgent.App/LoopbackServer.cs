@@ -8,9 +8,10 @@ namespace PcAgent.App;
 /// <summary>
 /// Loopback-only HTTP transport (PROTOCOL.md section 7):
 /// GET /status, POST /command {envelope}, POST /pair {code, payload},
-/// POST /otp/request (trigger OTP email; response never contains the code),
-/// GET /session (masked OTP session state). POST /otp/verify is refused:
-/// verification happens only in the app UI, never over any transport.
+/// GET /login-status (loggedIn/fresh/maskedEmail — password kabhi nahi).
+/// POST /login aur /login/setup (aur har /login/*) refused hain:
+/// Gmail+password sirf is PC par app UI mein likha jata hai, kisi
+/// transport/chat se kabhi nahi.
 /// Binds 127.0.0.1:47821 only — never reachable from the network.
 /// Direct pairing ordering (controller alignment): the app generates and
 /// displays a code, the user gives it to Muse, the controller POSTs
@@ -62,39 +63,38 @@ public sealed class LoopbackServer : IDisposable
                     version = AppVersion.Current,
                     paired = _host.IsPaired,
                     stopped = _host.Stop.IsStopped,
+                    loginConfigured = _host.Login.IsConfigured,
+                    loggedIn = _host.LoginSnapshot().LoggedIn,
                 });
                 return;
             }
-            if (request.HttpMethod == "POST" && path == "/otp/request")
+            if (request.HttpMethod == "GET" && path == "/login-status")
             {
-                var message = await _host.RequestOtpAsync();
-                await RespondJsonAsync(context, 202, new
-                {
-                    ok = true,
-                    maskedEmail = EmailUtil.Mask(_host.Settings.OtpEmail),
-                    message,
-                });
-                return;
-            }
-            if (request.HttpMethod == "GET" && path == "/session")
-            {
+                var (loggedIn, fresh, maskedEmail, remainingSec) =
+                    _host.LoginSnapshot();
                 await RespondJsonAsync(context, 200, new
                 {
-                    otpEmailConfigured = EmailUtil.IsValid(_host.Settings.OtpEmail),
-                    maskedEmail = EmailUtil.Mask(_host.Settings.OtpEmail),
-                    session = _host.OtpSession.Snapshot(),
+                    configured = _host.Login.IsConfigured,
+                    loggedIn,
+                    fresh,
+                    maskedEmail,
+                    remainingSec,
                 });
                 return;
             }
-            if (request.HttpMethod == "POST" && path == "/otp/verify")
+            if (request.HttpMethod == "POST" &&
+                (path == "/login" || path.StartsWith("/login/")))
             {
-                _host.Security.Record("otp_verify_failed", "high", sourceIp, null,
-                    "Loopback par OTP verify ki koshish hui; mana kar diya (sirf app UI).");
+                // Password sirf app UI mein: loopback se login/setup/reset
+                // sab refused, koshish security log mein record hoti hai.
+                _host.Security.Record("login_local_only", "high", sourceIp,
+                    null, "Loopback par login ki koshish hui (" + path +
+                    "); mana kar diya (password sirf app UI mein).");
                 await RespondJsonAsync(context, 403, new
                 {
-                    error = "otp_verify_local_only",
-                    message = "OTP sirf PC par app mein verify hota hai. " +
-                              "Code chat/command mein kabhi nahi bhejna.",
+                    error = "login_local_only",
+                    message = "Login sirf PC par app mein hota hai. " +
+                              "Password chat/command mein kabhi nahi bhejna.",
                 });
                 return;
             }

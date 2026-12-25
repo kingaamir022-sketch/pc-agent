@@ -13,14 +13,12 @@ namespace PcAgent.App;
 /// - errors: {type:"error", code, message}, close 4003 on failed first message
 /// - heartbeat {type:"ping"} every 10 s + WS protocol keepalive 10 s
 ///   (30 s was too slow live: NAT/relay dropped the idle socket)
-/// - relay->device: {type:"command", envelope}, {type:"pairing_payload", payload},
-///   {type:"otp_sent"}, {type:"otp_session", session}, {type:"otp_error"},
-///   {type:"otp_session_revoked"}
+/// - relay->device: {type:"command", envelope}, {type:"pairing_payload", payload}
 /// - device->relay: {type:"result", envelope},
 ///   {type:"hello", envelope, helloSignature} (hello envelope kind "result"),
-///   {type:"otp_email_register", email} (set locally in app only),
-///   {type:"otp_request"}, {type:"otp_verify", code} (app UI only),
-///   {type:"otp_session_revoke"}
+///   {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt (epoch ms)}
+///   (connect, login, logout aur STOP par; password/hash kabhi nahi —
+///   login sirf is PC par app UI se hota hai)
 /// Auto-reconnect fast: 0.25s -> 10s backoff, reset after a healthy
 /// connection. Sends are fragmented into 64 KiB frames; an oversize
 /// payload is dropped with a log entry instead of killing the socket.
@@ -224,58 +222,13 @@ public sealed class RelayClient : IDisposable
                 _everAuthed = true;
                 _pendingClaimCode = null;
                 SetStatus(true, "Relay connected — pairing payload ka intezar hai");
-                RegisterOtpEmail();
+                _host.SendLoginStatusToRelay();
                 break;
             }
             case "auth_ok":
                 _everAuthed = true;
                 SetStatus(true, "Relay connected — online hai");
-                RegisterOtpEmail();
-                break;
-            case "otp_sent":
-            {
-                var masked = root.TryGetProperty("maskedEmail", out var me)
-                    ? me.GetString() : "";
-                _host.OnRelayOtpMessage(
-                    $"OTP email ({masked}) par bhej diya hai. Code app ki OTP " +
-                    "screen mein likhein — chat mein kabhi nahi.", isError: false);
-                break;
-            }
-            case "otp_session":
-            {
-                if (root.TryGetProperty("session", out var sess) &&
-                    sess.ValueKind == JsonValueKind.Object)
-                {
-                    DateTimeOffset ParseMs(string name) =>
-                        sess.TryGetProperty(name, out var v) &&
-                        v.ValueKind == JsonValueKind.Number
-                            ? DateTimeOffset.FromUnixTimeMilliseconds(v.GetInt64())
-                            : DateTimeOffset.UtcNow;
-                    var masked = sess.TryGetProperty("maskedEmail", out var me2)
-                        ? me2.GetString() ?? "" : "";
-                    _host.ApplyRelayOtpSession(null,
-                        ParseMs("verifiedAtMs") == DateTimeOffset.UnixEpoch
-                            ? DateTimeOffset.UtcNow : ParseMs("verifiedAtMs"),
-                        ParseMs("expiresAtMs"), ParseMs("freshUntilMs"), masked);
-                }
-                break;
-            }
-            case "otp_error":
-            {
-                var message = root.TryGetProperty("message", out var om)
-                    ? om.GetString() ?? "OTP error." : "OTP error.";
-                _host.OnRelayOtpMessage(message, isError: true);
-                break;
-            }
-            case "otp_session_revoked":
-                // Explicit revoke = logout: pause running tasks.
-                _host.Tasks.PauseActive("session_revoked");
-                _host.OtpSession.Revoke();
-                _host.OnRelayOtpMessage(
-                    "OTP session band kar diya gaya hai.", isError: false);
-                break;
-            case "otp_email_register":
-                // Relay acknowledgement; nothing to do.
+                _host.SendLoginStatusToRelay();
                 break;
             case "pairing_payload":
             {
@@ -339,7 +292,7 @@ public sealed class RelayClient : IDisposable
         }
     }
 
-    // ---- OTP session (app UI only; code never travels via chat) ----
+    // ---- login halat (sirf status; password/hash kabhi nahi) ----
 
     private void SendCurrent(object payload)
     {
@@ -352,18 +305,18 @@ public sealed class RelayClient : IDisposable
         });
     }
 
-    /// <summary>Register the locally-set OTP email with the relay.</summary>
-    public void RegisterOtpEmail() =>
-        SendCurrent(new { type = "otp_email_register", email = _host.Settings.OtpEmail });
-
-    public void RequestOtp() => SendCurrent(new { type = "otp_request" });
-
-    /// <summary>Called only from the app OTP screen with the emailed code.</summary>
-    public void VerifyOtp(string code) =>
-        SendCurrent(new { type = "otp_verify", code = (code ?? "").Trim() });
-
-    public void RevokeOtpSession() =>
-        SendCurrent(new { type = "otp_session_revoke" });
+    /// <summary>Login halat relay ko bhejo: connect/login/logout/STOP par.
+    /// Sirf loggedIn/fresh/masked email/expiry — password ya hash kabhi nahi.</summary>
+    public void SendLoginStatus(bool loggedIn, bool fresh,
+        string maskedEmail, long expiresAtMs) =>
+        SendCurrent(new
+        {
+            type = "login_status",
+            loggedIn,
+            fresh,
+            maskedEmail = maskedEmail ?? "",
+            expiresAt = expiresAtMs > 0 ? expiresAtMs : (long?)null,
+        });
 
     private async Task SendJsonAsync(ClientWebSocket socket, object payload, CancellationToken ct)
     {

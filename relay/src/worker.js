@@ -13,14 +13,13 @@
 //   npx wrangler secret put CONTROLLER_TOKEN
 // It is never in wrangler.toml or in this repo.
 //
-// Email OTP provider (chat-session gate): set Worker secrets
-//   EMAIL_API_URL   HTTPS endpoint of a transactional email API
-//   EMAIL_API_KEY   API key for it (Bearer)
-//   EMAIL_FROM      verified sender address
-// The relay POSTs {from,to,subject,text} JSON with the Bearer key
-// (Resend/Mailgun/SendGrid-style APIs or a tiny owner-run mail bridge;
-// see relay/README.md). If any is missing, OTP request fails closed
-// (503 email_not_configured) and no chat session can open.
+// Login (v0.3.0): Gmail + password login happens ONLY inside the PC app;
+// the password never reaches chat/controller/relay. The device reports
+// {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt} and the
+// controller reads it via GET /devices/:id/login-status (and in
+// GET /devices). The old email-OTP system is removed — EMAIL_* secrets
+// are no longer used and can be deleted; old OTP routes answer
+// 410 otp_removed.
 
 import { RelayCore, RelayError, checkControllerAuth, LIMITS, utf8ByteLength } from './logic.js';
 
@@ -40,37 +39,6 @@ function jsonResponse(status, body, extraHeaders = {}) {
       ...extraHeaders,
     },
   });
-}
-
-export function createEmailSender(env, fetchFn = fetch) {
-  const url = env?.EMAIL_API_URL;
-  const key = env?.EMAIL_API_KEY;
-  const from = env?.EMAIL_FROM;
-  if (!url || !key || !from) return null; // fail closed
-  return async (to, code) => {
-    const res = await fetchFn(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        from,
-        to,
-        subject: 'PC Agent OTP code',
-        text: 'Assalam-o-Alaikum,\n\n' +
-          `Aap ka PC Agent OTP code hai: ${code}\n\n` +
-          'Yeh code sirf PC par PC Agent app ki OTP screen mein likhein. ' +
-          'Chat mein kabhi na likhein, kisi ko na dein. Code 5 minute mein ' +
-          'expire ho jayega.\n\n' +
-          `Your PC Agent OTP code is: ${code}\n` +
-          'Enter it only in the PC Agent app on your PC. Never type it in ' +
-          'chat. It expires in 5 minutes. If you did not request this, ' +
-          'ignore this email and check who has access to your chat account.\n',
-      }),
-    });
-    if (!res.ok) throw new Error(`email provider HTTP ${res.status}`);
-  };
 }
 
 function errorResponse(err) {
@@ -218,39 +186,22 @@ export class RelayDO {
       return jsonResponse(200, result);
     }
 
-    // POST /devices/:id/otp/request — email an OTP to the address the user
-    // set locally in the app. Response: masked email + expiry, never code.
-    m = /^\/devices\/([^/]+)\/otp\/request$/.exec(path);
-    if (m && method === 'POST') {
-      await this.readJsonBody(request, { allowEmpty: true });
-      const result = await this.core.requestOtp(
-        decodeURIComponent(m[1]), createEmailSender(this.env));
-      await this.persist();
-      return jsonResponse(202, { ok: true, ...result });
-    }
-
-    // OTP verification is app-only. There is deliberately no controller
-    // verify route: an OTP must never travel through chat/controller.
-    m = /^\/devices\/([^/]+)\/otp\/verify$/.exec(path);
-    if (m && method === 'POST') {
-      throw new RelayError(403, 'otp_verify_local_only',
-        'OTP sirf PC par app mein verify hota hai. Code chat/command mein kabhi nahi bhejna.');
-    }
-
-    // GET /devices/:id/session — masked OTP session state.
-    m = /^\/devices\/([^/]+)\/session$/.exec(path);
+    // GET /devices/:id/login-status — app login snapshot the device
+    // reported ({loggedIn, fresh, maskedEmail, expiresAt}); read-only.
+    // Login/logout themselves happen only inside the PC app.
+    m = /^\/devices\/([^/]+)\/login-status$/.exec(path);
     if (m && method === 'GET') {
-      return jsonResponse(200, this.core.sessionStatus(decodeURIComponent(m[1])));
+      return jsonResponse(200, this.core.loginStatus(decodeURIComponent(m[1])));
     }
 
-    // POST /devices/:id/session/revoke — closing a session is always safe.
-    m = /^\/devices\/([^/]+)\/session\/revoke$/.exec(path);
-    if (m && method === 'POST') {
-      await this.readJsonBody(request, { allowEmpty: true });
-      const result = this.core.revokeSession(
-        decodeURIComponent(m[1]), 'Controller/chat se session band kiya gaya.');
-      await this.persist();
-      return jsonResponse(200, { ok: true, ...result });
+    // Old email-OTP routes: removed in v0.3.0, answer 410 with a clear
+    // reason so an old controller fails loudly instead of hanging.
+    m = /^\/devices\/[^/]+\/(otp(\/.*)?|session(\/.*)?)$/.exec(path);
+    if (m) {
+      throw new RelayError(410, 'otp_removed',
+        'OTP system khatam ho gaya hai. PC par app mein Gmail + password ' +
+        'se login karein, phir login-status check karein — password ' +
+        'chat/relay par kabhi nahi bhejna.');
     }
 
     // DELETE /devices/:id
@@ -333,50 +284,12 @@ export class RelayDO {
           return;
         }
 
-        // OTP request from the app itself (async email send).
-        let peek = null;
-        try { peek = JSON.parse(event.data); } catch { /* handled below */ }
-        if (peek?.type === 'otp_request') {
-          try {
-            const sent = await this.core.requestOtp(
-              deviceId, createEmailSender(this.env));
-            server.send(JSON.stringify({ type: 'otp_sent', ...sent }));
-          } catch (err) {
-            server.send(JSON.stringify({
-              type: 'otp_error',
-              code: err instanceof RelayError ? err.code : 'internal',
-              message: err instanceof RelayError ? err.message : 'OTP nahi bheja ja saka.',
-            }));
-          }
-          await this.persist();
-          return;
-        }
         const outcome = this.core.handleDeviceMessage(deviceId, event.data);
-        if (outcome.type === 'hello') await this.persist();
-        if (outcome.type === 'otp_session' ||
-            outcome.type === 'otp_email_register') {
-          server.send(JSON.stringify(outcome));
+        if (outcome.type === 'hello' || outcome.type === 'login_status') {
           await this.persist();
         }
-        if (outcome.type === 'otp_session_revoked') await this.persist();
         // ping/result need no reply (spec defines no pong/ack).
       } catch (err) {
-        // OTP verify/register failures go back to the app UI as otp_error
-        // and keep the socket open.
-        let peekType = null;
-        try { peekType = JSON.parse(event.data)?.type; } catch { /* ignore */ }
-        if (authenticated &&
-            (peekType === 'otp_verify' || peekType === 'otp_email_register')) {
-          try {
-            server.send(JSON.stringify({
-              type: 'otp_error',
-              code: err instanceof RelayError ? err.code : 'internal',
-              message: err instanceof RelayError ? err.message : 'OTP error.',
-            }));
-          } catch { /* gone */ }
-          await this.persist();
-          return;
-        }
         sendError(err);
         if (!authenticated) {
           // Failed claim/auth: close so the agent reconnects cleanly and

@@ -447,7 +447,7 @@ public sealed class ConnectorRegistry
 
 /// <summary>
 /// Checkpointed video pipeline (user phase module, 2026-12-24). Steps run
-/// strictly in order and resume mid-pipeline after fresh OTP. Original
+/// strictly in order and resume mid-pipeline after a fresh login. Original
 /// content only: competitor analysis informs structure, never copying.
 /// Thumbnail ONLY via ChatGPT; voice via ElevenLabs; assembly in CapCut.
 /// </summary>

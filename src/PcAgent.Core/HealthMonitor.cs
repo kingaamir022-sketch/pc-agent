@@ -28,7 +28,7 @@ namespace PcAgent.Core;
 /// turned on again the agent auto-starts, re-checks health FIRST (still
 /// critical = alert + no resume into danger), shows the shutdown reason
 /// + paused task(s) in Roman Urdu, and work resumes from the durable
-/// checkpoint at the exact step after a fresh OTP verification.
+/// checkpoint at the exact step after a fresh Gmail login.
 /// </summary>
 public static class HealthSeverities
 {
@@ -592,7 +592,7 @@ public sealed class HealthMonitor
     /// <summary>
     /// Any genuine user response cancels auto-shutdown. Voice alone can
     /// never cancel (or trigger) a security shutdown — voice may only
-    /// request status. Chat ack needs a verified OTP session; local app
+    /// request status. Chat ack needs a login session; local app
     /// buttons always count (physical presence).
     /// </summary>
     public async Task<HealthResponseResult> RespondAsync(
@@ -614,11 +614,11 @@ public sealed class HealthMonitor
             throw new AgentException(ErrorCodes.VoiceRefused,
                 OriginGate.VoiceRefusalMessage("voice_security:health.alertAck") +
                 " Voice se sirf health status pooch sakte hain; shutdown " +
-                "cancel/confirm chat (OTP session) ya PC par app se hoga.");
+                "cancel/confirm chat (login session) ya PC par app se hoga.");
         if (origin == CommandOrigin.Chat && !local && !verifiedSession)
-            throw new AgentException(ErrorCodes.OtpRequired,
-                "Health alert ka jawab chat se dene ke liye email OTP " +
-                "verified session chahiye (code app mein verify karein).");
+            throw new AgentException(ErrorCodes.LoginRequired,
+                "Health alert ka jawab chat se dene ke liye app mein " +
+                "Gmail+password se login chahiye (password chat mein kabhi nahi).");
 
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -807,7 +807,7 @@ public sealed class HealthMonitor
     /// blocked ONLY if extreme danger remains after repairs; lesser
     /// problems are repaired/reported and work continues. Safe = restore isolated
     /// network, show shutdown reason + paused tasks + queued reports;
-    /// resume then needs fresh OTP (dispatcher gate) at the exact step.
+    /// resume then needs a fresh login (dispatcher gate) at the exact step.
     /// </summary>
     public async Task<object> BootCheckAsync(CancellationToken ct = default)
     {
@@ -864,7 +864,7 @@ public sealed class HealthMonitor
                     ? "PC on ho gaya hai aur health theek hai."
                     : $"PC dobara on ho gaya hai aur health ab theek hai. " +
                       $"Pehle PC is wajah se band hua tha: {doc.LastShutdownReason}. " +
-                      "Ruka hua kaam naya OTP verify karne par wahin se shuru " +
+                      "Ruka hua kaam app mein fresh login karne par wahin se shuru " +
                       "hoga jahan ruka tha.");
                 Log("health_boot_ok", "info", bootText);
             }
@@ -905,7 +905,7 @@ public sealed class HealthMonitor
                 emergency = f.Emergency, detail = f.RomanUrduDetail,
             }).ToList(),
             resumeRule = safe
-                ? "Naya OTP verify karein (chat), phir task-resume se kaam " +
+                ? "App mein Gmail+password se fresh login karein, phir task-resume se kaam " +
                   "exact step se shuru hoga; mukammal steps dobara nahi honge."
                 : "Bohat bada khatra theek honay tak resume band hai.",
         };
@@ -1048,7 +1048,7 @@ public sealed class HealthMonitor
 
     /// <summary>
     /// Approval-gated repair (destructive / driver install): chat needs
-    /// FRESH OTP + explicit approval; voice refused; local app counts.
+    /// FRESH login + explicit approval; voice refused; local app counts.
     /// After running, health is re-verified before resume unblocks.
     /// </summary>
     public async Task<HealthResponseResult> ApprovePendingRepairsAsync(
@@ -1059,9 +1059,9 @@ public sealed class HealthMonitor
             throw new AgentException(ErrorCodes.VoiceRefused,
                 OriginGate.VoiceRefusalMessage("voice_security:health.repairApprove"));
         if (!local && origin == CommandOrigin.Chat && !freshSession)
-            throw new AgentException(ErrorCodes.OtpFreshRequired,
-                "Destructive repair ke liye naya email OTP verify karein " +
-                "(code app mein, chat mein kabhi nahi).");
+            throw new AgentException(ErrorCodes.LoginFreshRequired,
+                "Destructive repair ke liye app mein Gmail+password se fresh " +
+                "login karein (password chat mein kabhi nahi).");
         if (!local && !approved)
             throw new AgentException(ErrorCodes.ApprovalRequired,
                 "Destructive repair ke liye user ki wazeh approval chahiye.");
@@ -1092,11 +1092,11 @@ public sealed class HealthMonitor
                 _lastRepairResult = "repair_succeeded_after_approval";
                 Log("health_repair_succeeded", "info",
                     "Approval-wala repair ho gaya, health theek hai. " +
-                    "Ab OTP verify karke kaam resume ho sakta hai.");
+                    "Ab app mein login karke kaam resume ho sakta hai.");
                 StateChanged?.Invoke();
                 return new HealthResponseResult(true, false, false,
                     "Problem solve ho gaya hai aur health theek hai. " +
-                    "Ab naya OTP verify karke kaam wahin se resume karein.");
+                    "Ab app mein fresh login karke kaam wahin se resume karein.");
             }
             _bootBlocked = Extreme(_findings).Count > 0;
             _lastRepairResult = "repair_failed";
@@ -1206,7 +1206,10 @@ public sealed class HealthMonitor
         }
         // Email if configured (owner SMTP). Chat payload rides ping /
         // health.status (structured), so Muse can relay it in chat.
-        var email = Settings.OtpEmail;
+        // Health alert email goes to the login Gmail (legacy OTP email
+        // only as a pre-migration fallback).
+        var email = !string.IsNullOrWhiteSpace(Settings.LoginEmail)
+            ? Settings.LoginEmail : Settings.OtpEmail;
         if (_opt.EmailSender is { IsConfigured: true } &&
             EmailUtil.IsValid(email))
         {
@@ -1285,7 +1288,7 @@ public sealed class HealthMonitor
         else if (!string.IsNullOrWhiteSpace(doc.LastShutdownReason) &&
                  doc.BootHealthSafe == true)
             lines.Add($"PC pehle is wajah se band hua tha: {doc.LastShutdownReason}. " +
-                      "Health ab theek hai; ruka kaam naya OTP verify karke " +
+                      "Health ab theek hai; ruka kaam app mein fresh login karke " +
                       "wahin se resume hoga.");
         lines.Add(_state switch
         {

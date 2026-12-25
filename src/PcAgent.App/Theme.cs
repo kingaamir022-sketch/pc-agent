@@ -267,7 +267,7 @@ internal sealed class CardPanel : Panel
     }
 }
 
-/// <summary>Status pill chip (Pair / Relay / OTP / STOP) in the header.</summary>
+/// <summary>Status pill chip (Pair / Relay / Login / STOP) in the header.</summary>
 internal sealed class ChipLabel : Label
 {
     public Color ChipFill { get; set; } = Color.FromArgb(226, 232, 240);
@@ -570,7 +570,7 @@ internal sealed class ChatBubble : Panel
 }
 
 /// <summary>Status tile: colored icon tile + chhota label + bold value +
-/// rang wala dot. Health/Security/OTP pages ki upar wali row.</summary>
+/// rang wala dot. Health/Security/Login pages ki upar wali row.</summary>
 internal sealed class StatusTile : Panel
 {
     public string IconKind { get; set; } = "info";
@@ -668,7 +668,7 @@ internal sealed class ToggleSwitch : CheckBox
     }
 }
 
-/// <summary>Numbered step badge (1-2-3) Pairing/OTP step cards ke liye.</summary>
+/// <summary>Numbered step badge (1-2-3) Pairing/Login step cards ke liye.</summary>
 internal sealed class StepBadge : Panel
 {
     public int Number { get; set; } = 1;

@@ -14,18 +14,23 @@ device public key) lives at ~/.pc-agent-controller.json with chmod 600.
 Primary policy judgment is Muse's, in chat, before sending; the pre-send
 check in policy.py is defense-in-depth, not a legal oracle.
 
-Origin rules (user, 2026-12-24): --origin voice may do normal work only
-(security/sensitive refused, agent enforces too). Chat work needs an
-email-OTP verified session: run `otp-request`, the user enters the code
-ONLY in the PC Agent app on the PC. There is deliberately NO way to pass
-an OTP to this CLI; an OTP must never be typed in chat.
+Origin + login rules (user, v0.3.0): --origin voice may do normal work
+only (security/sensitive refused, agent enforces too). Chat AND voice
+work need the Gmail + password login inside the PC Agent app on the PC:
+the password is typed ONLY in the app and never reaches chat, this
+controller or the relay (there is deliberately NO way to pass a
+password/OTP to this CLI). Before sending any command except
+status.ping, the controller checks the login snapshot the device
+reported to the relay (`login-status`); not logged in = refuse with
+Roman Urdu guidance, nothing sent. The old email-OTP system is removed
+(otp-request/session-status/session-revoke answer otp_removed).
 
 Resume rule (corrected 2026-12-24): an already-started approved task
-(e.g. a CapCut video edit) COMPLETES inside its recorded scope even if
-the OTP session expires; expiry blocks only new tasks/commands and new
-sensitive approvals. Checkpoint/resume with a fresh OTP is for crash /
+(e.g. a CapCut video edit) COMPLETES inside its recorded scope; the
+login "fresh" window expiring blocks only new sensitive approvals, not
+the started work. Checkpoint/resume after a fresh login is for crash /
 restart / power loss or a step needing a user decision. Use task-create
-+ task-checkpoint to record scope/steps, task-resume after fresh OTP.
++ task-checkpoint to record scope/steps, task-resume after fresh login.
 Workspaces isolate each project; connectors never carry passwords/keys;
 credits need --approved before spending.
 """
@@ -62,6 +67,14 @@ DEFAULT_DIRECT_PORT = 47821
 
 class ControllerError(Exception):
     """Usage/connection error -> exit 2.  Message must never contain secrets."""
+
+
+class LoginRequiredError(ControllerError):
+    """Not logged in in the PC app -> exit 3, nothing was sent."""
+
+    def __init__(self, login: dict):
+        super().__init__("login required")
+        self.login = login
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +370,11 @@ def _policy_gate(task: str | None, command_type: str, params: dict,
 def _send_and_wait(args, config: dict, command_type: str, params: dict,
                    direct: tuple[str, int] | None) -> dict:
     """Build envelope, deliver via relay or direct HTTP, return result object."""
+    # Login gate (chat + voice): every command except status.ping needs
+    # the Gmail login inside the PC app. status.ping is always allowed so
+    # Muse can still check the PC/app state while logged out.
+    if command_type != "status.ping":
+        _require_login(args, config, direct)
     shared_secret = crypto.b64d(config["sharedSecret"])
     device_id = config["deviceId"]
     command_id = str(uuid.uuid4())
@@ -627,68 +645,77 @@ def cmd_security_alert(args) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Email-OTP session (chat work gate). The OTP is emailed to the address
-# configured locally in the app and entered ONLY in the app. This CLI can
-# request an OTP and read/revoke session state; it can never verify one.
+# App login status (chat/voice work gate). Gmail + password login happens
+# ONLY inside the PC app; the password never reaches chat, this controller
+# or the relay. The device reports {loggedIn, fresh, maskedEmail,
+# expiresAt} to the relay; this CLI only reads that snapshot.
 # ---------------------------------------------------------------------------
 
-def cmd_otp_request(args) -> int:
-    config = load_config(config_path(args))
-    direct = _resolve_direct(args, config)
-    if direct is not None:
-        host, port = direct
-        status, response = http_json("POST", f"http://{host}:{port}/otp/request",
-                                     {}, timeout=args.timeout)
-    else:
-        relay = _relay_base(config, getattr(args, "relay", None))
-        status, response = http_json(
-            "POST", f"{relay}/devices/{config['deviceId']}/otp/request",
-            {}, use_token=True, timeout=args.timeout)
-    if status not in (200, 201, 202) or not isinstance(response, dict):
-        code = (response or {}).get("error", {}).get("code") if isinstance(response, dict) else None
-        raise ControllerError(
-            f"OTP request refused (HTTP {status}{', ' + code if code else ''}). "
-            "Check the OTP email is set in the app and email sending is configured.")
-    # Response carries masked email + expiry only, never the code.
-    _print_json(response)
-    return EXIT_OK
+LOGIN_GUIDANCE_ROMAN_URDU = (
+    "PC par PC Agent app mein Gmail + password se login karein, phir "
+    "dobara kahein. Password chat mein kabhi nahi bhejna — password sirf "
+    "app ke andar likhna hai.")
 
 
-def cmd_session_status(args) -> int:
-    config = load_config(config_path(args))
-    direct = _resolve_direct(args, config)
+def _normalize_login(response) -> dict | None:
+    """Accept {login: {...}} (relay/direct) or a flat login object."""
+    if not isinstance(response, dict):
+        return None
+    login = response.get("login") if isinstance(response.get("login"), dict) else response
+    if not isinstance(login, dict) or "loggedIn" not in login:
+        return None
+    return {
+        "loggedIn": login.get("loggedIn") is True,
+        "fresh": login.get("fresh") is True,
+        "maskedEmail": login.get("maskedEmail") or "",
+        "expiresAt": login.get("expiresAt"),
+    }
+
+
+def _fetch_login(args, config: dict,
+                 direct: tuple[str, int] | None) -> tuple[dict, dict]:
+    """Returns (login, raw_response). Raises ControllerError if the login
+    state cannot be read at all (fail closed for the gate)."""
     if direct is not None:
         host, port = direct
-        status, response = http_json("GET", f"http://{host}:{port}/session",
+        status, response = http_json("GET", f"http://{host}:{port}/login-status",
                                      timeout=args.timeout)
     else:
         relay = _relay_base(config, getattr(args, "relay", None))
         status, response = http_json(
-            "GET", f"{relay}/devices/{config['deviceId']}/session",
+            "GET", f"{relay}/devices/{config['deviceId']}/login-status",
             use_token=True, timeout=args.timeout)
-    if status != 200 or not isinstance(response, dict):
-        raise ControllerError(f"session status failed (HTTP {status})")
-    _print_json(response)
-    return EXIT_OK
+    login = _normalize_login(response) if status == 200 else None
+    if login is None:
+        raise ControllerError(
+            f"login halat check nahi ho saki (HTTP {status}). PC aur app "
+            "on hain? " + LOGIN_GUIDANCE_ROMAN_URDU)
+    return login, response
 
 
-def cmd_session_revoke(args) -> int:
+def _require_login(args, config: dict,
+                   direct: tuple[str, int] | None) -> None:
+    login, _ = _fetch_login(args, config, direct)
+    if not login["loggedIn"]:
+        raise LoginRequiredError(login)
+
+
+def cmd_login_status(args) -> int:
     config = load_config(config_path(args))
     direct = _resolve_direct(args, config)
-    if direct is not None:
-        # Direct mode: session lives in the app; revoking is local (STOP /
-        # logout in the app). Report honestly instead of pretending.
-        _print_json({"ok": False, "error": {"code": "local_only"},
-                     "message": "Direct mode mein session PC par app se band karein "
-                                "(STOP ya Session Band button)."})
-        return EXIT_COMMAND_ERROR
-    relay = _relay_base(config, getattr(args, "relay", None))
-    status, response = http_json(
-        "POST", f"{relay}/devices/{config['deviceId']}/session/revoke",
-        {}, use_token=True, timeout=args.timeout)
-    if status != 200 or not isinstance(response, dict):
-        raise ControllerError(f"session revoke failed (HTTP {status})")
-    _print_json(response)
+    login, response = _fetch_login(args, config, direct)
+    out = {"ok": True, "deviceId": config["deviceId"], "login": login}
+    if isinstance(response, dict) and "online" in response:
+        out["online"] = response["online"]
+    if login["loggedIn"]:
+        out["message"] = (
+            "Login hai" + (f" ({login['maskedEmail']})" if login["maskedEmail"] else "")
+            + ("; fresh bhi hai." if login["fresh"] else
+               "; fresh nahi hai — sensitive kaam ke liye app mein dobara "
+               "password likhna par sakta hai."))
+    else:
+        out["message"] = "Login nahi hai. " + LOGIN_GUIDANCE_ROMAN_URDU
+    _print_json(out)
     return EXIT_OK
 
 
@@ -702,8 +729,8 @@ def _add_send_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--approved", action="store_true",
                         help="user approved this sensitive action in chat")
     parser.add_argument("--origin", choices=("chat", "voice"), default="chat",
-                        help="chat (OTP session, sensitive allowed with approval) "
-                             "or voice (normal work only)")
+                        help="chat or voice; both need the Gmail login in "
+                             "the PC app (voice = normal work only)")
     parser.add_argument("--task", default=None,
                         help="user's task description, for the policy pre-check")
     parser.add_argument("--save-screenshot", default=None, metavar="PATH",
@@ -822,7 +849,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=lambda a: cmd_security(
         a, "security.blockIp", {"ip": _validate_ip(a.ip)}))
 
-    def _add_session_options(parser):
+    def _add_login_options(parser):
         parser.add_argument("--direct", action="store_true", help="use loopback HTTP")
         parser.add_argument("--host", default=DEFAULT_DIRECT_HOST)
         parser.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)
@@ -831,7 +858,7 @@ def build_parser() -> argparse.ArgumentParser:
         parser.add_argument("--config", default=None)
 
     # Health: solve problems; 3-alert shutdown only extreme danger. Voice status only;
-    # alert-ack (cancel/confirm shutdown) is chat + verified OTP session.
+    # alert-ack (cancel/confirm shutdown) is chat + app login.
     p = sub.add_parser("health-status",
                        help="health.status: PC health, pending alerts/countdown")
     _add_security_options(p)
@@ -850,25 +877,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("health-repair-approve",
                        help="health.repairApprove: destructive repair ki "
-                            "approval (fresh OTP + --approved lazmi)")
+                            "approval (fresh login + --approved lazmi)")
     _add_security_options(p)
     p.set_defaults(func=lambda a: cmd_typed(a, "health.repairApprove", {}))
 
-    p = sub.add_parser("otp-request",
-                       help="email an OTP to the address set in the app "
-                            "(code is entered only in the app, never in chat)")
-    _add_session_options(p)
-    p.set_defaults(func=cmd_otp_request)
-
-    p = sub.add_parser("session-status",
-                       help="show email-OTP session state (verified/fresh/expiry)")
-    _add_session_options(p)
-    p.set_defaults(func=cmd_session_status)
-
-    p = sub.add_parser("session-revoke",
-                       help="revoke the verified session (relay mode)")
-    _add_session_options(p)
-    p.set_defaults(func=cmd_session_revoke)
+    p = sub.add_parser("login-status",
+                       help="show app login state (loggedIn/fresh/masked "
+                            "email/expiry); login itself is in the PC app "
+                            "only, password never in chat")
+    _add_login_options(p)
+    p.set_defaults(func=cmd_login_status)
 
 
     # Task checkpoints / resume, workspaces, connectors, video pipeline.
@@ -942,7 +960,7 @@ def build_parser() -> argparse.ArgumentParser:
                           "status": a.status}.items() if v is not None}))
 
     p = sub.add_parser("task-resume",
-                       help="task.resume: resume after FRESH OTP (crash/"
+                       help="task.resume: resume after FRESH login (crash/"
                             "restart/decision pause); never repeats done steps")
     _add_typed_options(p)
     p.add_argument("--task-id", required=True)
@@ -964,7 +982,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=lambda a: cmd_typed(a, "task.pause", {
         "taskId": a.task_id, "reason": a.reason or "user_pause"}))
 
-    p = sub.add_parser("task-cancel", help="task.cancel (verified session)")
+    p = sub.add_parser("task-cancel", help="task.cancel (app login lazmi)")
     _add_typed_options(p)
     p.add_argument("--task-id", required=True)
     p.set_defaults(func=lambda a: cmd_typed(a, "task.cancel",
@@ -1162,15 +1180,26 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    # An OTP must never be passed to this CLI / typed in chat. There is no
-    # --otp option by design; refuse it loudly instead of ignoring it.
-    if any(a == "--otp" or a.startswith("--otp=") or a == "--otp-code"
-           or a.startswith("--otp-code=") for a in argv):
+    # A password/OTP must never be passed to this CLI / typed in chat.
+    # There is no such option by design; refuse loudly, never ignore.
+    if any(a in ("--otp", "--otp-code", "--password", "--passwd")
+           or a.startswith(("--otp=", "--otp-code=", "--password=",
+                            "--passwd=")) for a in argv):
         _print_json({
             "ok": False,
-            "error": {"code": "otp_in_chat"},
-            "message": "OTP code chat/command mein kabhi nahi likhna. "
-                       "Code sirf PC par app ki OTP screen mein likhein.",
+            "error": {"code": "password_otp_entry"},
+            "message": "Password/OTP chat/command mein kabhi nahi likhna. "
+                       + LOGIN_GUIDANCE_ROMAN_URDU,
+        })
+        return EXIT_POLICY
+    # Removed email-OTP commands: clear tombstone instead of argparse noise.
+    if argv and argv[0] in ("otp-request", "session-status", "session-revoke"):
+        _print_json({
+            "ok": False,
+            "error": {"code": "otp_removed"},
+            "message": "OTP system khatam ho gaya hai. " +
+                       LOGIN_GUIDANCE_ROMAN_URDU +
+                       " Halat dekhne ke liye: login-status",
         })
         return EXIT_POLICY
     # Accept `direct send ...` as a synonym for `direct ...`.
@@ -1180,6 +1209,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
+    except LoginRequiredError as exc:
+        _print_json({
+            "ok": False,
+            "error": {"code": "login_required"},
+            "login": exc.login,
+            "message": "Login nahi hai, is liye kaam nahi bheja. " +
+                       LOGIN_GUIDANCE_ROMAN_URDU,
+        })
+        return EXIT_POLICY
     except ControllerError as exc:
         _print_json({"ok": False, "error": {"code": "controller_error",
                                             "message": str(exc)}})

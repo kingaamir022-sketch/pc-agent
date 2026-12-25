@@ -8,8 +8,8 @@ namespace PcAgent.Core;
 /// <summary>
 /// Durable task checkpoints (user resume rule, 2026-12-24): if the user is
 /// unavailable for ~1 hour mid-task, the verified session expires, the task
-/// is safely paused at the current step, and after a NEW email OTP is
-/// verified work resumes exactly where it stopped — completed steps are
+/// is safely paused at the current step, and after a fresh Gmail
+/// login in the app work resumes exactly where it stopped — completed steps are
 /// never re-executed.
 ///
 /// Storage: one JSON document per store, written atomically. On Windows the
@@ -192,7 +192,7 @@ public sealed class TaskRecord
     [JsonPropertyName("resumedAtUtc")] public string? ResumedAtUtc { get; set; }
     /// <summary>Authorization scope recorded at task start (user correction
     /// 2026-12-24): an already-started, already-approved task runs to
-    /// completion inside this scope even if the OTP session expires.
+    /// completion inside this scope even if the login session expires.
     /// Expiry blocks only NEW tasks/commands and NEW sensitive approvals.</summary>
     [JsonPropertyName("approvedStepIndexes")] public List<int> ApprovedStepIndexes { get; set; } = new();
     [JsonPropertyName("approvedSensitive")] public bool ApprovedSensitive { get; set; }
@@ -313,7 +313,7 @@ public sealed class TaskCheckpointManager
             CurrentStepIndex = 0,
             Paths = CleanPaths(paths),
             // Scope = every step approved at start. Steps added later or
-            // sensitive/cost beyond this need fresh OTP + approval.
+            // sensitive/cost beyond this need fresh login + approval.
             ApprovedStepIndexes = cleanSteps.Select(s => s.Index).ToList(),
             ApprovedSensitive = approvedSensitive,
             ApprovedCostCredits = Math.Max(0, approvedCostCredits),
@@ -405,7 +405,7 @@ public sealed class TaskCheckpointManager
             if (task.Status == TaskStatuses.Paused)
             {
                 // Checkpointing a paused task keeps it paused; only an
-                // explicit resume (fresh OTP) reactivates it.
+                // explicit resume (fresh login) reactivates it.
             }
             else task.Status = TaskStatuses.Active;
             Touch(task, now);
@@ -553,7 +553,7 @@ public sealed class TaskCheckpointManager
         Touch(task, now);
     }
 
-    /// <summary>Mark resumed (dispatcher has already enforced fresh OTP /
+    /// <summary>Mark resumed (dispatcher has already enforced fresh login /
     /// voice rules). Returns the task so the caller can build the resume
     /// payload with a mandatory state re-check.</summary>
     public TaskRecord MarkResumed(string taskId)
@@ -639,8 +639,8 @@ public sealed class TaskCheckpointManager
 
     /// <summary>
     /// Is this command inside the task's already-approved scope? Used when
-    /// the OTP session has expired: in-scope work on a running task
-    /// continues to completion; anything outside pauses for fresh OTP +
+    /// the login session has expired: in-scope work on a running task
+    /// continues to completion; anything outside pauses for fresh login +
     /// approval. Returns null when in scope, else the reason.
     /// </summary>
     public static string? ScopeViolation(TaskRecord task, CommandObj command)
@@ -669,7 +669,7 @@ public sealed class TaskCheckpointManager
     /// Crash / app restart / PC restart / power-loss recovery: any task
     /// still marked active at startup was interrupted. Pause it; a begun
     /// step becomes 'uncertain' (verify on resume, never blindly repeat).
-    /// Resume then needs a fresh OTP (chat) per the resume rule.
+    /// Resume then needs a fresh login per the resume rule.
     /// </summary>
     public List<TaskRecord> RecoverInterrupted()
     {
@@ -687,7 +687,7 @@ public sealed class TaskCheckpointManager
         foreach (var task in recovered)
             Log("task_recovered_paused",
                 $"Restart ke baad ruka kaam mila: {task.Title} — step " +
-                $"{task.CurrentStepIndex + 1} se resume hoga (naya OTP lazmi).");
+                $"{task.CurrentStepIndex + 1} se resume hoga (fresh login lazmi).");
         return recovered;
     }
 

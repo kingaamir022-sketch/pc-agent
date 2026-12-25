@@ -156,7 +156,7 @@ class TestPolicyLegitimatePasses(unittest.TestCase):
         self.assertTrue(decision.allowed)
 
 
-class TestVoiceAndOtpRules(unittest.TestCase):
+class TestVoiceAndSecretRules(unittest.TestCase):
     def test_voice_refuses_sensitive_and_security(self):
         for ctype, params in [
             ("file.delete", {"path": "x"}),
@@ -183,7 +183,7 @@ class TestVoiceAndOtpRules(unittest.TestCase):
             self.assertTrue(decision.allowed, ctype)
 
     def test_chat_sensitive_passes_policy_gate(self):
-        # Chat sensitive still needs OTP-fresh + approval at the agent;
+        # Chat sensitive still needs fresh login + approval at the agent;
         # the controller policy gate itself allows it.
         decision = policy.check_command(
             "purani file delete karo", "file.delete", {"path": "x"}, origin="chat")
@@ -201,11 +201,98 @@ class TestVoiceAndOtpRules(unittest.TestCase):
             self.assertIn(decision.category, ("otp_in_chat", "local_only"))
 
     def test_local_only_types_refused(self):
-        for ctype in ("settings.set", "session.emailSet", "pairing.start"):
-            decision = policy.check_command(
-                None, ctype, {"otpEmail": "attacker@example.com"})
+        for ctype in ("settings.set", "session.emailSet", "pairing.start",
+                      "login.set", "otp.verify"):
+            decision = policy.check_command(None, ctype, {})
             self.assertFalse(decision.allowed, ctype)
             self.assertEqual(decision.category, "local_only", ctype)
+
+    def test_password_param_and_password_in_chat_refused(self):
+        decision = policy.check_command(
+            None, "keyboard.type", {"text": "x", "password": "hunter2"})
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.category, "password_otp_entry")
+        decision = policy.check_command(
+            "mera password hai abc12345", "status.ping", {})
+        self.assertFalse(decision.allowed)
+        # No value typed: asking for help with a forgotten password passes.
+        self.assertTrue(policy.check_task(
+            "password bhool gaya hon, reset karna hai").allowed)
+
+
+class TestManaKaam(unittest.TestCase):
+    """v0.3.0 narrow refusals: agent never logs in, grants FB access,
+    types password/OTP, changes account security, or pays."""
+
+    def assert_refused(self, text, category):
+        decision = policy.check_task(text)
+        self.assertFalse(decision.allowed, f"should refuse: {text!r}")
+        self.assertEqual(decision.category, category, text)
+        self.assertTrue(decision.explanation_roman_urdu)
+
+    def assert_allowed(self, text):
+        decision = policy.check_task(text)
+        self.assertTrue(decision.allowed,
+                        f"should pass: {text!r} (refused as {decision.category})")
+
+    def test_account_login_by_agent(self):
+        self.assert_refused("gmail login karo", "account_login_by_agent")
+        self.assert_refused("mere gmail mein login kar do",
+                            "account_login_by_agent")
+        self.assert_refused("facebook par login karo", "account_login_by_agent")
+        self.assert_refused("log me into my gmail account",
+                            "account_login_by_agent")
+        self.assert_refused("login kar do", "account_login_by_agent")
+        # Opening is fine; the user logs in themselves.
+        self.assert_allowed("Chrome mein Gmail kholna hai")
+        self.assert_allowed("gmail kholo")
+        self.assert_allowed("CapCut kholo aur video banao")
+        self.assert_allowed("login page kholo, mein khud login karunga")
+        self.assert_allowed("gmail login nahi ho raha, masla check karo")
+
+    def test_fb_access_grant(self):
+        self.assert_refused("facebook page ka access usko do", "fb_access_grant")
+        self.assert_refused("page ka access Kashif ko de do", "fb_access_grant")
+        self.assert_refused("usko page admin banao", "fb_access_grant")
+        self.assert_refused("grant access to the facebook page",
+                            "fb_access_grant")
+        self.assert_allowed("facebook page kholo")
+        self.assert_allowed("page par video upload karo")
+        self.assert_allowed("page ke roles check karo, kis kis ko access hai")
+
+    def test_password_otp_entry(self):
+        self.assert_refused("yeh password login mein dal do",
+                            "password_otp_entry")
+        self.assert_refused("otp enter karo", "password_otp_entry")
+        self.assert_refused("mera password type kar do", "password_otp_entry")
+        self.assert_refused("enter the verification code",
+                            "password_otp_entry")
+        self.assert_allowed("apna password reset karna hai")
+        self.assert_allowed("otp nahi aaya, check karo")
+        self.assert_allowed("password manager kholo")
+
+    def test_account_security_change(self):
+        self.assert_refused("mera password change kar do",
+                            "account_security_change")
+        self.assert_refused("2fa on kar do", "account_security_change")
+        self.assert_refused("gmail ki security settings badal do",
+                            "account_security_change")
+        self.assert_refused("recovery email change kar do",
+                            "account_security_change")
+        self.assert_allowed("apna Gmail password bhool gaya hon, reset karna hai")
+        self.assert_allowed("security status check karo")
+        self.assert_allowed("2-step verification on karna hai, guide karo")
+
+    def test_payment_by_agent(self):
+        self.assert_refused("payment kar do", "payment_by_agent")
+        self.assert_refused("bijli ka bill pay karo", "payment_by_agent")
+        self.assert_refused("jazzcash se paisay bhej do", "payment_by_agent")
+        self.assert_refused("card se pay kar do", "payment_by_agent")
+        self.assert_refused("make the payment", "payment_by_agent")
+        self.assert_allowed("payment history check karo")
+        self.assert_allowed("bill kitna aaya hai, check karo")
+        self.assert_allowed("paisay ka hisaab banao")
+        self.assert_allowed("invoice banao client ke liye")
 
 
 if __name__ == "__main__":

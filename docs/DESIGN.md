@@ -113,3 +113,40 @@ Sirf ek page ki jhalak se baaki pages saada lage, is liye:
   verify ki gayi (koi kata text/tofu/overlap nahi).
 - Tests: C# 108/108 (+1 hero test), controller 75/75, relay 60/60,
   app build 0 warnings.
+
+## v0.3.0 — Gmail+password Login, naya logo, recent kaam (2026-12-24)
+OTP/SMTP khatam. Sidebar design bilkul waisa hi hai jo user ko pasand
+tha; sirf "OTP Session" ki jagah **Login** (person+teer icon) aaya hai.
+- **Login page** (`03-login.png`): setup na ho to Gmail + password +
+  dobara password setup form; setup ho aur login na ho to Gmail+password
+  login form (ghalat koshishon par lockout message + baqi waqt, button
+  band); login ho to halat tile (masked Gmail, baqi waqt), Logout,
+  "Password badlein" section. Password boxes masked, "Dikhayen" toggle.
+  "Password bhool gaye?" reset sakht laal warning + confirm checkbox +
+  confirm dialog ke saath: purana login khatam, naya setup hoga, chat
+  se reset kabhi nahi hota. Password sirf is PC par app UI mein likha
+  jata hai; relay/loopback/chat ko sirf login halat jati hai
+  (loggedIn/fresh/maskedEmail/expiry), password/hash kabhi nahi.
+- **Chips:** "OTP session khula/band" ki jagah **"Login hai / Login
+  nahi"** (header + Home hero).
+- **Home:** login na ho to numaya amber banner "Pehle Login page se
+  Gmail+password login karein, phir kaam hoga" + Login page button.
+  "Abhi kya ho raha hai" ab numaya **"Haal hi mein kiye gaye kaam"**
+  hai: aakhri 10 kaam, sab se naya upar, saade alfaaz, waqt, kamyab
+  hara / nakaam laal. Activity Log page barqarar hai.
+- **Settings:** SMTP card hata diya (Connection/Permission/Startup/Save).
+- **STOP:** halat settings mein save hoti hai — restart/update ke baad
+  bhi STOP rahega, khud ON kabhi nahi hoga. STOP par login logout +
+  chal raha kaam pause.
+- **Logo:** 5 premium options `docs/logo-options/` mein hain
+  (1: orb + "A", 2: robot sar, 3: shield + bijli, 4: glass AI orb +
+  orbit rings, 5: sunehra "A"). **User ne option 4 chuna hai**
+  (2026-12-24). `Logo.cs` vector drawing usi style mein hai (glass
+  orb, safed core, do orbit rings, cyan/banafshi node); Assets
+  `pc-agent.ico` (16/24/32/48/64/128/256) aur PNGs
+  (16/32/48/64/128/256/512/logo 1024) option-4 se regenerate hue,
+  installer icon path waisa hi hai.
+- **Mockups:** 9 tasveerein regenerate (`docs/make-mockups.py`),
+  `03-otp.png` ki jagah `03-login.png`, Home par recent kaam + naya
+  logo, Settings mein SMTP nahi. Khud dekh kar verify: koi kata
+  text/tofu/overlap nahi.

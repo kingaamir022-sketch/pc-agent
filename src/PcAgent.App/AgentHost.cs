@@ -19,7 +19,10 @@ public sealed class AgentHost : IDisposable
     public string DeviceId => Identity.DeviceId;
     public bool IsPaired => _sharedSecret is not null;
     public string? DeviceToken { get; private set; }
-    public EmergencyStopState Stop { get; } = new();
+    /// <summary>STOP halat settings mein save hoti hai: restart/update ke
+    /// baad bhi STOP rahega, khud ON kabhi nahi hoga. Dobara ON sirf
+    /// is PC par app se (local UI).</summary>
+    public EmergencyStopState Stop { get; }
     public SecurityMonitor Security { get; }
     public ActivityLog ActivityLog { get; }
     public CommandDispatcher Dispatcher { get; }
@@ -28,11 +31,12 @@ public sealed class AgentHost : IDisposable
     public LoopbackServer Loopback { get; }
     public UpdateChecker UpdateChecker { get; } = new();
     public PairingSession Pairing { get; } = new();
-    /// <summary>Email-OTP verified session (chat gate). Starts unverified.</summary>
-    public OtpSessionState OtpSession { get; } = new();
-    /// <summary>Direct-mode OTP service (owner SMTP). Relay mode verifies
-    /// through the relay instead; both enforce the same rules.</summary>
-    public OtpService Otp { get; }
+    /// <summary>Gmail+password login session (chat gate). Starts logged
+    /// out; login sirf is PC par app UI se hota hai.</summary>
+    public LoginSessionState LoginSession { get; } = new();
+    /// <summary>Local login service: credential DPAPI-protected login.bin
+    /// mein (hash+salt, password kabhi save nahi hota).</summary>
+    public LoginService Login { get; }
     /// <summary>Durable task checkpoints (DPAPI-protected at rest).</summary>
     public TaskCheckpointManager Tasks { get; }
     public WorkspaceManager Workspaces { get; }
@@ -43,9 +47,10 @@ public sealed class AgentHost : IDisposable
     /// proactive/approvals). Brain stays in Muse via relay.</summary>
     public ShellManager Shell { get; }
     private readonly CancellationTokenSource _healthLoopCts = new();
-    /// <summary>Last OTP status line for the UI (never contains a code).</summary>
-    public string OtpStatusText { get; private set; } =
-        "OTP session band hai. Chat ka kaam OTP verify ke baad shuru hoga.";
+    /// <summary>Last login status line for the UI (password kabhi nahi).</summary>
+    public string LoginStatusText { get; private set; } =
+        "Login nahi hai. Chat ka kaam Login page se Gmail+password " +
+        "login ke baad shuru hoga.";
 
     private byte[]? _sharedSecret;
     private readonly EnvelopeProcessor _envelopeProcessor;
@@ -57,7 +62,6 @@ public sealed class AgentHost : IDisposable
     private string SecretPath => Path.Combine(DataDir, "shared-secret.bin");
     private string TokenPath => Path.Combine(DataDir, "device-token.bin");
     private string RsaPath => Path.Combine(DataDir, "device-rsa.bin");
-    private string SmtpPasswordPath => Path.Combine(DataDir, "smtp-password.bin");
 
     public AgentHost()
     {
@@ -70,6 +74,14 @@ public sealed class AgentHost : IDisposable
         if (string.IsNullOrWhiteSpace(Settings.DeviceName))
             Settings.DeviceName = Environment.MachineName;
         Settings.Save(SettingsPath);
+        // STOP restart/update ke baad bhi barqarar: halat settings se
+        // aati hai aur har tabdeeli wahin save hoti hai.
+        Stop = new EmergencyStopState(Settings.EmergencyStopped,
+            persist: v =>
+            {
+                Settings.EmergencyStopped = v;
+                Settings.Save(SettingsPath);
+            });
 
         Identity = LoadOrCreateIdentity(Settings.DeviceId);
         var secret = DpapiStore.LoadProtected(SecretPath);
@@ -81,14 +93,16 @@ public sealed class AgentHost : IDisposable
         ActivityLog = new ActivityLog(Path.Combine(DataDir, "activity.jsonl"));
         Security = new SecurityMonitor(
             new SecurityLog(Path.Combine(DataDir, "security.jsonl")));
-        var smtpSender = new SmtpEmailSender(() => Settings, LoadSmtpPassword);
-        Otp = new OtpService(
-            smtpSender,
-            () => Settings.OtpEmail,
-            OtpSession,
-            logEvent: (evt, detail) =>
-                Security.Record(evt, evt.Contains("fail") || evt.Contains("burned")
-                    ? "medium" : "info", null, null, detail));
+        Login = new LoginService(
+            new ProtectedJsonStore<LoginCredentialDocument>(
+                Path.Combine(DataDir, "login.bin"),
+                DpapiStore.Protect, DpapiStore.Unprotect),
+            LoginSession,
+            () => DateTimeOffset.UtcNow,
+            (evt, detail) =>
+                Security.Record(evt, evt.Contains("fail") ||
+                    evt.Contains("lock") ? "medium" : "info",
+                    null, null, detail));
         Tasks = new TaskCheckpointManager(
             new ProtectedJsonStore<TaskStoreDocument>(
                 Path.Combine(DataDir, "tasks.bin"),
@@ -124,20 +138,21 @@ public sealed class AgentHost : IDisposable
             IsPaired = () => IsPaired,
             DeviceName = Settings.DeviceName,
             Stop = Stop,
-            Session = OtpSession,
+            Session = LoginSession,
             Log = ActivityLog,
             Security = Security,
             EvidenceDirectory = Path.Combine(DataDir, "evidence"),
         };
+        // Health alert email band hai (SMTP hata diya gaya): email null.
         Health = CommandDispatcher.CreateDefaultHealth(dispatcherOptions,
-            email: smtpSender,
+            email: null,
             stateStore: new ProtectedJsonStore<HealthStateDocument>(
                 Path.Combine(DataDir, "health.bin"),
                 DpapiStore.Protect, DpapiStore.Unprotect));
         dispatcherOptions.Health = Health;
         Dispatcher = new CommandDispatcher(dispatcherOptions);
         // Crash/restart recovery: interrupted active tasks pause at their
-        // checkpoint; resume needs a fresh OTP. (Session expiry alone
+        // checkpoint; resume needs a fresh login. (Session expiry alone
         // never pauses a running approved task.)
         Tasks.RecoverInterrupted();
         _envelopeProcessor = new EnvelopeProcessor(
@@ -146,13 +161,19 @@ public sealed class AgentHost : IDisposable
         Loopback = new LoopbackServer(this);
         Stop.Changed += stopped =>
         {
-            // Emergency STOP halts immediately, pauses running tasks at the
-            // current step, and kills any verified OTP session.
+            // Emergency STOP halts immediately, pauses running tasks at
+            // the current step, and logs the login session out. STOP
+            // settings mein save ho chuka hota hai (persist callback),
+            // is liye restart/update ke baad bhi STOP hi rahega.
             if (stopped)
             {
                 Tasks.PauseActive("emergency_stop");
-                RevokeOtpSessionLocal("STOP dabane par OTP session band kar diya gaya.");
+                Login.Logout("STOP dabane par login band kar diya gaya.");
+                LoginStatusText =
+                    "STOP mode hai. Dobara ON karke Login page se " +
+                    "phir login karein.";
             }
+            SendLoginStatusToRelay();
             StateChanged?.Invoke();
         };
     }
@@ -176,7 +197,7 @@ public sealed class AgentHost : IDisposable
         // Boot rule: agent auto-starts on boot/login (default ON) and
         // re-checks PC health FIRST. Still critical = alert + resume
         // blocked; safe = shutdown reason + paused tasks shown, resume
-        // after fresh OTP at the exact step.
+        // after fresh login at the exact step.
         ApplyStartWithWindows(Settings.StartWithWindows);
         _ = BootCheckThenStartAsync();
     }
@@ -378,7 +399,8 @@ public sealed class AgentHost : IDisposable
         try { File.Delete(TokenPath); } catch { }
         Pairing.Unpair();
         Tasks.PauseActive("unpair");
-        Otp.RevokeSession("Unpair par OTP session band kar diya gaya.");
+        Login.Logout("Unpair par login band kar diya gaya.");
+        LoginStatusText = "Login nahi hai (unpair ho gaya).";
         Relay.Stop();
         Security.Record("unpaired", "info", null, null, "User ne app se unpair kiya.");
         StateChanged?.Invoke();
@@ -423,115 +445,103 @@ public sealed class AgentHost : IDisposable
         catch { return null; }
     }
 
-    // ---------------- email OTP session ----------------
-    // OTP email is set ONLY here (local UI). Verification is ONLY here
-    // (local UI). No remote command can read/change the email or verify.
+    // ---------------- Gmail+password login (local only) ----------------
+    // Setup/login/logout/reset/password-change SIRF is PC par app UI se.
+    // Password/hash relay, loopback, chat ya log mein kabhi nahi jata;
+    // relay ko sirf login halat (loggedIn/fresh/maskedEmail/expiry) jati hai.
 
-    private string? LoadSmtpPassword()
+    /// <summary>Login snapshot ke fields (Snapshot() se parhay hue).</summary>
+    public (bool LoggedIn, bool Fresh, string MaskedEmail, long RemainingSec)
+        LoginSnapshot()
     {
-        var bytes = DpapiStore.LoadProtected(SmtpPasswordPath);
-        return bytes is null ? null : System.Text.Encoding.UTF8.GetString(bytes);
-    }
-
-    public void SaveSmtpPasswordLocal(string password)
-    {
-        if (string.IsNullOrEmpty(password))
+        try
         {
-            try { File.Delete(SmtpPasswordPath); } catch { }
-            return;
+            using var doc = JsonDocument.Parse(
+                JsonSerializer.Serialize(LoginSession.Snapshot(), JsonUtil.Options));
+            var r = doc.RootElement;
+            bool B(string n) => r.TryGetProperty(n, out var v) &&
+                v.ValueKind == JsonValueKind.True;
+            string S(string n) => r.TryGetProperty(n, out var v)
+                ? v.GetString() ?? "" : "";
+            long L(string n) => r.TryGetProperty(n, out var v) &&
+                v.ValueKind == JsonValueKind.Number ? v.GetInt64() : 0;
+            var masked = S("maskedEmail");
+            if (masked.Length == 0) masked = Login.MaskedEmail ?? "";
+            return (B("loggedIn"), B("fresh"), masked, L("remainingSec"));
         }
-        DpapiStore.SaveProtected(SmtpPasswordPath,
-            System.Text.Encoding.UTF8.GetBytes(password));
-    }
-
-    /// <summary>Local UI only: set/change the one OTP email address.</summary>
-    public string SaveOtpEmailLocal(string email)
-    {
-        var clean = EmailUtil.Normalize(email);
-        if (clean.Length > 0 && !EmailUtil.IsValid(clean))
-            return "Email theek nahi lag rahi. Sahi email likh kar save karein.";
-        Settings.OtpEmail = clean;
-        Settings.Save(SettingsPath);
-        // Any old session was verified against the old address: kill it.
-        RevokeOtpSessionLocal("OTP email badalne par purana session band kar diya gaya.");
-        Relay.RegisterOtpEmail();
-        Security.Record("otp_email_registered", "info", null, null,
-            clean.Length == 0
-                ? "OTP email hata diya gaya (app se)."
-                : "OTP email app se set hua: " + EmailUtil.Mask(clean));
-        OtpStatusText = clean.Length == 0
-            ? "OTP email set nahi hai. Chat ka kaam band rahega."
-            : "OTP email save ho gayi: " + EmailUtil.Mask(clean);
-        StateChanged?.Invoke();
-        return OtpStatusText;
-    }
-
-    /// <summary>Ask for an OTP email (relay provider, else owner SMTP).</summary>
-    public async Task<string> RequestOtpAsync()
-    {
-        if (Relay.IsConnected)
+        catch
         {
-            Relay.RequestOtp();
-            OtpStatusText = "OTP manga hai, email check karein...";
-            StateChanged?.Invoke();
-            return OtpStatusText;
+            return (LoginSession.IsLoggedIn(), LoginSession.IsFresh(),
+                Login.MaskedEmail ?? "", 0);
         }
-        var result = await Otp.IssueAsync();
-        OtpStatusText = result.Message;
-        StateChanged?.Invoke();
-        return OtpStatusText;
     }
 
-    /// <summary>Local UI only: verify the code the user read from email.</summary>
-    public string VerifyOtpLocal(string code)
+    /// <summary>Relay ko sirf login halat bhejo (password/hash kabhi nahi).</summary>
+    public void SendLoginStatusToRelay()
     {
-        if (Relay.IsConnected)
+        var (loggedIn, fresh, masked, remainingSec) = LoginSnapshot();
+        var expiresAtMs = loggedIn && remainingSec > 0
+            ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() +
+              remainingSec * 1000
+            : 0;
+        Relay.SendLoginStatus(loggedIn, fresh, masked, expiresAtMs);
+    }
+
+    private string ApplyLoginResult(LoginResult result, string? email = null,
+        bool clearEmail = false)
+    {
+        LoginStatusText = result.Message;
+        if (result.Ok)
         {
-            Relay.VerifyOtp(code);
-            OtpStatusText = "Code check ho raha hai...";
-            StateChanged?.Invoke();
-            return OtpStatusText;
+            if (clearEmail)
+            {
+                Settings.LoginEmail = "";
+                Settings.Save(SettingsPath);
+            }
+            else if (!string.IsNullOrWhiteSpace(email))
+            {
+                Settings.LoginEmail = EmailUtil.Normalize(email);
+                Settings.Save(SettingsPath);
+            }
+            SendLoginStatusToRelay();
         }
-        var result = Otp.VerifyLocal(code);
-        OtpStatusText = result.Message;
         StateChanged?.Invoke();
-        return OtpStatusText;
+        return LoginStatusText;
     }
 
-    /// <summary>Relay confirmed a verified session; mirror it locally.</summary>
-    public void ApplyRelayOtpSession(string? sessionId, DateTimeOffset verifiedAt,
-        DateTimeOffset expiresAt, DateTimeOffset freshUntil, string maskedEmail)
-    {
-        OtpSession.MarkVerified(sessionId ?? Guid.NewGuid().ToString(),
-            verifiedAt, expiresAt, freshUntil, maskedEmail);
-        OtpStatusText = "OTP theek hai ✔ Chat session 30 minute ke liye khul gaya hai.";
-        Security.Record("otp_verified", "info", null, null,
-            "OTP verify ho gaya (relay); chat session khul gaya.");
-        StateChanged?.Invoke();
-    }
+    /// <summary>Local UI only: pehli dafa Gmail+password set karo.</summary>
+    public string SetupLoginLocal(string email, string password, string confirm) =>
+        ApplyLoginResult(Login.SetupLocal(email, password, confirm), email);
 
-    public void OnRelayOtpMessage(string statusText, bool isError)
-    {
-        OtpStatusText = statusText;
-        Security.Record(isError ? "otp_verify_failed" : "otp_issued",
-            isError ? "medium" : "info", null, null, statusText);
-        StateChanged?.Invoke();
-    }
+    /// <summary>Local UI only: Gmail+password se login.</summary>
+    public string LoginLocal(string email, string password) =>
+        ApplyLoginResult(Login.LoginLocal(email, password), email);
 
-    /// <summary>Logout/STOP: kill the session locally and at the relay.</summary>
-    public void RevokeOtpSessionLocal(string reason)
+    /// <summary>Local UI only: logout (chal raha kaam pause ho jayega).</summary>
+    public string LogoutLocal(string reason =
+        "User ne app se logout kiya.")
     {
-        // Explicit logout/STOP/email-change pauses running tasks.
-        // Natural session expiry does NOT pause an approved running task:
-        // it completes inside its scope (user correction 2026-12-24).
         Tasks.PauseActive("session_revoked");
-        bool wasVerified = OtpSession.IsVerified();
-        Otp.RevokeSession(reason);
-        Relay.RevokeOtpSession();
-        if (wasVerified)
-            OtpStatusText = "OTP session band kar diya gaya hai.";
+        Login.Logout(reason); // Core: void
+        LoginStatusText =
+            "Logout ho gaya. Chat ka kaam dobara login ke baad hoga.";
+        SendLoginStatusToRelay();
         StateChanged?.Invoke();
+        return LoginStatusText;
     }
+
+    /// <summary>Local UI only: password bhool gaye to purana login
+    /// khatam karke naya setup. Chat se reset kabhi nahi hota.</summary>
+    public string ResetLoginLocal()
+    {
+        Tasks.PauseActive("session_revoked");
+        return ApplyLoginResult(Login.ResetLocal(), clearEmail: true);
+    }
+
+    /// <summary>Local UI only: maujooda password de kar naya password.</summary>
+    public string ChangePasswordLocal(string current, string next,
+        string confirm) =>
+        ApplyLoginResult(Login.ChangePasswordLocal(current, next, confirm));
 
     // ---------------- settings / startup / update ----------------
 

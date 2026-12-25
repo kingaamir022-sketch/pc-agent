@@ -13,6 +13,7 @@ test('relay free-tier guardrails stay bounded', () => {
   assert.ok(LIMITS.maxPendingPerDevice <= 20);
   assert.ok(LIMITS.maxResultsPerDevice <= 100);
   assert.ok(LIMITS.pairingCreatePerMinute <= 10);
-  assert.ok(LIMITS.otpMaxIssuesPerHour <= 5);
+  // No email-OTP limits remain: login is in-app, relay sends no email.
+  assert.ok(!Object.keys(LIMITS).some((k) => /otp|email/i.test(k)));
   assert.ok(LIMITS.maxMessageBytes <= 12 * 1024 * 1024);
 });

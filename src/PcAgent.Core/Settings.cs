@@ -17,10 +17,18 @@ public sealed class AgentSettings
     [JsonPropertyName("deviceId")] public string DeviceId { get; set; } = "";
     [JsonPropertyName("deviceName")] public string DeviceName { get; set; } = "";
     [JsonPropertyName("controllerName")] public string ControllerName { get; set; } = "";
-    /// <summary>The ONE email OTP codes are sent to. Set/change ONLY locally
-    /// in the app UI; no remote command can read or change it.</summary>
+    /// <summary>Emergency STOP persisted across restarts (user rule
+    /// 2026-12-24): STOP stays ON after app/PC restart until the user
+    /// turns it back ON locally in the app — never auto-ON.</summary>
+    [JsonPropertyName("emergencyStopped")] public bool EmergencyStopped { get; set; }
+    /// <summary>The Gmail address used for app login. Set ONLY locally
+    /// in the app UI; no remote command can read or change it. The login
+    /// password/hash is NOT here (DPAPI credential file in the app).</summary>
+    [JsonPropertyName("loginEmail")] public string LoginEmail { get; set; } = "";
+    /// <summary>Legacy OTP-era email, kept only so old settings files
+    /// migrate: Normalize moves it into LoginEmail and clears it.</summary>
     [JsonPropertyName("otpEmail")] public string OtpEmail { get; set; } = "";
-    /// <summary>Optional owner-SMTP for direct-mode OTP email. The SMTP
+    /// <summary>Optional owner-SMTP for health-alert email. The SMTP
     /// password is NOT here (DPAPI file in the app).</summary>
     [JsonPropertyName("smtpHost")] public string SmtpHost { get; set; } = "";
     [JsonPropertyName("smtpPort")] public int SmtpPort { get; set; } = 587;
@@ -67,7 +75,15 @@ public sealed class AgentSettings
         PermissionMode = NormalizedPermissionMode;
         RelayUrl = (RelayUrl ?? "").Trim().TrimEnd('/');
         DeviceName = (DeviceName ?? "").Trim();
+        LoginEmail = EmailUtil.Normalize(LoginEmail);
         OtpEmail = EmailUtil.Normalize(OtpEmail);
+        // Migrate old OTP-era settings: the OTP email becomes the login
+        // email once, then the legacy field is cleared.
+        if (string.IsNullOrEmpty(LoginEmail) && EmailUtil.IsValid(OtpEmail))
+        {
+            LoginEmail = OtpEmail;
+            OtpEmail = "";
+        }
         SmtpHost = (SmtpHost ?? "").Trim();
         SmtpFrom = EmailUtil.Normalize(SmtpFrom);
         SmtpUsername = (SmtpUsername ?? "").Trim();

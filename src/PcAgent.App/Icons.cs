@@ -56,11 +56,15 @@ internal static class Icons
                 Line(6, 12.5f, 6, 16.5f);
                 Line(14, 3.5f, 14, 7.5f);
                 break;
-            case "otp": // key
-                Circle(7, 13, 3.4f);
-                Line(9.6f, 10.4f, 16.5f, 3.5f);
-                Line(13.5f, 6.5f, 16, 9);
-                Line(11, 9, 13, 11);
+            case "login": // person + andar aata teer
+                Circle(7.5f, 6.5f, 3f);
+                using (var path = new GraphicsPath())
+                {
+                    path.AddArc(X(2.2f), Y(11.5f), 10.6f * s, 7.5f * s, 180, 180);
+                    g.DrawPath(pen, path);
+                }
+                Line(12.5f, 10, 17.5f, 10);
+                Lines((15.2f, 7.6f), (17.6f, 10), (15.2f, 12.4f));
                 break;
             case "health": // heart + pulse
                 using (var path = new GraphicsPath())

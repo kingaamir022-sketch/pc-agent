@@ -30,6 +30,17 @@ monitoring module (defensive only — no hack-back, ever).
 
 ## Data
 
-`%AppData%\PcAgent\`: `settings.json` (no secrets), DPAPI-protected
-`shared-secret.bin` / `device-token.bin` / `device-rsa.bin`,
+`%AppData%\PcAgent\`: `settings.json` (no secrets; STOP halat +
+login Gmail yahin save hotay hain taake restart/update ke baad bhi
+STOP barqarar rahe), DPAPI-protected `shared-secret.bin` /
+`device-token.bin` / `device-rsa.bin` / `login.bin` (Gmail+password
+login ka salt+hash, password kabhi save nahi hota),
 `activity.jsonl`, `security.jsonl`, `evidence\` zips.
+
+## Login (v0.3.0, OTP/SMTP khatam)
+
+Gmail+password login sirf is PC par app ki Login page se hota hai
+(setup/login/logout/password-change/reset sab local UI). Relay aur
+loopback ko sirf login halat jati hai (`login_status` /
+`GET /login-status`: loggedIn/fresh/maskedEmail/expiry) — password
+ya hash kabhi nahi. `POST /login*` loopback par refused hai.

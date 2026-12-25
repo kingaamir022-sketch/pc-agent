@@ -95,7 +95,7 @@ public static class UiLayout
     {
         ("home", "PC ki halat, jaldi kaam aur abhi kya ho raha hai"),
         ("pairing", "Sirf aap ka Muse is PC se jurega"),
-        ("otp", "Chat ka kaam email code verify ke baad shuru hoga"),
+        ("otp", "Kaam app mein Gmail+password login ke baad shuru hoga"),
         ("health", "Masla solve hoga, PC sirf bohat bade khatray par band hoga"),
         ("security", "Firewall, Defender aur hamlay ke saboot"),
         ("kaam", "Ruka kaam, workspaces aur juri hui platforms"),
@@ -133,14 +133,18 @@ public static class UiLayout
         ("code", "Code", "clock"),
     };
 
-    /// <summary>OTP page status tiles: (id, label, icon).</summary>
-    public static readonly (string Id, string Label, string Icon)[] OtpTiles =
+    /// <summary>Login page status tiles: (id, label, icon). Section id
+    /// stays "otp" for app compatibility; labels are login words.</summary>
+    public static readonly (string Id, string Label, string Icon)[] LoginTiles =
     {
-        ("session", "Session", "otp"),
+        ("session", "Login session", "otp"),
         ("baqi", "Baqi waqt", "clock"),
-        ("email", "Email", "mail"),
-        ("code", "Code", "security"),
+        ("email", "Gmail", "mail"),
+        ("code", "Hifazat", "security"),
     };
+
+    /// <summary>Pre-login name of LoginTiles, kept for app callers.</summary>
+    public static (string Id, string Label, string Icon)[] OtpTiles => LoginTiles;
 
     /// <summary>Activity Log filter chips: (id, label).</summary>
     public static readonly (string Id, string Label)[] LogFilters =
@@ -198,7 +202,7 @@ public static class UiLayout
     {
         ("home", "Home"),
         ("pairing", "Pairing"),
-        ("otp", "OTP Session"),
+        ("otp", "Gmail Login"),
         ("health", "PC Health"),
         ("security", "Security"),
         ("kaam", "Kaam / Workspaces"),
@@ -293,6 +297,9 @@ public static class PlainActivity
             "security.events" => "Security alerts dekhe",
             "security.evidenceExport" => "Saboot export kiya",
             "health.status" => "PC health check ki",
+            "health.repairApprove" => "PC repair ki approval di",
+            _ when type.StartsWith("login.") => "Gmail login ka kaam kiya",
+            _ when type.StartsWith("security.") => "Security ka kaam kiya",
             "health.alertAck" => "Health alert ka jawab diya",
             "task.create" => "Naya kaam shuru kiya",
             "task.checkpoint" => "Kaam ki progress save ki",

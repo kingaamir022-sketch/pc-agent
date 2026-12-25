@@ -79,4 +79,34 @@ public sealed class ActivityLog
             catch { return Array.Empty<string>(); }
         }
     }
+
+    /// <summary>One recent-work row for the Home "recent kaam" list:
+    /// plain Roman Urdu words + time + ok. No raw command text/secrets
+    /// can appear here (the log entry shape has no such field).</summary>
+    public sealed record RecentWorkItem(string TimeUtc, string TimePkt,
+        string Type, bool Ok, string PlainText);
+
+    /// <summary>Last N entries, newest first, in plain words.
+    /// Corrupt lines are skipped, never crash the UI.</summary>
+    public List<RecentWorkItem> RecentWork(int count = 20)
+    {
+        var items = new List<RecentWorkItem>();
+        foreach (var line in ReadTail(Math.Max(1, count) * 2).Reverse())
+        {
+            if (items.Count >= count) break;
+            try
+            {
+                var entry = JsonSerializer.Deserialize<Entry>(
+                    line, JsonUtil.Options);
+                if (entry is null || string.IsNullOrEmpty(entry.Type))
+                    continue;
+                var pkt = DateTimeOffset.TryParse(entry.TimeUtc, out var at)
+                    ? PktTime.Format(at) : "";
+                items.Add(new RecentWorkItem(entry.TimeUtc, pkt, entry.Type,
+                    entry.Ok, PlainActivity.Describe(entry.Type, entry.Ok)));
+            }
+            catch { /* corrupt line: skip */ }
+        }
+        return items;
+    }
 }

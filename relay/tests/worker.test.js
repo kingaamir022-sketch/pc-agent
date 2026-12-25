@@ -46,6 +46,7 @@ test('controller API requires Bearer auth on every route', async () => {
     ['/pairing', 'POST'], ['/pairing/abc', 'GET'], ['/pairing/abc/payload', 'POST'],
     ['/devices', 'GET'], [`/devices/${DEVICE_ID}/commands`, 'POST'],
     [`/devices/${DEVICE_ID}/results/c1`, 'GET'], [`/devices/${DEVICE_ID}`, 'DELETE'],
+    [`/devices/${DEVICE_ID}/login-status`, 'GET'],
   ]) {
     const noAuth = await relay.fetch(req(path, { method, auth: null, body: method === 'POST' ? {} : undefined }));
     assert.equal(noAuth.status, 401, `${method} ${path} without auth`);
@@ -194,36 +195,53 @@ test('device WS endpoint without upgrade -> 426 (real upgrade is CF-only)', asyn
   assert.equal((await res.json()).error.code, 'upgrade_required');
 });
 
-test('otp routes: verify is local-only 403, request fails closed, session masked', async () => {
+test('login routes: login-status forwarded, old OTP routes 410', async () => {
   const { relay } = makeRelay();
   await relay.init();
   const created = relay.core.createPairing();
   relay.core.claimPairing(
     { code: created.code, deviceId: DEVICE_ID, deviceName: 'Aamir-PC' },
     new FakeSocket());
-  relay.core.registerOtpEmail(DEVICE_ID, 'aamir@example.com');
 
-  // Controller can never verify an OTP (chat must never carry the code).
-  let res = await relay.fetch(req(`/devices/${DEVICE_ID}/otp/verify`,
-    { method: 'POST', body: { code: '123456' } }));
-  assert.equal(res.status, 403);
-  assert.equal((await res.json()).error.code, 'otp_verify_local_only');
-
-  // No email provider secrets in env: fail closed.
-  res = await relay.fetch(req(`/devices/${DEVICE_ID}/otp/request`,
-    { method: 'POST', body: {} }));
-  assert.equal(res.status, 503);
-  assert.equal((await res.json()).error.code, 'email_not_configured');
-
-  res = await relay.fetch(req(`/devices/${DEVICE_ID}/session`));
+  // Before any login_status report: logged out, still a clean 200.
+  let res = await relay.fetch(req(`/devices/${DEVICE_ID}/login-status`));
   assert.equal(res.status, 200);
-  const session = await res.json();
-  assert.equal(session.maskedEmail, 'aa***@example.com');
-  assert.equal(session.verified, false);
-  assert.ok(!JSON.stringify(session).includes('aamir@example.com'));
+  let body = await res.json();
+  assert.equal(body.deviceId, DEVICE_ID);
+  assert.deepEqual(body.login, {
+    loggedIn: false, fresh: false, maskedEmail: '', expiresAt: null,
+  });
 
-  res = await relay.fetch(req(`/devices/${DEVICE_ID}/session/revoke`,
-    { method: 'POST', body: {} }));
-  assert.equal(res.status, 200);
-  assert.equal((await res.json()).verified, false);
+  // Device reports login over its socket; controller reads it back, and
+  // GET /devices carries the same login snapshot.
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  relay.core.handleDeviceMessage(DEVICE_ID, JSON.stringify({
+    type: 'login_status', loggedIn: true, fresh: true,
+    maskedEmail: 'aa***@example.com', expiresAt,
+  }));
+  res = await relay.fetch(req(`/devices/${DEVICE_ID}/login-status`));
+  body = await res.json();
+  assert.deepEqual(body.login, {
+    loggedIn: true, fresh: true,
+    maskedEmail: 'aa***@example.com', expiresAt,
+  });
+  res = await relay.fetch(req('/devices'));
+  assert.deepEqual((await res.json())[0].login, body.login);
+
+  // Old email-OTP routes are gone: 410 otp_removed with a clear message,
+  // whatever the method — no email is ever sent by the relay.
+  for (const [path, method] of [
+    [`/devices/${DEVICE_ID}/otp/request`, 'POST'],
+    [`/devices/${DEVICE_ID}/otp/verify`, 'POST'],
+    [`/devices/${DEVICE_ID}/session`, 'GET'],
+    [`/devices/${DEVICE_ID}/session/revoke`, 'POST'],
+  ]) {
+    res = await relay.fetch(req(path, {
+      method, body: method === 'POST' ? {} : undefined,
+    }));
+    assert.equal(res.status, 410, `${method} ${path}`);
+    const err = (await res.json()).error;
+    assert.equal(err.code, 'otp_removed');
+    assert.ok(err.message.includes('login'), err.message);
+  }
 });

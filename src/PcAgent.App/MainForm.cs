@@ -25,7 +25,7 @@ public sealed class MainForm : Form
     private readonly Label _sectionSubtitle = new();
     private readonly ChipLabel _chipPair = new();
     private readonly ChipLabel _chipRelay = new();
-    private readonly ChipLabel _chipOtp = new();
+    private readonly ChipLabel _chipLogin = new();
     private readonly ChipLabel _chipStop = new();
     private readonly WrapLabel _statusLabel = new("", 11f);
     private readonly WrapLabel _homeSummary = new("", 11.5f);
@@ -43,13 +43,27 @@ public sealed class MainForm : Form
     private readonly WrapLabel _securityStatusLabel = new("Firewall/Defender: check nahi hua", 11f);
     private readonly ListBox _securityList = new();
     private readonly TextBox _checklistBox = new();
-    private readonly TextBox _otpEmailBox = new();
-    private readonly WrapLabel _otpStatusLabel = new("", 11f);
-    private readonly TextBox _otpCodeBox = new();
-    private readonly TextBox _smtpHostBox = new();
-    private readonly TextBox _smtpFromBox = new();
-    private readonly TextBox _smtpUserBox = new();
-    private readonly TextBox _smtpPassBox = new();
+    // Login page controls (Gmail+password, sirf is PC par app UI mein)
+    private readonly WrapLabel _loginStatusLabel = new("", 11f);
+    private readonly TextBox _setupEmailBox = new();
+    private readonly TextBox _setupPwBox = new();
+    private readonly TextBox _setupConfirmBox = new();
+    private readonly TextBox _loginEmailBox = new();
+    private readonly TextBox _loginPwBox = new();
+    private readonly WrapLabel _lockoutLabel = new("", 11f, bold: true);
+    private readonly WrapLabel _loginStateLabel = new("", 11.5f);
+    private readonly TextBox _curPwBox = new();
+    private readonly TextBox _newPwBox = new();
+    private readonly TextBox _newConfirmBox = new();
+    private readonly CheckBox _resetConfirm = new();
+    private Control? _setupCard;
+    private Control? _loginCard;
+    private Control? _loggedInCard;
+    private Control? _changePwCard;
+    private Control? _resetCard;
+    private RoundedButton? _loginButton;
+    private RoundedButton? _resetButton;
+    private Control? _loginBannerCard;
     private readonly ListBox _pausedTasksList = new();
     private readonly ListBox _workspacesList = new();
     private readonly TextBox _workspaceNameBox = new();
@@ -71,7 +85,7 @@ public sealed class MainForm : Form
     private readonly Label _heroMeta = new();
     private readonly ChipLabel _heroChipPair = new();
     private readonly ChipLabel _heroChipRelay = new();
-    private readonly ChipLabel _heroChipOtp = new();
+    private readonly ChipLabel _heroChipLogin = new();
     private readonly WrapLabel _quickStatus = new("", 11f, bold: true);
     private readonly FlowLayoutPanel _stepsHost = new();
     private string _stepsSignature = "";
@@ -84,7 +98,7 @@ public sealed class MainForm : Form
     private readonly Dictionary<string, StatusTile> _healthTiles = new();
     private readonly Dictionary<string, StatusTile> _securityTiles = new();
     private readonly Dictionary<string, StatusTile> _pairingTiles = new();
-    private readonly Dictionary<string, StatusTile> _otpTiles = new();
+    private readonly Dictionary<string, StatusTile> _loginTiles = new();
     private SecurityStatusSnapshot? _securitySnapshot;
     private readonly FlowLayoutPanel _taskCardsHost = new();
     private string _taskCardsSignature = "";
@@ -104,7 +118,7 @@ public sealed class MainForm : Form
     {
         ("home", "home", "Home"),
         ("pairing", "pairing", "Pairing"),
-        ("otp", "otp", "OTP Session"),
+        ("login", "login", "Login"),
         ("health", "health", "PC Health"),
         ("security", "security", "Security"),
         ("kaam", "kaam", "Kaam"),
@@ -354,7 +368,7 @@ public sealed class MainForm : Form
         };
         chips.Controls.Add(_chipPair);
         chips.Controls.Add(_chipRelay);
-        chips.Controls.Add(_chipOtp);
+        chips.Controls.Add(_chipLogin);
         chips.Controls.Add(_chipStop);
         header.Controls.Add(chips);
 
@@ -387,6 +401,16 @@ public sealed class MainForm : Form
 
     private Panel _sectionHost = new();
 
+    /// <summary>Login/Settings subtitle yahin se (Core ki purani OTP
+    /// wali line kabhi nazar na aye).</summary>
+    private static string PageSubtitleLocal(string id) => id switch
+    {
+        "login" => "Gmail+password se login karein, phir chat ka kaam hoga",
+        "settings" => "Connection, permission aur startup",
+        "home" => "PC ki halat, jaldi kaam aur haal hi mein kiye gaye kaam",
+        _ => UiLayout.PageSubtitle(id),
+    };
+
     private void ShowSection(string id)
     {
         foreach (var (key, panel) in _sections)
@@ -397,7 +421,7 @@ public sealed class MainForm : Form
             btn.Invalidate();
         }
         _sectionTitle.Text = NavItems.First(n => n.Id == id).Title;
-        _sectionSubtitle.Text = UiLayout.PageSubtitle(id);
+        _sectionSubtitle.Text = PageSubtitleLocal(id);
     }
 
     /// <summary>Scrollable section page; cards stack full-width, nothing cut.</summary>
@@ -424,10 +448,12 @@ public sealed class MainForm : Form
         // card pehle se hai) — design har page par nazar aaye.
         if (id != "home")
         {
-            var (heroIcon, from, to) = UiLayout.PageHero(id);
+            var (heroIcon, from, to) = id == "login"
+                ? ("login", "#6D28D9", "#1D4ED8")
+                : UiLayout.PageHero(id);
             var hero = new PageHero(heroIcon, Theme.C(from), Theme.C(to),
                 NavItems.First(n => n.Id == id).Title,
-                UiLayout.PageSubtitle(id))
+                PageSubtitleLocal(id))
             { Dock = DockStyle.Fill };
             stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             stack.Controls.Add(hero);
@@ -708,7 +734,7 @@ public sealed class MainForm : Form
     {
         BuildHome();
         BuildPairing();
-        BuildOtp();
+        BuildLogin();
         BuildHealth();
         BuildSecurity();
         BuildKaam();
@@ -775,7 +801,7 @@ public sealed class MainForm : Form
         };
         heroChips.Controls.Add(_heroChipPair);
         heroChips.Controls.Add(_heroChipRelay);
-        heroChips.Controls.Add(_heroChipOtp);
+        heroChips.Controls.Add(_heroChipLogin);
         hero.Controls.Add(heroLogo);
         hero.Controls.Add(_heroDevice);
         hero.Controls.Add(_heroOnline);
@@ -783,6 +809,15 @@ public sealed class MainForm : Form
         hero.Controls.Add(heroChips);
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         stack.Controls.Add(hero);
+
+        // Login nahi hai to wazeh banner: pehle login, phir kaam.
+        var banner = Card(stack, "Pehle login karein",
+            "Pehle Login page se Gmail+password login karein, phir kaam hoga",
+            "alert", Theme.AmberBg);
+        _loginBannerCard = banner.Parent;
+        var goLogin = Primary("Login Page Kholo", icon: "login");
+        goLogin.Click += (_, _) => ShowSection("login");
+        Row(banner, goLogin);
 
         // Quick actions: 4 saaf cards, har ek asal command chalata hai.
         var quick = Card(stack, "Jaldi kaam",
@@ -818,9 +853,11 @@ public sealed class MainForm : Form
         _shotPreview.BackColor = Color.FromArgb(15, 23, 42);
         Row(quick, _shotPreview);
 
-        // Live step list, saade alfaaz mein (desktop-agent pattern).
-        var steps = Card(stack, "Abhi kya ho raha hai",
-            "Har kaam saade alfaaz mein. Rukna ho to bara laal STOP dabayen",
+        // Haal hi mein kiye gaye kaam: aakhri 10, saade alfaaz, waqt,
+        // kamyab (hara) / nakaam (laal). Poora record Activity Log mein.
+        var steps = Card(stack, "Haal hi mein kiye gaye kaam",
+            "Aakhri kaam saade alfaaz mein, waqt aur nateeje ke saath. " +
+            "Rukna ho to bara laal STOP dabayen",
             "clock", Theme.SuccessBg);
         _stepsHost.FlowDirection = FlowDirection.TopDown;
         _stepsHost.WrapContents = false;
@@ -932,7 +969,7 @@ public sealed class MainForm : Form
         };
         Row(step1, pairButton);
 
-        var step2 = Card(stack, "Direct code (doosra tareeqa)", null, "otp",
+        var step2 = Card(stack, "Direct code (doosra tareeqa)", null, "login",
             Theme.AmberBg);
         Row(step2, StepHeader(3, "Direct code bana kar Muse ko dein",
             "Agar relay code na mile to yah code chat mein dein"));
@@ -969,65 +1006,197 @@ public sealed class MainForm : Form
         Row(danger, unpairButton);
     }
 
-    private void BuildOtp()
+    /// <summary>Password box: masked, show/hide toggle ke saath.</summary>
+    private Panel PasswordRow(string label, TextBox box, string placeholder)
     {
-        var (_, stack) = NewSection("otp");
-        TileRow(stack, UiLayout.OtpTiles, _otpTiles);
-
-        var step1 = Card(stack, "Email set karein", null, "mail");
-        Row(step1, StepHeader(1, "Apni email likhein",
-            "OTP code isi email par aayega. Email sirf is PC se badalti hai"));
-        Theme.StyleTextBox(_otpEmailBox);
-        _otpEmailBox.Text = _host.Settings.OtpEmail;
-        _otpEmailBox.PlaceholderText = "aapki@email.com";
-        Row(step1, _otpEmailBox);
-        var saveOtpEmail = Primary("Email Save Karo", variant: "secondary",
-            icon: "save");
-        saveOtpEmail.Click += (_, _) =>
+        Theme.StyleTextBox(box);
+        box.UseSystemPasswordChar = true;
+        box.PlaceholderText = placeholder;
+        var show = new CheckBox
         {
-            MessageBox.Show(_host.SaveOtpEmailLocal(_otpEmailBox.Text), "PC Agent OTP");
+            Text = "Dikhayen",
+            AutoSize = true,
+            Font = Theme.Font(10f),
+            ForeColor = Theme.Muted,
+            Margin = new Padding(10, 8, 0, 0),
+        };
+        show.CheckedChanged += (_, _) =>
+            box.UseSystemPasswordChar = !show.Checked;
+        var row = new TableLayoutPanel
+        {
+            ColumnCount = 3,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 2, 0, 6),
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var lab = new Label
+        {
+            Text = label,
+            Font = Theme.Font(10.5f, FontStyle.Bold),
+            ForeColor = Theme.Ink,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            BackColor = Color.Transparent,
+        };
+        box.Dock = DockStyle.Fill;
+        box.Margin = new Padding(12, 0, 0, 0);
+        row.Controls.Add(lab, 0, 0);
+        row.Controls.Add(box, 1, 0);
+        row.Controls.Add(show, 2, 0);
+        return row;
+    }
+
+    private void BuildLogin()
+    {
+        var (_, stack) = NewSection("login");
+        TileRow(stack, new (string Id, string Label, string Icon)[]
+        {
+            ("session", "Login", "login"),
+            ("baqi", "Baqi waqt", "clock"),
+            ("email", "Gmail", "mail"),
+            ("hifazat", "Password", "security"),
+        }, _loginTiles);
+
+        var status = Card(stack, "Login halat",
+            "Password sirf is PC par is app mein likha jata hai — " +
+            "chat mein kabhi nahi", "login", Theme.SuccessBg);
+        Row(status, _loginStatusLabel);
+
+        // --- Pehli dafa setup (abhi koi login set nahi) ---
+        var setup = Card(stack, "Pehli dafa login banayen", null, "login");
+        _setupCard = setup.Parent;
+        Row(setup, StepHeader(1, "Apni Gmail likhein",
+            "Yahi Gmail aap ki pehchan hogi, sirf is PC par save hogi"));
+        Theme.StyleTextBox(_setupEmailBox);
+        _setupEmailBox.PlaceholderText = "aapki@gmail.com";
+        _setupEmailBox.Text = _host.Settings.LoginEmail;
+        Row(setup, FormRow("Gmail", _setupEmailBox));
+        Row(setup, StepHeader(2, "Apna password banayen",
+            "Kam se kam 8 harf. Yeh password kisi ko na dein, " +
+            "chat mein kabhi na likhein"));
+        Row(setup, PasswordRow("Password", _setupPwBox, "Naya password"));
+        Row(setup, PasswordRow("Password dobara", _setupConfirmBox,
+            "Wahi password dobara"));
+        var setupBtn = Primary("Login Bana Kar Login Karo", icon: "check");
+        setupBtn.Height = 56;
+        setupBtn.Click += (_, _) =>
+        {
+            var msg = _host.SetupLoginLocal(_setupEmailBox.Text,
+                _setupPwBox.Text, _setupConfirmBox.Text);
+            _setupPwBox.Clear();
+            _setupConfirmBox.Clear();
+            MessageBox.Show(msg, "PC Agent Login");
             RefreshUi();
         };
-        Row(step1, RightButton(saveOtpEmail));
+        Row(setup, setupBtn);
 
-        var step2 = Card(stack, "Code mangwayen aur verify karein", null,
-            "otp", Theme.SuccessBg);
-        Row(step2, StepHeader(2, "OTP email par bhejein",
+        // --- Login (setup hai, login nahi) ---
+        var login = Card(stack, "Login karein", null, "login",
+            Theme.SuccessBg);
+        _loginCard = login.Parent;
+        Row(login, StepHeader(1, "Gmail aur password likhein",
             "Voice par sirf aam kaam hoga, security kaam voice par mana hai"));
-        Row(step2, _otpStatusLabel);
-        var requestOtp = Primary("OTP Email Par Bhejo", icon: "mail");
-        requestOtp.Click += async (_, _) =>
+        Theme.StyleTextBox(_loginEmailBox);
+        _loginEmailBox.PlaceholderText = "aapki@gmail.com";
+        _loginEmailBox.Text = _host.Settings.LoginEmail;
+        Row(login, FormRow("Gmail", _loginEmailBox));
+        Row(login, PasswordRow("Password", _loginPwBox, "Apna password"));
+        _lockoutLabel.ForeColor = Theme.Danger;
+        Row(login, _lockoutLabel);
+        _loginButton = Primary("Login Karo", variant: "success",
+            icon: "login");
+        _loginButton.Height = 56;
+        _loginButton.Click += (_, _) =>
         {
-            MessageBox.Show(await _host.RequestOtpAsync(), "PC Agent OTP");
+            var msg = _host.LoginLocal(_loginEmailBox.Text, _loginPwBox.Text);
+            _loginPwBox.Clear();
+            MessageBox.Show(msg, "PC Agent Login");
             RefreshUi();
         };
-        Row(step2, requestOtp);
-        Row(step2, StepHeader(3, "6-digit code yahan likhein",
-            "Code sirf is screen mein likhein — chat mein kabhi nahi"));
-        Theme.StyleTextBox(_otpCodeBox, mono: true, size: 22f);
-        _otpCodeBox.PlaceholderText = "123456";
-        _otpCodeBox.MaxLength = 6;
-        _otpCodeBox.Height = 56;
-        _otpCodeBox.TextAlign = HorizontalAlignment.Center;
-        Row(step2, _otpCodeBox);
-        var verifyOtp = Primary("OTP Verify Karo", variant: "success",
-            icon: "check");
-        verifyOtp.Height = 56;
-        verifyOtp.Click += (_, _) =>
+        Row(login, _loginButton);
+
+        // --- Login hai: halat + logout ---
+        var logged = Card(stack, "Login hai",
+            "Chat ka kaam chal sakta hai. Khatam ho to logout kar dein",
+            "check", Theme.SuccessBg);
+        _loggedInCard = logged.Parent;
+        Row(logged, _loginStateLabel);
+        var logout = Primary("Logout Karo", variant: "secondary",
+            icon: "power");
+        logout.Click += (_, _) =>
         {
-            MessageBox.Show(_host.VerifyOtpLocal(_otpCodeBox.Text), "PC Agent OTP");
-            _otpCodeBox.Clear();
+            MessageBox.Show(_host.LogoutLocal(), "PC Agent Login");
             RefreshUi();
         };
-        Row(step2, verifyOtp);
-        var revokeSession = Primary("Session Band Karo (Logout)",
-            variant: "ghost", icon: "power");
-        revokeSession.Click += (_, _) =>
+        Row(logged, logout);
+
+        // --- Password badlo ---
+        var change = Card(stack, "Password badlein",
+            "Pehle maujooda password, phir naya password", "security");
+        _changePwCard = change.Parent;
+        Row(change, PasswordRow("Maujooda password", _curPwBox,
+            "Maujooda password"));
+        Row(change, PasswordRow("Naya password", _newPwBox, "Naya password"));
+        Row(change, PasswordRow("Naya password dobara", _newConfirmBox,
+            "Wahi naya password dobara"));
+        var changeBtn = Primary("Password Badal Do", variant: "secondary",
+            icon: "save");
+        changeBtn.Click += (_, _) =>
         {
-            _host.RevokeOtpSessionLocal("User ne app se session band kiya (logout).");
+            var msg = _host.ChangePasswordLocal(_curPwBox.Text,
+                _newPwBox.Text, _newConfirmBox.Text);
+            _curPwBox.Clear();
+            _newPwBox.Clear();
+            _newConfirmBox.Clear();
+            MessageBox.Show(msg, "PC Agent Login");
             RefreshUi();
         };
-        Row(step2, revokeSession);
+        Row(change, RightButton(changeBtn));
+
+        // --- Password bhool gaye: sakht warning ke saath reset ---
+        var reset = Card(stack, "Password bhool gaye?",
+            "Reset sirf is PC par is app se hota hai — chat se reset " +
+            "kabhi nahi hota", "alert", Theme.DangerBg);
+        _resetCard = reset.Parent;
+        Row(reset, new WrapLabel(
+            "KHABARDAR: Reset karne se purana login hamesha ke liye " +
+            "khatam ho jayega aur naya Gmail+password setup karna " +
+            "parega. Chal raha kaam ruk jayega. Yeh sirf tab karein " +
+            "jab password waqai yaad na aye.", 11f, bold: true)
+        { ForeColor = Theme.Danger });
+        _resetConfirm.Text =
+            "Mein samajhta hoon: purana login khatam ho jayega, " +
+            "naya setup hoga";
+        _resetConfirm.AutoSize = false;
+        _resetConfirm.Height = 36;
+        _resetConfirm.Font = Theme.Font(11f);
+        _resetConfirm.ForeColor = Theme.Ink;
+        _resetButton = Primary("Purana Login Khatam Karo (Reset)",
+            variant: "danger", icon: "alert");
+        _resetButton.Enabled = false;
+        _resetConfirm.CheckedChanged += (_, _) =>
+            _resetButton.Enabled = _resetConfirm.Checked;
+        Row(reset, _resetConfirm);
+        _resetButton.Click += (_, _) =>
+        {
+            if (MessageBox.Show(
+                    "Pakka reset karna hai? Purana login khatam ho " +
+                    "jayega aur naya Gmail+password setup karna parega.",
+                    "PC Agent Login — Reset", MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning) != DialogResult.Yes)
+                return;
+            var msg = _host.ResetLoginLocal();
+            _resetConfirm.Checked = false;
+            _setupEmailBox.Clear();
+            _loginEmailBox.Clear();
+            MessageBox.Show(msg, "PC Agent Login");
+            RefreshUi();
+        };
+        Row(reset, _resetButton);
     }
 
     private void BuildHealth()
@@ -1147,7 +1316,7 @@ public sealed class MainForm : Form
     {
         var (_, stack) = NewSection("kaam");
         var paused = Card(stack, "Ruka hua kaam",
-            "Naya OTP verify hone par wahin se shuru hoga jahan ruka tha",
+            "Dobara login karne par wahin se shuru hoga jahan ruka tha",
             "pause", Theme.AmberBg);
         _taskCardsHost.FlowDirection = FlowDirection.TopDown;
         _taskCardsHost.WrapContents = false;
@@ -1351,23 +1520,6 @@ public sealed class MainForm : Form
         _startWithWindows.Checked = _host.Settings.StartWithWindows;
         Row(startup, _startWithWindows);
 
-        var smtp = Card(stack, "Direct mode OTP email (SMTP)",
-            "Relay mode mein zaroorat nahi, sirf direct mode ke liye", "mail");
-        Theme.StyleTextBox(_smtpHostBox);
-        _smtpHostBox.Text = _host.Settings.SmtpHost;
-        _smtpHostBox.PlaceholderText = "smtp.gmail.com";
-        Row(smtp, FormRow("SMTP host", _smtpHostBox));
-        Theme.StyleTextBox(_smtpFromBox);
-        _smtpFromBox.Text = _host.Settings.SmtpFrom;
-        Row(smtp, FormRow("SMTP from email", _smtpFromBox));
-        Theme.StyleTextBox(_smtpUserBox);
-        _smtpUserBox.Text = _host.Settings.SmtpUsername;
-        Row(smtp, FormRow("SMTP username", _smtpUserBox));
-        Theme.StyleTextBox(_smtpPassBox);
-        _smtpPassBox.UseSystemPasswordChar = true;
-        _smtpPassBox.PlaceholderText = "Khali chhorein to purana rahega";
-        Row(smtp, FormRow("SMTP password / app-password", _smtpPassBox));
-
         var save = Primary("Settings Save Karo", icon: "save");
         save.Height = 54;
         save.Click += (_, _) => SaveSettings();
@@ -1380,7 +1532,7 @@ public sealed class MainForm : Form
     {
         var (_, stack) = NewSection("log");
         var card = Card(stack, "Kya kya hua",
-            "Password, OTP ya file ka content kabhi log mein nahi aata",
+            "Password ya file ka content kabhi log mein nahi aata",
             "log");
         var chips = new FlowLayoutPanel
         {
@@ -1440,19 +1592,11 @@ public sealed class MainForm : Form
         _host.Settings.StartWithWindows = _startWithWindows.Checked;
         _host.Settings.PermissionMode = _permissionMode.SelectedIndex == 1 ? "normal" : "ask";
         _host.Settings.RelayUrl = _relayUrlBox.Text.Trim();
-        _host.Settings.SmtpHost = _smtpHostBox.Text.Trim();
-        _host.Settings.SmtpFrom = _smtpFromBox.Text.Trim();
-        _host.Settings.SmtpUsername = _smtpUserBox.Text.Trim();
         _host.Settings.HealthAutoShutdownEnabled = _healthAutoShutdown.Checked;
         _host.Settings.HealthAlertIntervalMinutes = (int)_healthInterval.Value;
         _host.Settings.HealthFinalCountdownSeconds = (int)_healthCountdown.Value;
         // Critical-extreme-only rule: never "serious".
         _host.Settings.HealthShutdownSeverityThreshold = "critical";
-        if (_smtpPassBox.Text.Length > 0)
-        {
-            _host.SaveSmtpPasswordLocal(_smtpPassBox.Text);
-            _smtpPassBox.Clear();
-        }
         _host.SaveSettings();
         _host.Relay.Start();
         MessageBox.Show("Settings save ho gayi.", "PC Agent");
@@ -1490,8 +1634,9 @@ public sealed class MainForm : Form
             _host.IsPaired);
         _chipRelay.SetState(_host.Relay.IsConnected ? "Relay online" : "Relay offline",
             _host.Relay.IsConnected, bad: !stopped && !_host.Relay.IsConnected && _host.IsPaired);
-        _chipOtp.SetState(_host.OtpSession.IsVerified() ? "OTP session khula" : "OTP session band",
-            _host.OtpSession.IsVerified());
+        var loginSnap = _host.LoginSnapshot();
+        _chipLogin.SetState(loginSnap.LoggedIn ? "Login hai" : "Login nahi",
+            loginSnap.LoggedIn);
         _chipStop.SetState(stopped ? "STOP mode" : "Agent ON hai",
             !stopped, bad: stopped);
         var deviceName = _host.Settings.DeviceName.Length > 0
@@ -1516,25 +1661,25 @@ public sealed class MainForm : Form
         _heroChipRelay.SetState(_host.Relay.IsConnected
             ? "Relay online" : "Relay offline", _host.Relay.IsConnected,
             bad: !stopped && !_host.Relay.IsConnected && _host.IsPaired);
-        _heroChipOtp.SetState(_host.OtpSession.IsVerified()
-            ? "OTP session khula" : "OTP session band",
-            _host.OtpSession.IsVerified());
+        _heroChipLogin.SetState(loginSnap.LoggedIn
+            ? "Login hai" : "Login nahi", loginSnap.LoggedIn);
         RefreshSteps();
         RefreshChatThread();
         _homeSummary.Text = stopped
             ? "STOP mode hai — sab remote commands band hain. Dobara ON bayein " +
               "taraf walay haray button se hoga, sirf is PC se."
-            : _host.IsPaired
-                ? "Sab tayyar hai. Muse chat mein kaam batayen — pehle OTP session " +
-                  "khula hona chahiye (OTP Session walay page se)."
-                : "Pehle Pairing walay page se Muse se jorain, phir OTP session kholain.";
+            : !loginSnap.LoggedIn
+                ? "Pehle Login page se Gmail+password login karein, phir kaam hoga."
+                : _host.IsPaired
+                    ? "Sab tayyar hai. Muse chat mein kaam batayen."
+                    : "Pehle Pairing walay page se Muse se jorain.";
         _statusLabel.Text =
             "Kharcha: 0 (koi token/subscription nahi)  |  " +
             $"Halat: {(stopped ? "STOP mode" : "ON hai")}  |  " +
             $"Pairing: {(_host.IsPaired ? "Pair hai" : "Pair nahi hai")}  |  " +
             $"Relay: {_host.Relay.StatusText}  |  " +
-            $"OTP Session: {(_host.OtpSession.IsVerified() ? "Khula hai" : "Band hai")}";
-        _otpStatusLabel.Text = _host.OtpStatusText;
+            $"Login: {(loginSnap.LoggedIn ? "Login hai" : "Login nahi")}";
+        RefreshLoginUi(loginSnap);
         _healthLabel.Text = _host.Health.SummaryText();
         RefreshTiles();
         RefreshTaskCards();
@@ -1696,9 +1841,46 @@ public sealed class MainForm : Form
                 _threadHost.Controls[_threadHost.Controls.Count - 1]);
     }
 
+    /// <summary>Login page ki halat: setup / login / login-hai forms,
+    /// lockout message, Home banner — sab asal halat se.</summary>
+    private void RefreshLoginUi(
+        (bool LoggedIn, bool Fresh, string MaskedEmail, long RemainingSec) snap)
+    {
+        var configured = _host.Login.IsConfigured;
+        _loginStatusLabel.Text = _host.LoginStatusText;
+        if (_setupCard is not null) _setupCard.Visible = !configured;
+        if (_loginCard is not null)
+            _loginCard.Visible = configured && !snap.LoggedIn;
+        if (_loggedInCard is not null)
+            _loggedInCard.Visible = configured && snap.LoggedIn;
+        if (_changePwCard is not null)
+            _changePwCard.Visible = configured && snap.LoggedIn;
+        if (_resetCard is not null) _resetCard.Visible = configured;
+        if (_loginBannerCard is not null)
+            _loginBannerCard.Visible = !snap.LoggedIn;
+        var lockout = _host.Login.LockoutUntil;
+        var locked = lockout is { } until &&
+            until > DateTimeOffset.UtcNow;
+        _lockoutLabel.Text = locked
+            ? "Bohat zyada ghalat koshishen ho gayi hain. " +
+              UiLayout.FormatRemaining(
+                  lockout!.Value - DateTimeOffset.UtcNow) +
+              " — us ke baad phir login karein."
+            : "";
+        if (_loginButton is not null) _loginButton.Enabled = !locked;
+        _loginStateLabel.Text = snap.LoggedIn
+            ? $"Gmail: {snap.MaskedEmail}  |  Baqi waqt: " +
+              UiLayout.FormatRemaining(
+                  TimeSpan.FromSeconds(snap.RemainingSec))
+            : "";
+        if (_loginEmailBox.Text.Length == 0 &&
+            _host.Settings.LoginEmail.Length > 0)
+            _loginEmailBox.Text = _host.Settings.LoginEmail;
+    }
+
     private void RefreshSteps()
     {
-        var lines = _host.ActivityLog.ReadTail(UiLayout.MaxLiveSteps);
+        var lines = _host.ActivityLog.ReadTail(10);
         var signature = string.Join("\n", lines);
         if (signature == _stepsSignature) return;
         _stepsSignature = signature;
@@ -1722,11 +1904,17 @@ public sealed class MainForm : Form
                 var time = "";
                 if (root.TryGetProperty("timeUtc", out var tm) &&
                     DateTimeOffset.TryParse(tm.GetString(), out var dto))
-                    time = dto.ToLocalTime().ToString("HH:mm");
+                {
+                    var local = dto.ToLocalTime();
+                    time = local.Date == DateTimeOffset.Now.Date
+                        ? local.ToString("HH:mm")
+                        : local.ToString("dd/MM HH:mm");
+                }
                 entries.Add((PlainActivity.Describe(type, ok), time, ok));
             }
             catch { /* kharab line chhor dein */ }
         }
+        entries.Reverse(); // sab se naya kaam sab se upar
         if (entries.Count == 0)
             entries.Add(("Abhi koi kaam nahi hua", "", true));
         for (var i = 0; i < entries.Count; i++)
@@ -1791,19 +1979,20 @@ public sealed class MainForm : Form
             ht.Set("Sirf aap", "neutral");
         if (_pairingTiles.TryGetValue("code", out var ct))
             ct.Set("5 minute", "warn");
-        // OTP tiles: session + baqi waqt + email + code rule
-        var verified = _host.OtpSession.IsVerified();
-        if (_otpTiles.TryGetValue("session", out var st))
-            st.Set(verified ? "Khula hai" : "Band hai",
-                verified ? "ok" : "warn");
-        if (_otpTiles.TryGetValue("baqi", out var bt))
-            bt.Set(verified && _host.OtpSession.ExpiresAt is { } exp
-                ? UiLayout.FormatRemaining(exp - DateTimeOffset.UtcNow)
-                : "—", verified ? "neutral" : "warn");
-        if (_otpTiles.TryGetValue("email", out var et))
-            et.Set(_host.Settings.OtpEmail.Length > 0 ? "Set hai" : "Set nahi",
-                _host.Settings.OtpEmail.Length > 0 ? "ok" : "warn");
-        if (_otpTiles.TryGetValue("code", out var ot))
+        // Login tiles: halat + baqi waqt + Gmail + password rule
+        var loginSnap = _host.LoginSnapshot();
+        if (_loginTiles.TryGetValue("session", out var st))
+            st.Set(loginSnap.LoggedIn ? "Login hai" : "Login nahi",
+                loginSnap.LoggedIn ? "ok" : "warn");
+        if (_loginTiles.TryGetValue("baqi", out var bt))
+            bt.Set(loginSnap.LoggedIn
+                ? UiLayout.FormatRemaining(
+                    TimeSpan.FromSeconds(loginSnap.RemainingSec))
+                : "—", loginSnap.LoggedIn ? "neutral" : "warn");
+        if (_loginTiles.TryGetValue("email", out var et))
+            et.Set(_host.Login.IsConfigured ? "Set hai" : "Set nahi",
+                _host.Login.IsConfigured ? "ok" : "warn");
+        if (_loginTiles.TryGetValue("hifazat", out var ot))
             ot.Set("Sirf app mein", "warn");
     }
 
@@ -1907,7 +2096,7 @@ public sealed class MainForm : Form
             try
             {
                 var decided = _host.Shell.DecideApproval(approvalId, approve,
-                    freshSession: _host.OtpSession.IsFresh(), local: true);
+                    freshSession: _host.LoginSession.IsFresh(), local: true);
                 MessageBox.Show(
                     approve ? "Approve ho gaya: " + decided.Action
                             : "Deny ho gaya: " + decided.Action,

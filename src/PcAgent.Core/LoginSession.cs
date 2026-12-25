@@ -1,0 +1,590 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace PcAgent.Core;
+
+/// <summary>
+/// Command origin (user rules 2026-12-24, login update):
+/// - chat: normal + sensitive work, but only inside a Gmail+password
+///   login session (password entered ONLY in this app, never in chat).
+/// - voice: normal work only, and only inside the same login session.
+///   Security/sensitive work is refused on voice even with the approval
+///   flag (a voice can be imitated).
+/// - local: generated inside this app's own UI (physical access). A remote
+///   envelope claiming "local" is always rejected. Local quick actions
+///   also need the login session (health/status excepted).
+/// Origin travels inside the encrypted command AND in the envelope MAC/AAD,
+/// so neither the relay nor the device side can flip chat&lt;-&gt;voice
+/// without breaking authentication.
+/// </summary>
+public enum CommandOrigin { Chat, Voice, Local }
+
+public static class CommandOrigins
+{
+    public const string Chat = "chat";
+    public const string Voice = "voice";
+    public const string Local = "local";
+
+    /// <summary>Only exact "chat"/"local" are trusted; anything else (incl.
+    /// missing, from an old controller) is treated as voice = most
+    /// restrictive for security/sensitive work.</summary>
+    public static CommandOrigin Parse(string? origin) =>
+        string.Equals(origin, Chat, StringComparison.OrdinalIgnoreCase)
+            ? CommandOrigin.Chat
+            : string.Equals(origin, Local, StringComparison.OrdinalIgnoreCase)
+                ? CommandOrigin.Local
+                : CommandOrigin.Voice;
+
+    public static string Name(CommandOrigin origin) => origin switch
+    {
+        CommandOrigin.Chat => Chat,
+        CommandOrigin.Local => Local,
+        _ => Voice,
+    };
+}
+
+/// <summary>
+/// Voice gate + local-only guard (defense in depth; controller mirrors it,
+/// agent enforces it server-side and never trusts the controller alone).
+/// </summary>
+public static class OriginGate
+{
+    private static readonly string[] LocalOnlyPrefixes =
+        { "settings.", "pairing.", "session.", "login.", "health.settings", "shell.memorySet", "shell.proactiveConfigure" };
+
+    /// <summary>OTP material must never arrive in command params/chat
+    /// either (kept from the OTP era as a secret-material refusal).</summary>
+    private static readonly string[] OtpParamKeys =
+        { "otp", "otpCode", "verificationCode", "otpEmail", "emailOtp" };
+
+    /// <summary>Secret material must never arrive in command params/chat:
+    /// the login password is typed only in this app's login screen, API
+    /// keys go through secure entry on the PC, account passwords stay in
+    /// the user's own browser profile.</summary>
+    private static readonly string[] SecretParamKeys =
+        { "password", "apiKey", "api_key", "secret", "token", "accessToken",
+          "refreshToken", "privateKey", "credential", "credentials" };
+
+    /// <summary>
+    /// Commands that may only ever happen locally in the app UI: pairing,
+    /// settings and Gmail login setup/login itself. Also rejects
+    /// password/OTP material arriving inside remote command params — a
+    /// password must never travel through chat/controller text.
+    /// Returns an error code, or null when the command is not local-only.
+    /// </summary>
+    public static string? LocalOnlyViolation(CommandObj command, out string message)
+    {
+        message = "";
+        var type = command.Type ?? "";
+        foreach (var prefix in LocalOnlyPrefixes)
+        {
+            if (type.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                message = "Yeh kaam sirf PC par app ke andar se ho sakta hai " +
+                          "(pairing/settings/Gmail login remote command se nahi hota). " +
+                          "This is local-only and cannot be done by remote command.";
+                return ErrorCodes.LocalOnly;
+            }
+        }
+        if (command.Params.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in command.Params.EnumerateObject())
+            {
+                foreach (var key in OtpParamKeys)
+                {
+                    if (string.Equals(prop.Name, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        message = "Password/OTP chat/command mein kabhi nahi bhejna. " +
+                                  "Login sirf PC par app mein Gmail+password se hoga. " +
+                                  "Never send a password or OTP in chat or in a command; " +
+                                  "log in only in the app.";
+                        return ErrorCodes.LocalOnly;
+                    }
+                }
+                foreach (var key in SecretParamKeys)
+                {
+                    if (string.Equals(prop.Name, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        message = "Password/API key chat/command mein kabhi nahi bhejna. " +
+                                  "Login password sirf PC par app ki login screen mein " +
+                                  "likhein, API key sirf PC par secure entry se dalegi. " +
+                                  "Registry mein sirf label/platform/masked account save " +
+                                  "hota hai. Never send passwords or API keys in chat " +
+                                  "or commands.";
+                        return ErrorCodes.LocalOnly;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Voice-origin refusal check. Returns a category, or null when voice
+    /// may do this (normal) work. Sensitive-gated actions, every security.*
+    /// command and pairing/settings/login changes are refused on voice
+    /// even when approved=true. Policy-refused categories are refused for
+    /// every origin by PolicyGuard before this runs.
+    /// </summary>
+    public static string? VoiceRefusalCategory(CommandObj command)
+    {
+        var type = command.Type ?? "";
+        if (type.StartsWith("security.", StringComparison.OrdinalIgnoreCase))
+            return "voice_security";
+        // Health: voice may ASK status, but can never cancel/confirm a
+        // security shutdown or change health settings (voice rule).
+        if (type == CommandTypes.HealthAlertAck ||
+            type == CommandTypes.HealthRepairApprove)
+            return "voice_security:health.alertAck";
+        // Connector changes/use (credits, external accounts) and workspace
+        // archive are settings/spending work: chat + login only, never voice.
+        if (type.StartsWith("connector.", StringComparison.OrdinalIgnoreCase))
+            return "voice_connector";
+        if (type is CommandTypes.ShellApprovalApprove or
+            CommandTypes.ShellApprovalDeny)
+            return "voice_security:shell.approval";
+        if (type == CommandTypes.ShellScheduleCreate &&
+            command.Params.ValueKind == JsonValueKind.Object &&
+            ((command.Params.TryGetProperty("sensitive", out var sens) &&
+              sens.ValueKind == JsonValueKind.True) ||
+             (command.Params.TryGetProperty("commandType", out var ct) &&
+              ct.ValueKind == JsonValueKind.String &&
+              (ct.GetString() ?? "").StartsWith("security.",
+                  StringComparison.OrdinalIgnoreCase))))
+            return "voice_security:shell.scheduleCreate";
+        if (type == CommandTypes.WorkspaceArchive ||
+            type == CommandTypes.TaskCancel)
+            return "voice_settings_pairing";
+        foreach (var prefix in LocalOnlyPrefixes)
+            if (type.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return "voice_settings_pairing";
+        if (SensitiveGate.IsSensitive(command, out var reason))
+            return "voice_sensitive:" + reason;
+        return null;
+    }
+
+    public static string VoiceRefusalMessage(string category) =>
+        "Voice command par security/sensitive kaam nahi hota (" + category + "). " +
+        "Voice sirf aam kaam ke liye hai. Yeh kaam chat mein likh kar karein aur " +
+        "app mein Gmail+password se login karein — password chat mein kabhi nahi. " +
+        "(Voice commands cannot do security/sensitive work; use chat + " +
+        "Gmail/password login in the app.)";
+}
+
+/// <summary>Email helpers: validation + masking (full address never logged).</summary>
+public static class EmailUtil
+{
+    private static readonly Regex EmailRx = new(
+        @"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$", RegexOptions.Compiled);
+
+    public static bool IsValid(string? email) =>
+        !string.IsNullOrWhiteSpace(email) && email.Length <= 254 &&
+        EmailRx.IsMatch(email.Trim());
+
+    /// <summary>Login email must be a Gmail address (user rule: Gmail).</summary>
+    public static bool IsGmail(string? email) =>
+        IsValid(email) &&
+        Normalize(email).EndsWith("@gmail.com", StringComparison.Ordinal);
+
+    public static string Normalize(string? email) => (email ?? "").Trim().ToLowerInvariant();
+
+    public static string Mask(string? email)
+    {
+        var e = Normalize(email);
+        int at = e.IndexOf('@');
+        if (at <= 0) return "";
+        var local = e[..at];
+        var shown = local.Length <= 2 ? local[..1] : local[..2];
+        return shown + "***" + e[at..];
+    }
+}
+
+/// <summary>
+/// Time-boxed Gmail-login session state held by the agent. A login lasts
+/// LoginService.SessionTtl (8h); it counts as "fresh" for the first
+/// LoginService.FreshTtl (30 min) after the password was entered —
+/// sensitive/resume/repair work needs a fresh login.
+/// </summary>
+public sealed class LoginSessionState
+{
+    private readonly object _lock = new();
+    private readonly Func<DateTimeOffset> _clock;
+
+    public LoginSessionState(Func<DateTimeOffset>? clock = null) =>
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+
+    public string? SessionId { get; private set; }
+    public DateTimeOffset? LoggedInAt { get; private set; }
+    /// <summary>Alias of LoggedInAt (pre-login name, kept for callers).</summary>
+    public DateTimeOffset? VerifiedAt => LoggedInAt;
+    public DateTimeOffset? ExpiresAt { get; private set; }
+    public DateTimeOffset? FreshUntil { get; private set; }
+    public string MaskedEmail { get; private set; } = "";
+
+    public bool IsLoggedIn(DateTimeOffset? now = null)
+    {
+        lock (_lock)
+            return ExpiresAt is not null && (now ?? _clock()) < ExpiresAt.Value;
+    }
+
+    /// <summary>Alias of IsLoggedIn (pre-login name, kept for callers).</summary>
+    public bool IsVerified(DateTimeOffset? now = null) => IsLoggedIn(now);
+
+    /// <summary>Sensitive/resume/repair work needs a fresh login
+    /// (password entered within the last 30 minutes).</summary>
+    public bool IsFresh(DateTimeOffset? now = null)
+    {
+        lock (_lock)
+            return FreshUntil is not null && (now ?? _clock()) < FreshUntil.Value &&
+                   IsLoggedIn(now);
+    }
+
+    public void MarkLoggedIn(string sessionId, DateTimeOffset loggedInAt,
+        DateTimeOffset expiresAt, DateTimeOffset freshUntil, string maskedEmail)
+    {
+        lock (_lock)
+        {
+            SessionId = sessionId;
+            LoggedInAt = loggedInAt;
+            ExpiresAt = expiresAt;
+            FreshUntil = freshUntil;
+            MaskedEmail = maskedEmail ?? "";
+        }
+    }
+
+    /// <summary>Alias of MarkLoggedIn (pre-login name, kept for callers).</summary>
+    public void MarkVerified(string sessionId, DateTimeOffset verifiedAt,
+        DateTimeOffset expiresAt, DateTimeOffset freshUntil, string maskedEmail) =>
+        MarkLoggedIn(sessionId, verifiedAt, expiresAt, freshUntil, maskedEmail);
+
+    public void Revoke()
+    {
+        lock (_lock)
+        {
+            SessionId = null;
+            LoggedInAt = null;
+            ExpiresAt = null;
+            FreshUntil = null;
+            MaskedEmail = "";
+        }
+    }
+
+    public object Snapshot()
+    {
+        lock (_lock)
+        {
+            var now = _clock();
+            return new
+            {
+                loggedIn = IsLoggedIn(now),
+                verified = IsLoggedIn(now),
+                fresh = IsFresh(now),
+                maskedEmail = MaskedEmail,
+                loggedInAt = LoggedInAt?.ToString("o"),
+                expiresAt = ExpiresAt?.ToString("o"),
+                freshUntil = FreshUntil?.ToString("o"),
+                remainingSec = ExpiresAt is null
+                    ? 0
+                    : Math.Max(0, (long)(ExpiresAt.Value - now).TotalSeconds),
+            };
+        }
+    }
+}
+
+/// <summary>
+/// Stored login credential: Gmail address + PBKDF2 salt/hash only.
+/// The plain password is NEVER stored or logged anywhere. The host app
+/// keeps this in a DPAPI-protected ProtectedJsonStore file.
+/// </summary>
+public sealed class LoginCredentialDocument
+{
+    [JsonPropertyName("email")] public string Email { get; set; } = "";
+    [JsonPropertyName("saltB64")] public string SaltB64 { get; set; } = "";
+    [JsonPropertyName("hashB64")] public string HashB64 { get; set; } = "";
+    [JsonPropertyName("iterations")] public int Iterations { get; set; }
+    [JsonPropertyName("createdAtUtc")] public string CreatedAtUtc { get; set; } = "";
+}
+
+public sealed record LoginResult(bool Ok, string? ErrorCode, string Message);
+
+/// <summary>
+/// Gmail+password login (replaces email OTP, user order 2026-12-24).
+/// First run: SetupLocal (Gmail address + own password, PBKDF2-SHA256
+/// &gt;=210k iterations, 16-byte random salt, only the hash is stored).
+/// LoginLocal checks in constant time; 5 wrong tries lock login for
+/// 5 minutes. Every method here is LOCAL app-UI only — there is no
+/// remote login path, and the password never travels through chat,
+/// commands, logs, or storage in plain form.
+/// </summary>
+public sealed class LoginService
+{
+    public static readonly TimeSpan SessionTtl = TimeSpan.FromHours(8);
+    public static readonly TimeSpan FreshTtl = TimeSpan.FromMinutes(30);
+    public const int Pbkdf2Iterations = 210_000;
+    public const int SaltBytes = 16;
+    public const int HashBytes = 32;
+    public const int MinPasswordLength = 8;
+    public const int MaxFailedAttempts = 5;
+    public static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(5);
+
+    private readonly object _lock = new();
+    private readonly ProtectedJsonStore<LoginCredentialDocument> _store;
+    private readonly Func<DateTimeOffset> _clock;
+    private readonly Action<string, string>? _logEvent; // never the password
+    private int _failedAttempts;
+
+    public LoginSessionState Session { get; }
+    public DateTimeOffset? LockoutUntil { get; private set; }
+
+    public LoginService(ProtectedJsonStore<LoginCredentialDocument> store,
+        LoginSessionState? session = null, Func<DateTimeOffset>? clock = null,
+        Action<string, string>? logEvent = null)
+    {
+        _store = store;
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        Session = session ?? new LoginSessionState(_clock);
+        _logEvent = logEvent;
+    }
+
+    private void Log(string evt, string detail)
+    {
+        try { _logEvent?.Invoke(evt, detail); } catch { /* never crash on log */ }
+    }
+
+    private LoginCredentialDocument Doc() => _store.Load();
+
+    public bool IsConfigured
+    {
+        get
+        {
+            var doc = Doc();
+            return EmailUtil.IsGmail(doc.Email) &&
+                   !string.IsNullOrEmpty(doc.SaltB64) &&
+                   !string.IsNullOrEmpty(doc.HashB64) &&
+                   doc.Iterations > 0;
+        }
+    }
+
+    public string MaskedEmail => EmailUtil.Mask(Doc().Email);
+
+    private static byte[] Derive(string password, byte[] salt, int iterations) =>
+        Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations,
+            HashAlgorithmName.SHA256, HashBytes);
+
+    private void OpenSession(string email, DateTimeOffset now) =>
+        Session.MarkLoggedIn(Guid.NewGuid().ToString(), now,
+            now + SessionTtl, now + FreshTtl, EmailUtil.Mask(email));
+
+    private LoginResult? LockoutRefusal(DateTimeOffset now)
+    {
+        if (LockoutUntil is null || now >= LockoutUntil.Value) return null;
+        var minutes = Math.Max(1,
+            (int)Math.Ceiling((LockoutUntil.Value - now).TotalMinutes));
+        return new LoginResult(false, "login_locked_out",
+            $"Bohat zyada ghalat koshishen ho gayi. Login {minutes} minute " +
+            "ke liye band hai, phir dobara try karein. " +
+            "(Too many wrong tries; login is locked for a few minutes.)");
+    }
+
+    /// <summary>Count a wrong-password try; lock out at the limit.
+    /// Returns the refusal to show.</summary>
+    private LoginResult RegisterFailure(DateTimeOffset now, string evt)
+    {
+        _failedAttempts++;
+        if (_failedAttempts >= MaxFailedAttempts)
+        {
+            _failedAttempts = 0;
+            LockoutUntil = now + LockoutDuration;
+            Log("login_locked_out",
+                "5 ghalat koshishon par login 5 minute band kar diya gaya.");
+            return new LoginResult(false, "login_locked_out",
+                "Bohat zyada ghalat koshishen ho gayi. Login 5 minute ke " +
+                "liye band hai, phir dobara try karein. " +
+                "(Too many wrong tries; login locked for 5 minutes.)");
+        }
+        Log(evt, "Ghalat password likha gaya (app mein).");
+        var left = MaxFailedAttempts - _failedAttempts;
+        return new LoginResult(false, "login_wrong",
+            $"Gmail ya password ghalat hai. Dobara check karke likhein " +
+            $"({left} koshishen baqi). (Wrong Gmail or password.)");
+    }
+
+    private static LoginResult? ValidateNewPassword(string? password,
+        string? confirm)
+    {
+        if (password is null || password.Length < MinPasswordLength)
+            return new LoginResult(false, "password_too_short",
+                $"Password kam az kam {MinPasswordLength} haroof ka rakhein. " +
+                $"(Password must be at least {MinPasswordLength} characters.)");
+        if (!string.Equals(password, confirm, StringComparison.Ordinal))
+            return new LoginResult(false, "password_mismatch",
+                "Dono password ek jaisay nahi hain. Dobara likhein. " +
+                "(The two passwords do not match.)");
+        return null;
+    }
+
+    /// <summary>First-time setup, local app UI only. On success the user
+    /// is logged in right away (fresh session).</summary>
+    public LoginResult SetupLocal(string? email, string? password,
+        string? confirm)
+    {
+        lock (_lock)
+        {
+            var now = _clock();
+            if (IsConfigured)
+                return new LoginResult(false, "login_already_configured",
+                    "Login pehle se set hai. Apni Gmail aur password se login " +
+                    "karein. Password bhool gaye hain to app se login reset " +
+                    "karein. (Login is already set up.)");
+            var normalized = EmailUtil.Normalize(email);
+            if (!EmailUtil.IsGmail(normalized))
+                return new LoginResult(false, "gmail_required",
+                    "Sirf Gmail address chalega (@gmail.com wala). Apni sahi " +
+                    "Gmail likhein. (Only a @gmail.com address is accepted.)");
+            if (ValidateNewPassword(password, confirm) is { } invalid)
+                return invalid;
+            var salt = RandomNumberGenerator.GetBytes(SaltBytes);
+            _store.Save(new LoginCredentialDocument
+            {
+                Email = normalized,
+                SaltB64 = Convert.ToBase64String(salt),
+                HashB64 = Convert.ToBase64String(
+                    Derive(password!, salt, Pbkdf2Iterations)),
+                Iterations = Pbkdf2Iterations,
+                CreatedAtUtc = now.ToString("o"),
+            });
+            _failedAttempts = 0;
+            LockoutUntil = null;
+            OpenSession(normalized, now);
+            Log("login_setup",
+                "Gmail login set ho gaya: " + EmailUtil.Mask(normalized));
+            return new LoginResult(true, null,
+                "Login set ho gaya ✔ Aap login ho gaye hain (8 ghante). " +
+                "Password chat mein kabhi na likhein.");
+        }
+    }
+
+    /// <summary>Local app UI only. Constant-time password check.</summary>
+    public LoginResult LoginLocal(string? email, string? password)
+    {
+        lock (_lock)
+        {
+            var now = _clock();
+            if (!IsConfigured)
+                return new LoginResult(false, "login_not_configured",
+                    "Login abhi set nahi hai. Pehle app mein apni Gmail aur " +
+                    "password set karein. (Login is not set up yet.)");
+            if (LockoutRefusal(now) is { } locked) return locked;
+            var doc = Doc();
+            bool emailOk = string.Equals(EmailUtil.Normalize(email),
+                EmailUtil.Normalize(doc.Email), StringComparison.Ordinal);
+            byte[] expected, salt;
+            try
+            {
+                expected = Convert.FromBase64String(doc.HashB64);
+                salt = Convert.FromBase64String(doc.SaltB64);
+            }
+            catch (FormatException)
+            {
+                return new LoginResult(false, "login_not_configured",
+                    "Login data kharab hai. App se login reset karke dobara " +
+                    "set karein. (Stored login data is corrupt; reset it.)");
+            }
+            // Always derive, even on a wrong email, so timing does not
+            // reveal which part was wrong.
+            var actual = Derive(password ?? "", salt, doc.Iterations);
+            bool passwordOk = expected.Length == actual.Length &&
+                CryptographicOperations.FixedTimeEquals(expected, actual);
+            if (!emailOk || !passwordOk)
+                return RegisterFailure(now, "login_failed");
+            _failedAttempts = 0;
+            LockoutUntil = null;
+            OpenSession(doc.Email, now);
+            Log("login_ok",
+                "Gmail login ho gaya: " + EmailUtil.Mask(doc.Email));
+            return new LoginResult(true, null,
+                "Login ho gaya ✔ Session 8 ghante ke liye khul gaya hai.");
+        }
+    }
+
+    public void Logout(string reason = "")
+    {
+        Session.Revoke();
+        Log("login_logout",
+            string.IsNullOrWhiteSpace(reason) ? "Logout ho gaya." : reason);
+    }
+
+    /// <summary>Delete the stored credential + revoke the session.
+    /// Local app UI only (forgot-password route).</summary>
+    public LoginResult ResetLocal()
+    {
+        lock (_lock)
+        {
+            _store.Save(new LoginCredentialDocument());
+            Session.Revoke();
+            _failedAttempts = 0;
+            LockoutUntil = null;
+            Log("login_reset", "Login reset kar diya gaya (app se).");
+            return new LoginResult(true, null,
+                "Login reset ho gaya. Ab nayi Gmail aur password set karein.");
+        }
+    }
+
+    /// <summary>Change password, local app UI only. Wrong current
+    /// password counts toward the same lockout as login.</summary>
+    public LoginResult ChangePasswordLocal(string? currentPassword,
+        string? newPassword, string? confirm)
+    {
+        lock (_lock)
+        {
+            var now = _clock();
+            if (!IsConfigured)
+                return new LoginResult(false, "login_not_configured",
+                    "Login abhi set nahi hai. Pehle app mein apni Gmail aur " +
+                    "password set karein. (Login is not set up yet.)");
+            if (LockoutRefusal(now) is { } locked) return locked;
+            if (ValidateNewPassword(newPassword, confirm) is { } invalid)
+                return invalid;
+            var doc = Doc();
+            byte[] expected, salt;
+            try
+            {
+                expected = Convert.FromBase64String(doc.HashB64);
+                salt = Convert.FromBase64String(doc.SaltB64);
+            }
+            catch (FormatException)
+            {
+                return new LoginResult(false, "login_not_configured",
+                    "Login data kharab hai. App se login reset karke dobara " +
+                    "set karein. (Stored login data is corrupt; reset it.)");
+            }
+            var actual = Derive(currentPassword ?? "", salt, doc.Iterations);
+            bool currentOk = expected.Length == actual.Length &&
+                CryptographicOperations.FixedTimeEquals(expected, actual);
+            if (!currentOk)
+                return RegisterFailure(now, "login_password_change_failed");
+            var newSalt = RandomNumberGenerator.GetBytes(SaltBytes);
+            _store.Save(new LoginCredentialDocument
+            {
+                Email = doc.Email,
+                SaltB64 = Convert.ToBase64String(newSalt),
+                HashB64 = Convert.ToBase64String(
+                    Derive(newPassword!, newSalt, Pbkdf2Iterations)),
+                Iterations = Pbkdf2Iterations,
+                CreatedAtUtc = doc.CreatedAtUtc,
+            });
+            _failedAttempts = 0;
+            LockoutUntil = null;
+            // Password just entered = fresh login session.
+            OpenSession(doc.Email, now);
+            Log("login_password_changed",
+                "Password badal diya gaya (app se): " +
+                EmailUtil.Mask(doc.Email));
+            return new LoginResult(true, null,
+                "Password badal gaya ✔ Aap login hain. Naya password chat " +
+                "mein kabhi na likhein.");
+        }
+    }
+}

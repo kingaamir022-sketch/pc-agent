@@ -1,6 +1,7 @@
 """Har page ki alag mockup tasveer docs/mockups/ mein (PIL preview).
 
-Sidebar same, content asal v0.2.0 design ke mutabiq: rang-daar page hero
+Sidebar same, content asal v0.3.0 design ke mutabiq (Login page,
+Home par haal hi mein kiye gaye kaam, naya orb+A logo): rang-daar page hero
 banner, icon-tile card headers, accent patti, status tiles, button
 hierarchy. Icons shapes se draw hotay hain (koi font glyph/tofu nahi).
 Chalao: python3 docs/make-mockups.py
@@ -34,7 +35,7 @@ class Page:
         d.text((358, 12), title, font=F(32, 1), fill=INK)
         d.text((360, 56), subtitle, font=F(16), fill=MUT)
         x = W - 38
-        for label in ['Agent ON hai', 'OTP session khula', 'Relay online', 'Pair hai']:
+        for label in ['Agent ON hai', 'Login hai', 'Relay online', 'Pair hai']:
             w = int(d.textlength(label, font=F(15, 1))) + 56
             x -= w
             self.rr([x, 27, x + w, 65], 19, fill=GREENBG)
@@ -77,9 +78,10 @@ class Page:
         elif kind == 'pairing':
             C(6, 6, 2.6); C(14, 14, 2.6); L([(8, 8), (12, 12)])
             L([(6, 12.5), (6, 16.5)]); L([(14, 3.5), (14, 7.5)])
-        elif kind == 'otp':
-            C(7, 13, 3.4); L([(9.6, 10.4), (16.5, 3.5)])
-            L([(13.5, 6.5), (16, 9)]); L([(11, 9), (13, 11)])
+        elif kind == 'login':  # person + andar aata teer
+            C(7.5, 6.5, 3)
+            L([(2.5, 16.5), (3.5, 12.5), (7.5, 11), (11.5, 12.5), (12.5, 16.5)])
+            L([(12.5, 10), (17.5, 10)]); L([(15.2, 7.6), (17.6, 10), (15.2, 12.4)])
         elif kind == 'health':
             L([(10, 16.5), (6, 13.5), (4, 10.5), (4.5, 7), (7, 5), (10, 7.5),
                (13, 5), (15.5, 7), (16, 10.5), (14, 13.5), (10, 16.5)])
@@ -177,7 +179,7 @@ class Page:
         self.img.paste(logo, (27, 32), logo)
         d.text((114, 34), 'PC Agent', font=F(31, 1), fill='white')
         d.text((116, 76), 'apne PC ka control', font=F(17), fill=(143, 168, 200))
-        nav = [('home', 'Home'), ('pairing', 'Pairing'), ('otp', 'OTP Session'),
+        nav = [('home', 'Home'), ('pairing', 'Pairing'), ('login', 'Login'),
                ('health', 'PC Health'), ('security', 'Security'), ('kaam', 'Kaam'),
                ('chats', 'Chats'), ('settings', 'Settings'), ('log', 'Activity Log')]
         y = 140
@@ -197,7 +199,7 @@ class Page:
         t = 'Dobara ON Karo'
         d.text(((320 - d.textlength(t, font=F(21, 1))) / 2, H - 88), t,
                font=F(21, 1), fill='white')
-        for i, t in enumerate(['Sab band karo - Ctrl+Alt+Shift+S', 'v0.2.0 - Kharcha: 0']):
+        for i, t in enumerate(['Sab band karo - Ctrl+Alt+Shift+S', 'v0.3.0 - Kharcha: 0']):
             d.text(((320 - d.textlength(t, font=F(15))) / 2, H - 44 + i * 19), t,
                    font=F(15), fill=(143, 168, 200))
 
@@ -316,7 +318,7 @@ def hexc(h):
 
 
 # ---------- 1. Home ----------
-p = Page('home', 'Home', 'PC ki halat, jaldi kaam aur abhi kya ho raha hai')
+p = Page('home', 'Home', 'PC ki halat, jaldi kaam aur haal hi mein kiye gaye kaam')
 y = p.card(196, accent=BLUE)
 p.gradient_card(y, 196, (11, 31, 58), (14, 58, 93))
 logo = Image.open(os.path.join(HERE, '..', 'src/PcAgent.App/Assets/pc-agent-logo.png')
@@ -326,10 +328,10 @@ p.d.text((CX + 160, y + 32), 'DESKTOP-MUAVMPB', font=F(36, 1), fill='white')
 p.d.ellipse([CX + 162, y + 92, CX + 176, y + 106], fill=(74, 222, 128))
 p.d.text((CX + 186, y + 84), 'Online hai - Muse se jura hua', font=F(20, 1),
          fill=(134, 239, 172))
-p.d.text((CX + 160, y + 120), 'PC Agent v0.2.0  |  Kharcha: 0  |  Sirf aap ke PC ke liye',
+p.d.text((CX + 160, y + 120), 'PC Agent v0.3.0  |  Kharcha: 0  |  Sirf aap ke PC ke liye',
          font=F(17), fill=(168, 192, 220))
 x = CX + 160
-for label in ['Pair hai', 'Relay online', 'OTP session khula']:
+for label in ['Pair hai', 'Relay online', 'Login hai']:
     w = int(p.d.textlength(label, font=F(15, 1))) + 56
     p.rr([x, y + 148, x + w, y + 184], 18, fill=GREENBG)
     p.d.ellipse([x + 15, y + 162, x + 24, y + 171], fill=(22, 101, 52))
@@ -351,15 +353,18 @@ for i, (kind, label, sub) in enumerate(actions):
     p.icon(kind, ax + 40, ay + 38, BLUE, s=1.4)
     p.d.text((ax + 80, ay + 14), label, font=F(20, 1), fill=INK)
     p.d.text((ax + 80, ay + 42), sub, font=F(15), fill=MUT)
-y = p.card(252, accent=GREEN)
-p.card_head(y, 'clock', GREENBG, GREEN, 'Abhi kya ho raha hai',
-            'Har kaam saade alfaaz mein, waqt ke saath')
-for i, (txt, tm) in enumerate([('App kholi', '17:12'), ('Screen ki tasveer li', '17:10'),
-                               ('PC health check ki', '17:08'), ('Halat check ki', '17:05')]):
+y = p.card(340, accent=GREEN)
+p.card_head(y, 'clock', GREENBG, GREEN, 'Haal hi mein kiye gaye kaam',
+            'Aakhri kaam saade alfaaz mein, waqt aur nateeje ke saath')
+recent = [('App kholi', '17:12', True), ('Screen ki tasveer li', '17:10', True),
+          ('PC health check ki', '17:08', True), ('Halat check ki', '17:05', True),
+          ('Ek kaam nahi ho saka', '17:02', False), ('Files ka kaam kiya', '16:58', True)]
+for i, (txt, tm, ok) in enumerate(recent):
     ry = y + 100 + i * 38
-    p.d.ellipse([CX + 36, ry, CX + 62, ry + 26], fill=GREENBG)
-    p.icon('check', CX + 49, ry + 13, GREEN, s=0.95)
-    if i < 3:
+    p.d.ellipse([CX + 36, ry, CX + 62, ry + 26], fill=GREENBG if ok else REDBG)
+    p.icon('check' if ok else 'alert', CX + 49, ry + 13,
+           GREEN if ok else RED, s=0.95)
+    if i < len(recent) - 1:
         p.d.line([(CX + 49, ry + 28), (CX + 49, ry + 38)], fill=BORD, width=3)
     p.d.text((CX + 78, ry + 1), txt, font=F(18), fill=INK)
     p.d.text((CX + CW - 90, ry + 1), tm, font=F(16), fill=MUT)
@@ -381,12 +386,12 @@ p.step(y + 162, 2, 'Code yahan likhein', '8 harf wala code, misal: ABCD-EFGH')
 p.input(CX + 32, y + 226, 520, 'XXXX-XXXX', h=60, center=True, mono=True, muted=True)
 p.button(CX + 568, y + 226, CW - 600, 'Pair Karo', BLUE, icon='pairing', h=60)
 y = p.card(232)
-p.card_head(y, 'otp', BLUEBG, BLUE, 'Direct code (doosra tareeqa)',
+p.card_head(y, 'login', BLUEBG, BLUE, 'Direct code (doosra tareeqa)',
             'Relay na chale to yah code Muse ko dein')
 p.step(y + 104, 3, 'Direct code bana kar Muse ko dein',
        'Code screen par aayega, chat mein likh dein')
 p.button(CX + 32, y + 164, 430, 'Direct Pairing Code Banao', 'white',
-         ink=BLUE, outline=BORD, icon='otp', h=54)
+         ink=BLUE, outline=BORD, icon='login', h=54)
 y = p.card(196, accent=RED)
 p.card_head(y, 'alert', REDBG, RED, 'Rishta khatam karna',
             'Unpair karne se Muse is PC ko nahi chala sakega')
@@ -394,35 +399,43 @@ p.button(CX + 32, y + 104, 430, 'Unpair Karo (rishta khatam)', 'white',
          ink=RED, outline=(252, 165, 165), icon='alert', h=54)
 p.save('02-pairing')
 
-# ---------- 3. OTP ----------
-p = Page('otp', 'OTP Session', 'Chat ka kaam email code verify ke baad shuru hoga')
-p.hero('otp', hexc('#6D28D9'), hexc('#1D4ED8'), 'OTP Session',
-       'Chat ka kaam email code verify ke baad shuru hoga')
-p.tiles([('otp', 'SESSION', 'Khula hai', GREENBG, GREEN),
+# ---------- 3. Login ----------
+p = Page('login', 'Login', 'Gmail+password se login karein, phir chat ka kaam hoga')
+p.hero('login', hexc('#6D28D9'), hexc('#1D4ED8'), 'Login',
+       'Gmail+password se login karein, phir chat ka kaam hoga')
+p.tiles([('login', 'LOGIN', 'Login hai', GREENBG, GREEN),
          ('clock', 'BAQI WAQT', '24 minute', BLUEBG, BLUE),
-         ('mail', 'EMAIL', 'Set hai', GREENBG, GREEN),
-         ('security', 'CODE', 'Sirf app mein', AMBERBG, AMBER)])
-y = p.card(262)
-p.card_head(y, 'mail', BLUEBG, BLUE, 'Email set karein',
-            'OTP isi email par aayega, sirf yahan se badalta hai')
-p.step(y + 104, 1, 'Apni email likhein', 'Wohi email jo aap khud parhte hain')
-p.input(CX + 32, y + 164, 560, 'aapki@email.com', h=56, muted=True)
-p.button(CX + 608, y + 164, CW - 640, 'Email Save Karo', 'white',
-         ink=BLUE, outline=BORD, icon='save', h=56)
-y = p.card(400, accent=GREEN)
-p.card_head(y, 'otp', GREENBG, GREEN, 'Code mangwayen aur verify karein',
-            'Code kabhi chat mein mat likhein, sirf yahan likhein')
-p.step(y + 104, 2, 'OTP email par bhejein', '6-digit code email par aayega')
-p.button(CX + 32, y + 162, 430, 'OTP Email Par Bhejo', BLUE, icon='mail', h=56)
-p.step(y + 240, 3, '6-digit code yahan likhein', 'Code 5 minute mein khatam ho jata hai')
-p.input(CX + 32, y + 300, 340, '123456', h=62, center=True, mono=True, muted=True)
-p.button(CX + 388, y + 300, 340, 'OTP Verify Karo', GREEN, icon='check', h=62)
-y = p.card(150, accent=AMBER)
-p.card_head(y, 'power', AMBERBG, AMBER, 'Session band karna',
-            'Band karne ke baad naya kaam naye code se shuru hoga')
-p.button(CX + CW - 362, y + 88, 330, 'Session Band Karo (Logout)', 'white',
-         ink=MUT, outline=BORD, h=50)
-p.save('03-otp')
+         ('mail', 'GMAIL', 'Set hai', GREENBG, GREEN),
+         ('security', 'PASSWORD', 'Sirf app mein', AMBERBG, AMBER)])
+y = p.card(170, accent=GREEN)
+p.card_head(y, 'login', GREENBG, GREEN, 'Login halat',
+            'Password sirf is PC par is app mein likha jata hai - chat mein kabhi nahi')
+p.body_text(y + 104, 'Login hai: ki***@gmail.com  |  Baqi waqt: 24 minute')
+y = p.card(356)
+p.card_head(y, 'login', BLUEBG, BLUE, 'Login karein',
+            'Setup na ho to yahin pehli dafa Gmail+password banayen')
+p.form_row(y + 104, 'Gmail', 'aapki@gmail.com', w=430)
+p.d.text((CX + 32, y + 178), 'Password', font=F(18, 1), fill=INK)
+p.input(CX + CW - 462, y + 166, 300, '********', h=48)
+p.rr([CX + CW - 146, y + 178, CX + CW - 122, y + 202], 6, fill='white',
+     outline=(203, 213, 225), w=2)
+p.d.text((CX + CW - 114, y + 178), 'Dikhayen', font=F(16), fill=MUT)
+p.button(CX + 32, y + 240, CW - 64, 'Login Karo', GREEN, icon='login', h=60)
+p.body_text(y + 314, 'Login ke baad Logout aur Password badlein yahin aayenge.',
+            col=MUT, size=16)
+y = p.card(246, accent=RED)
+p.card_head(y, 'alert', REDBG, RED, 'Password bhool gaye?',
+            'Reset sirf is PC par is app se hota hai - chat se reset kabhi nahi hota')
+p.body_text(y + 100,
+            'KHABARDAR: Reset se purana login khatam ho jayega, naya setup hoga.',
+            col=RED)
+p.rr([CX + 32, y + 140, CX + 56, y + 164], 6, fill='white',
+     outline=(203, 213, 225), w=2)
+p.d.text((CX + 68, y + 140),
+         'Mein samajhta hoon: purana login khatam ho jayega', font=F(17), fill=INK)
+p.button(CX + 32, y + 180, 470, 'Purana Login Khatam Karo (Reset)', 'white',
+         ink=RED, outline=(252, 165, 165), icon='alert', h=54)
+p.save('03-login')
 
 # ---------- 4. Health ----------
 p = Page('health', 'PC Health', 'Masla solve hoga, PC sirf bohat bade khatray par band hoga')
@@ -497,7 +510,7 @@ p.hero('kaam', hexc('#B45309'), hexc('#B91C1C'), 'Kaam',
        'Ruka kaam, workspaces aur juri hui platforms')
 y = p.card(300, accent=AMBER)
 p.card_head(y, 'pause', AMBERBG, AMBER, 'Ruka hua kaam',
-            'PC band honay par kaam yahin se wahin se shuru hoga')
+            'Dobara login karne par kaam wahin se shuru hoga jahan ruka tha')
 tasks = [('CapCut video edit', 'Step 5 / 8', 62), ('Folder banana aur files rakhna', 'Step 2 / 4', 50)]
 for i, (name, sub, pct) in enumerate(tasks):
     ty = y + 104 + i * 92
@@ -567,9 +580,9 @@ p.button(CX + 44 + bw, y + 246, bw, 'Deny Karo', 'white',
 p.save('07-chats')
 
 # ---------- 8. Settings ----------
-p = Page('settings', 'Settings', 'Connection, email, permission aur startup')
+p = Page('settings', 'Settings', 'Connection, permission aur startup')
 p.hero('settings', hexc('#334155'), hexc('#0E7490'), 'Settings',
-       'Connection, email, permission aur startup')
+       'Connection, permission aur startup')
 y = p.card(196)
 p.card_head(y, 'wifi', BLUEBG, BLUE, 'Connection',
             'Relay ka address, jahan se Muse jorta hai')
@@ -583,12 +596,11 @@ p.card_head(y, 'power', GREENBG, GREEN, 'Startup',
             'PC on hotay hi agent khud tayyar ho jaye')
 p.toggle(CX + 32, y + 112)
 p.d.text((CX + 108, y + 114), 'Windows ke saath khud start ho', font=F(18), fill=INK)
-y = p.card(330)
-p.card_head(y, 'mail', BLUEBG, BLUE, 'Direct mode OTP email (SMTP)',
-            'Relay mode mein is ki zaroorat nahi')
-p.form_row(y + 104, 'SMTP host', 'smtp.gmail.com', w=340)
-p.form_row(y + 166, 'SMTP from email', 'aapki@email.com', w=340)
-p.form_row(y + 228, 'SMTP password / app-password', 'Khali chhorein to purana rahega', w=340)
+y = p.card(190, accent=GREEN)
+p.card_head(y, 'save', GREENBG, GREEN, 'Save karein',
+            'Saari settings ek saath save hongi')
+p.button(CX + CW - 362, y + 104, 330, 'Settings Save Karo', BLUE,
+         icon='save', h=56)
 p.save('08-settings')
 
 # ---------- 9. Activity Log ----------

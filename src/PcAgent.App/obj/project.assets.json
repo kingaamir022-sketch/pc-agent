@@ -1,0 +1,103 @@
+{
+  "version": 3,
+  "targets": {
+    "net8.0-windows7.0": {
+      "PcAgent.Core/0.3.0": {
+        "type": "project",
+        "framework": ".NETCoreApp,Version=v8.0",
+        "compile": {
+          "bin/placeholder/PcAgent.Core.dll": {}
+        },
+        "runtime": {
+          "bin/placeholder/PcAgent.Core.dll": {}
+        }
+      }
+    }
+  },
+  "libraries": {
+    "PcAgent.Core/0.3.0": {
+      "type": "project",
+      "path": "../PcAgent.Core/PcAgent.Core.csproj",
+      "msbuildProject": "../PcAgent.Core/PcAgent.Core.csproj"
+    }
+  },
+  "projectFileDependencyGroups": {
+    "net8.0-windows7.0": [
+      "PcAgent.Core >= 0.3.0"
+    ]
+  },
+  "packageFolders": {
+    "/home/hatch/.nuget/packages/": {}
+  },
+  "project": {
+    "version": "0.3.0",
+    "restore": {
+      "projectUniqueName": "/home/hatch/workspace/pc-agent/src/PcAgent.App/PcAgent.App.csproj",
+      "projectName": "PcAgent",
+      "projectPath": "/home/hatch/workspace/pc-agent/src/PcAgent.App/PcAgent.App.csproj",
+      "packagesPath": "/home/hatch/.nuget/packages/",
+      "outputPath": "/home/hatch/workspace/pc-agent/src/PcAgent.App/obj/",
+      "projectStyle": "PackageReference",
+      "configFilePaths": [
+        "/home/hatch/.nuget/NuGet/NuGet.Config"
+      ],
+      "originalTargetFrameworks": [
+        "net8.0-windows"
+      ],
+      "sources": {
+        "https://api.nuget.org/v3/index.json": {}
+      },
+      "frameworks": {
+        "net8.0-windows7.0": {
+          "targetAlias": "net8.0-windows",
+          "projectReferences": {
+            "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj": {
+              "projectPath": "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj"
+            }
+          }
+        }
+      },
+      "warningProperties": {
+        "warnAsError": [
+          "NU1605"
+        ]
+      },
+      "restoreAuditProperties": {
+        "enableAudit": "true",
+        "auditLevel": "low",
+        "auditMode": "direct"
+      }
+    },
+    "frameworks": {
+      "net8.0-windows7.0": {
+        "targetAlias": "net8.0-windows",
+        "imports": [
+          "net461",
+          "net462",
+          "net47",
+          "net471",
+          "net472",
+          "net48",
+          "net481"
+        ],
+        "assetTargetFallback": true,
+        "warn": true,
+        "downloadDependencies": [
+          {
+            "name": "Microsoft.WindowsDesktop.App.Ref",
+            "version": "[8.0.34, 8.0.34]"
+          }
+        ],
+        "frameworkReferences": {
+          "Microsoft.NETCore.App": {
+            "privateAssets": "all"
+          },
+          "Microsoft.WindowsDesktop.App.WindowsForms": {
+            "privateAssets": "none"
+          }
+        },
+        "runtimeIdentifierGraphPath": "/home/hatch/.dotnet/sdk/8.0.428/PortableRuntimeIdentifierGraph.json"
+      }
+    }
+  }
+}

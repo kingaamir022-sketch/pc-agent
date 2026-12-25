@@ -970,7 +970,7 @@ public sealed class WindowsOsLayer : IOsLayer
     /// <summary>
     /// Documented health-repair actions (fixed scripts only, no user
     /// input). Safe list runs automatically at boot; approval list runs
-    /// only after fresh OTP + approval (dispatcher gate). Compile-only
+    /// only after fresh login + approval (dispatcher gate). Compile-only
     /// until the live PC test; several need Administrator and report
     /// failure honestly instead of faking success.
     /// </summary>

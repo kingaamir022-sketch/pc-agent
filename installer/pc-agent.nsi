@@ -1,5 +1,5 @@
 ; PC Agent installer (NSIS)
-; Build: makensis /DVERSION=0.2.0 installer\pc-agent.nsi
+; Build: makensis /DVERSION=0.3.0 installer\pc-agent.nsi
 ; Expects publish\PcAgent.exe (single-file self-contained) at repo root.
 ; Per-user install (no admin needed): %LOCALAPPDATA%\Programs\PC Agent
 ; Update installs over the old version in place; user data in
@@ -9,7 +9,7 @@ Unicode True
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.2.0"
+  !define VERSION "0.3.0"
 !endif
 
 Name "PC Agent"

@@ -12,10 +12,11 @@ public sealed class DispatcherOptions
     public required string DeviceName { get; init; }
     public string AppVersion { get; init; } = Core.AppVersion.Current;
     public EmergencyStopState Stop { get; init; } = new();
-    /// <summary>Email-OTP verified session state. Default = unverified
-    /// (fail closed): chat commands do not execute until OTP verification
-    /// in the app. Host app supplies the live instance.</summary>
-    public OtpSessionState Session { get; init; } = new();
+    /// <summary>Gmail+password login session state. Default = logged out
+    /// (fail closed): chat/voice/local work does not execute until the
+    /// user logs in in the app. Host app supplies the live instance
+    /// (the same one its LoginService owns).</summary>
+    public LoginSessionState Session { get; init; } = new();
     public RateLimiter RateLimiter { get; init; } = new();
     public ActivityLog? Log { get; init; }
     public SecurityMonitor Security { get; init; } =
@@ -58,9 +59,10 @@ public sealed class DispatcherOptions
 /// <summary>
 /// Transport-agnostic command dispatcher. Never throws: every command returns
 /// a structured result/error per PROTOCOL.md. Safety order:
-/// validation -> local-origin check -> emergency stop -> local-only/OTP-in-chat
-/// -> unknown type -> policy guard -> voice gate -> OTP session gate (chat)
-/// -> sensitive gate (fresh OTP + approval) -> rate limit -> execute.
+/// validation -> local-origin check -> emergency stop -> local-only/
+/// secret-in-chat -> unknown type -> policy guard -> voice gate ->
+/// login gate (chat + voice + local) -> sensitive gate (fresh login +
+/// approval) -> rate limit -> execute.
 /// </summary>
 public sealed class CommandDispatcher
 {
@@ -232,18 +234,24 @@ public sealed class CommandDispatcher
                 "(A remote command cannot claim local origin.)");
         }
 
-        // Emergency stop: everything except ping is refused; only local
-        // re-enable. Active tasks are safely paused at the current step.
+        // Emergency stop: only status.ping / health.status /
+        // health.alertAck pass; only local re-enable. Active tasks are
+        // safely paused at the current step and the login session is
+        // revoked, so work cannot continue after re-enable without a
+        // fresh login in the app.
         if (_opt.Stop.IsStopped)
+        {
             _opt.Tasks.PauseActive("emergency_stop");
+            _opt.Session.Revoke();
+        }
         if (_opt.Stop.IsStopped && type != CommandTypes.StatusPing &&
             type != CommandTypes.HealthStatus &&
             type != CommandTypes.HealthAlertAck)
             return ResultObj.Failure(id, ErrorCodes.Stopped,
                 "Agent STOP mode mein hai. PC par app se dobara ON karein. (Emergency stop is active; re-enable locally on the PC.)");
 
-        // Pairing/settings/OTP-email/OTP-verify are local-only; OTP material
-        // in remote params is refused (OTP never travels through chat).
+        // Pairing/settings/Gmail-login are local-only; password/OTP
+        // material in remote params is refused (never travels in chat).
         var localOnlyError = OriginGate.LocalOnlyViolation(command, out var localOnlyMessage);
         if (localOnlyError is not null)
         {
@@ -280,39 +288,44 @@ public sealed class CommandDispatcher
             }
         }
 
-        // Chat rule: work starts only inside an email-OTP verified session
-        // (OTP entered in this app, never in chat). Ping stays allowed so
-        // the controller can report session state. Voice normal work and
-        // local UI work do not need the OTP session.
-        if (origin == CommandOrigin.Chat && type != CommandTypes.StatusPing &&
-            type != CommandTypes.HealthStatus &&
-            !_opt.Session.IsVerified() && !IsInScopeRunningTaskWork(command))
+        // Login rule (user 2026-12-24): chat AUR voice dono login ke
+        // baghair kaam nahi karte; local quick actions bhi login ke
+        // baad hi. Sirf status.ping + health.status hamesha allowed
+        // hain (controller halat bata sakay), aur local health.* bhi
+        // (PC par app se health alert ka jawab login se pehle bhi).
+        bool loginExempt = type == CommandTypes.StatusPing ||
+            type == CommandTypes.HealthStatus ||
+            (origin == CommandOrigin.Local &&
+             type.StartsWith("health.", StringComparison.OrdinalIgnoreCase));
+        if (!loginExempt && !_opt.Session.IsLoggedIn() &&
+            !IsInScopeRunningTaskWork(command))
         {
-            // Session expired: NEW tasks/commands and NEW sensitive
-            // approvals are blocked, but an already-started approved task
-            // (e.g. a CapCut video edit) keeps running to completion inside
-            // its recorded scope — it is NOT paused by expiry. Out-of-scope
-            // work on a running task pauses that task for fresh OTP.
+            // Session expired/logged out: NEW tasks/commands and NEW
+            // sensitive approvals are blocked, but an already-started
+            // approved task (e.g. a CapCut video edit) keeps running to
+            // completion inside its recorded scope — it is NOT paused by
+            // expiry. Out-of-scope work on a running task pauses that
+            // task for a fresh login.
             PauseOutOfScopeTask(command);
-            setCategory("otp_required");
-            return ResultObj.Failure(id, ErrorCodes.OtpRequired,
-                "Chat ka kaam shuru karne se pehle email OTP verify karein: " +
-                "OTP aap ki email par bheja jayega, code PC par app ki OTP screen " +
-                "mein likhein — chat mein kabhi nahi. (Chat work needs an email-OTP " +
-                "verified session; enter the code only in the app.)");
+            setCategory("login_required");
+            return ResultObj.Failure(id, ErrorCodes.LoginRequired,
+                "Kaam shuru karne se pehle PC par app mein Gmail+password se " +
+                "login karein — password chat mein kabhi nahi likhna. " +
+                "(Log in with Gmail+password in the app on the PC first; " +
+                "never type the password in chat.)");
         }
 
-        // Resume after absence needs a FRESH OTP verification (new code),
-        // not just any still-valid session.
-        if (origin == CommandOrigin.Chat && type == CommandTypes.TaskResume &&
+        // Resume after absence needs a FRESH login (password entered in
+        // the app within 30 minutes), not just any still-valid session.
+        if (origin != CommandOrigin.Local && type == CommandTypes.TaskResume &&
             !_opt.Session.IsFresh())
         {
-            setCategory("otp_fresh_required:task.resume");
-            return ResultObj.Failure(id, ErrorCodes.OtpFreshRequired,
-                "Ruka hua kaam dobara shuru karne ke liye naya email OTP verify " +
-                "karein: OTP email par mangwa kar app ki OTP screen mein likhein " +
-                "— chat mein kabhi nahi. Verify hote hi kaam wahin se shuru hoga " +
-                "jahan ruka tha. (Resuming needs a fresh OTP verification.)");
+            setCategory("login_fresh_required:task.resume");
+            return ResultObj.Failure(id, ErrorCodes.LoginFreshRequired,
+                "Ruka hua kaam dobara shuru karne ke liye app mein Gmail+password " +
+                "se fresh login karein (password chat mein kabhi nahi). Login " +
+                "hote hi kaam wahin se shuru hoga jahan ruka tha. " +
+                "(Resuming needs a fresh login in the app.)");
         }
 
         // Boot/health gate: never resume into danger. If boot health is
@@ -325,14 +338,14 @@ public sealed class CommandDispatcher
             return ResultObj.Failure(id, ErrorCodes.HealthCritical, healthBlock);
         }
 
-        if (origin == CommandOrigin.Chat &&
+        if (origin != CommandOrigin.Local &&
             type == CommandTypes.HealthRepairApprove &&
             !_opt.Session.IsFresh())
         {
-            setCategory("otp_fresh_required:health.repairApprove");
-            return ResultObj.Failure(id, ErrorCodes.OtpFreshRequired,
-                "Destructive repair ke liye naya email OTP verify karein " +
-                "(code app mein likhein, chat mein kabhi nahi).");
+            setCategory("login_fresh_required:health.repairApprove");
+            return ResultObj.Failure(id, ErrorCodes.LoginFreshRequired,
+                "Destructive repair ke liye app mein Gmail+password se fresh " +
+                "login karein (password chat mein kabhi nahi).");
         }
 
         // "Abhi band karo" via chat is a power action: explicit approval.
@@ -390,15 +403,16 @@ public sealed class CommandDispatcher
         if (SensitiveGate.IsSensitive(command, out var sensitiveReason))
         {
             setCategory(sensitiveReason);
-            // Sensitive chat work additionally needs a FRESH OTP
-            // verification — unless it is inside a running task's
-            // already-approved scope (that task must complete).
-            if (origin == CommandOrigin.Chat && !_opt.Session.IsFresh() &&
+            // Sensitive work additionally needs a FRESH login (password
+            // in the app within 30 minutes) — unless it is inside a
+            // running task's already-approved scope (that task must
+            // complete) or it is the local app UI itself.
+            if (origin != CommandOrigin.Local && !_opt.Session.IsFresh() &&
                 !IsInScopeRunningTaskWork(command))
-                return ResultObj.Failure(id, ErrorCodes.OtpFreshRequired,
-                    "Yeh sensitive kaam hai (" + sensitiveReason + "). Is ke liye fresh " +
-                    "email OTP verification chahiye: naya OTP email par mangwa kar app " +
-                    "mein verify karein. (Sensitive actions need a fresh OTP verification.)");
+                return ResultObj.Failure(id, ErrorCodes.LoginFreshRequired,
+                    "Yeh sensitive kaam hai (" + sensitiveReason + "). Is ke liye app " +
+                    "mein Gmail+password se fresh login chahiye — password chat " +
+                    "mein kabhi nahi. (Sensitive actions need a fresh login.)");
             if (!command.Approved && !IsInScopeRunningTaskWork(command))
                 return ResultObj.Failure(id, ErrorCodes.ApprovalRequired,
                     "Yeh sensitive kaam hai (" + sensitiveReason + "), pehle user ki approval chahiye. " +
@@ -481,8 +495,8 @@ public sealed class CommandDispatcher
                     paired = _opt.IsPaired(),
                     stopped = _opt.Stop.IsStopped,
                     permissionMode = _opt.Settings().NormalizedPermissionMode,
-                    otpEmailConfigured = EmailUtil.IsValid(_opt.Settings().OtpEmail),
-                    otpEmailMasked = EmailUtil.Mask(_opt.Settings().OtpEmail),
+                    loginConfigured = EmailUtil.IsGmail(_opt.Settings().LoginEmail),
+                    loginEmailMasked = EmailUtil.Mask(_opt.Settings().LoginEmail),
                     session = _opt.Session.Snapshot(),
                     pausedTasks = _opt.Tasks.Paused().Select(t => new
                     {
@@ -522,7 +536,7 @@ public sealed class CommandDispatcher
                 var origin = CommandOrigins.Parse(cmd.Origin);
                 var result = await Health.RespondAsync(
                     ReqString(p, "response"), origin,
-                    _opt.Session.IsVerified(),
+                    _opt.Session.IsLoggedIn(),
                     local: origin == CommandOrigin.Local, ct)
                     .ConfigureAwait(false);
                 return new
@@ -599,7 +613,7 @@ public sealed class CommandDispatcher
                         updatedAtUtc = m.UpdatedAtUtc,
                     }).ToList(),
                     note = "Memory sirf PC par app se badalti hai; " +
-                           "password/OTP/secret kabhi save nahi hota.",
+                           "password/secret kabhi save nahi hota.",
                 };
             case CommandTypes.ShellMemorySet:
             {
@@ -1027,7 +1041,7 @@ public sealed class CommandDispatcher
             }
             case CommandTypes.TaskResume:
             {
-                // Fresh-OTP (chat) / voice-sensitive gates already ran.
+                // Fresh-login / voice-sensitive gates already ran.
                 var task = _opt.Tasks.MarkResumed(ReqString(p, "taskId"));
                 AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
                 return await ResumePayloadAsync(task, ct).ConfigureAwait(false);
@@ -1036,13 +1050,13 @@ public sealed class CommandDispatcher
             {
                 var task = _opt.Tasks.Complete(ReqString(p, "taskId"),
                     OptString(p, "completionReport") ?? "",
-                    queueReport: !_opt.Session.IsVerified());
+                    queueReport: !_opt.Session.IsLoggedIn());
                 AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
                 return TaskPayload(task);
             }
             case CommandTypes.TaskCancel:
             {
-                // Cancel requires a verified session (chat gate above).
+                // Cancel requires a login session (login gate above).
                 var task = _opt.Tasks.Cancel(ReqString(p, "taskId"));
                 AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
                 return TaskPayload(task);
@@ -1202,8 +1216,8 @@ public sealed class CommandDispatcher
 
     /// <summary>
     /// User correction 2026-12-24: an already-started, already-approved
-    /// task (especially a CapCut video edit) must COMPLETE even if the OTP
-    /// session expires while the user is away. Commands bound to an active
+    /// task (especially a CapCut video edit) must COMPLETE even if the
+    /// login session expires while the user is away. Commands bound to an active
     /// task and inside its recorded scope are allowed unverified;
     /// checkpoint/complete bookkeeping for that task too. Everything else
     /// (new tasks, unbound commands, out-of-scope steps) stays blocked.
@@ -1221,7 +1235,7 @@ public sealed class CommandDispatcher
     }
 
     /// <summary>Out-of-scope work on a running task pauses it at the
-    /// current step, waiting for fresh OTP + approval (decision needed).</summary>
+    /// current step, waiting for fresh login + approval (decision needed).</summary>
     private void PauseOutOfScopeTask(CommandObj command)
     {
         var taskId = OptString(command.Params, "taskId");
@@ -1233,9 +1247,9 @@ public sealed class CommandDispatcher
         try
         {
             _opt.Tasks.Checkpoint(taskId, null, null, null,
-                "fresh OTP + approval chahiye: " + violation, null, null,
+                "fresh login + approval chahiye: " + violation, null, null,
                 null, null, null, null, null);
-            _opt.Tasks.Pause(taskId, "awaiting_fresh_otp_approval");
+            _opt.Tasks.Pause(taskId, "awaiting_fresh_login_approval");
         }
         catch { /* pausing must not mask the refusal */ }
     }

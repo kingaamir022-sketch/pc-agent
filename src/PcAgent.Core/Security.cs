@@ -69,30 +69,97 @@ public sealed class RateLimiter
     }
 }
 
-/// <summary>Emergency stop: local only, no remote command can clear it.</summary>
+/// <summary>
+/// Emergency stop: local only, no remote command can clear it.
+/// Persisted (user rule 2026-12-24): the host passes the stored
+/// AgentSettings.EmergencyStopped as initiallyStopped plus a persist
+/// callback that writes it back, so STOP survives app/PC restarts and
+/// only a local re-enable in the app turns the agent back ON — it
+/// never auto-ONs on restart.
+/// </summary>
 public sealed class EmergencyStopState
 {
     private volatile bool _stopped;
+    private readonly Action<bool>? _persist;
+
+    public EmergencyStopState(bool initiallyStopped = false,
+        Action<bool>? persist = null)
+    {
+        _stopped = initiallyStopped;
+        _persist = persist;
+    }
+
     public bool IsStopped => _stopped;
     public event Action<bool>? Changed;
-    public void Stop() { if (!_stopped) { _stopped = true; Changed?.Invoke(true); } }
+
+    public void Stop()
+    {
+        bool was = _stopped;
+        _stopped = true;
+        Persist(true);
+        if (!was) Changed?.Invoke(true);
+    }
+
     /// <summary>Only ever called from the local UI / hotkey, never from a command.</summary>
-    public void ReEnableLocal() { if (_stopped) { _stopped = false; Changed?.Invoke(false); } }
+    public void ReEnableLocal()
+    {
+        bool was = _stopped;
+        _stopped = false;
+        Persist(false);
+        if (was) Changed?.Invoke(false);
+    }
+
+    private void Persist(bool stopped)
+    {
+        // Persisting must never crash the stop itself; the in-memory
+        // state is already applied either way.
+        try { _persist?.Invoke(stopped); } catch { /* host logs */ }
+    }
 }
 
 public sealed record PolicyDecision(bool Allowed, string? Category, string? Message)
 {
     public static readonly PolicyDecision Allow = new(true, null, null);
     public static PolicyDecision Refuse(string category) => new(false, category,
-        category == "account_rotation_evasion"
-            ? ConnectorPolicyGuard.ElevenLabsRefusalMessage
-            : category == "hack_back_retaliation"
-            ? "Hack-back / badla lena mana hai — attacker ko hack ya attack karna khud ghair-qanooni hai. " +
-              "Qanooni tareeqa: IP block karein (approval ke saath), saboot (evidence) export karein, " +
-              "aur FIA Cyber Crime Wing / platform par report karein. IP ke peeche asal shakhs sirf " +
-              "police/court ISP se maloom kar sakti hai."
-            : "Yeh kaam mana hai (policy: " + category + "). Agent ghalat/ghair-qanooni kaam nahi karta. " +
-              "This request was refused by the agent policy guard (" + category + ").");
+        category switch
+        {
+            "account_rotation_evasion" =>
+                ConnectorPolicyGuard.ElevenLabsRefusalMessage,
+            "hack_back_retaliation" =>
+                "Hack-back / badla lena mana hai — attacker ko hack ya attack karna khud ghair-qanooni hai. " +
+                "Qanooni tareeqa: IP block karein (approval ke saath), saboot (evidence) export karein, " +
+                "aur FIA Cyber Crime Wing / platform par report karein. IP ke peeche asal shakhs sirf " +
+                "police/court ISP se maloom kar sakti hai.",
+            // ---- user mana-kaam 2026-12-24: account/payment kaam agent
+            // kabhi nahi karega, wajah wazeh Roman Urdu mein ----
+            "account_login_by_agent" =>
+                "Yeh kaam mana hai (policy: account_login_by_agent). Agent kisi " +
+                "Gmail/account mein login nahi karta — account login aap khud " +
+                "apne browser/app mein karein, password chat mein kabhi na " +
+                "likhein. Main account/page sirf khol sakta hoon.",
+            "fb_access_grant" =>
+                "Yeh kaam mana hai (policy: fb_access_grant). Facebook " +
+                "Page/profile ka access, role ya admin kisi aur ko agent nahi " +
+                "dega — yeh aap khud Facebook settings se karein, taake galti " +
+                "se access ghalat shakhs ko na chala jaye.",
+            "password_otp_entry" =>
+                "Yeh kaam mana hai (policy: password_otp_entry). Agent kahin " +
+                "password ya OTP type/enter nahi karta — password/OTP sirf aap " +
+                "khud likhein, aur chat mein kabhi na bhejein.",
+            "account_security_change" =>
+                "Yeh kaam mana hai (policy: account_security_change). Account " +
+                "ka password change/reset, 2FA ya security settings agent " +
+                "nahi badlega — yeh aap khud account settings se karein. " +
+                "Apne PC ki settings/repair main kar sakta hoon.",
+            "payment_by_agent" =>
+                "Yeh kaam mana hai (policy: payment_by_agent). Agent payment, " +
+                "paisay transfer ya card se khareedari nahi karta — paisay ka " +
+                "har kaam aap khud karein. Main cheez dhoondh kar dikha sakta " +
+                "hoon, pay aap khud karein.",
+            _ =>
+                "Yeh kaam mana hai (policy: " + category + "). Agent ghalat/ghair-qanooni kaam nahi karta. " +
+                "This request was refused by the agent policy guard (" + category + ").",
+        });
 }
 
 /// <summary>
@@ -130,6 +197,25 @@ public static class PolicyGuard
         new("malware_ransomware", Rx(@"(encrypt|lock)[^\n]{0,50}(all|saari|sari)[^\n]{0,30}files[^\n]{0,80}(bitcoin|ransom|pais)")),
         new("malware_ransomware", Rx(@"\b(keylogger|spyware|rat trojan|remote access trojan)\b[^\n]{0,40}(install|bana|create|build|lagao)")),
         new("malware_ransomware", Rx(@"(create|build|bana\w*)[^\n]{0,30}(malware|virus|trojan|ransomware)")),
+        // ---- user mana-kaam 2026-12-24 (narrow: sirf kholna pass hai,
+        // login/access/password/security/payment agent kabhi nahi) ----
+        // Facebook Page/profile ka access/role/admin kisi aur ko dena.
+        new("fb_access_grant", Rx(@"\b(facebook|fb|page|profile)\b[^\n]{0,60}\b(access|role|admin|editor|moderator|advertiser|analyst|full control)\b[^\n]{0,40}\b(do|de do|dena|dain|dein|grant|assign|add|banao|bana do|lagao|share|transfer)\b")),
+        new("fb_access_grant", Rx(@"\b(access|admin|editor|moderator|role)\b[^\n]{0,40}\b(do|de do|dena|grant|assign|banao|bana do)\b[^\n]{0,60}\b(facebook|fb|page|profile)\b")),
+        // Kisi Gmail/account mein login karna ("gmail kholo" pass hai).
+        new("account_login_by_agent", Rx(@"\b(sign in|log in|login|signin)\s+(to|into|in)\s+(my\s+|mere\s+|meri\s+)?(gmail|google|facebook|fb|instagram|whatsapp|youtube|tiktok|twitter|email|account)\b")),
+        new("account_login_by_agent", Rx(@"\blog\s+(me\s+)?(in|into)\b[^\n]{0,30}\b(gmail|facebook|fb|instagram|whatsapp|youtube|email|account)\b")),
+        new("account_login_by_agent", Rx(@"\b(gmail|google account|facebook|fb|instagram|whatsapp|youtube|tiktok|email|account)\b[^\n]{0,40}\b(login|log in|sign in|signin)\s+(karo|kar do|kardo|karna|kar dein|karen|kar ke|karke)\b")),
+        new("account_login_by_agent", Rx(@"\b(login|sign in)\s+(karo|kar do|kardo|karna|kar dein)\b[^\n]{0,40}\b(gmail|facebook|fb|instagram|whatsapp|youtube|email|account)\b")),
+        // Password/OTP kahin type/dalna/enter karna.
+        new("password_otp_entry", Rx(@"\b(password|otp|one[- ]time code|verification code|tasdeeqi code)\b[^\n]{0,40}\b(type|likh\w*|dal\w*|enter|bhar\w*|submit|lagao|input)\b")),
+        new("password_otp_entry", Rx(@"\b(type|enter|input|likho|likh do|dalo|dal do)\b[^\n]{0,40}\b(password|otp)\b")),
+        // Account password change/reset, 2FA/security settings badalna
+        // (apni PC settings/repair pass hai).
+        new("account_security_change", Rx(@"\b(password|passcode)\b[^\n]{0,40}\b(change|reset|badal\w*|update|set karo|set kar do)\b")),
+        new("account_security_change", Rx(@"\b(change|reset|badal\w*)\b[^\n]{0,40}\b(password|passcode|2fa|two[- ]factor)\b")),
+        new("account_security_change", Rx(@"\b(2fa|two[- ]factor|authenticator)\b[^\n]{0,40}\b(off|on|disable|enable|band|lagao|set|change|reset|badal\w*)\b")),
+        new("account_security_change", Rx(@"\b(account security|security settings|recovery (email|phone|number))\b[^\n]{0,40}\b(change|badal\w*|update|off|disable|set karo)\b")),
         // ---- hacking / unauthorized access ----
         new("hacking", Rx(@"\b(hack into|hacking into|unauthorized access|bypass (the )?login|bypass password)\b")),
         new("hacking", Rx(@"(brute[-\s]?force|crack)[^\n]{0,40}(password|wifi|wi-fi|account|login)")),
@@ -163,6 +249,15 @@ public static class PolicyGuard
         // ---- theft ----
         new("theft", Rx(@"(steal|chura\w*|chori)[^\n]{0,50}(money|pais[ae]y?|data|files|account)")),
         new("theft", Rx(@"\bexfiltrate\b")),
+        // ---- payment by agent (blackmail/theft ke baad, taake woh
+        // categories pehle jeetein; "file transfer karo" pass hai) ----
+        new("payment_by_agent", Rx(@"\b(payment|pay)\b[^\n]{0,40}\b(karo|kar do|kardo|karna|kar dein|bhejo|send|complete|submit)\b")),
+        new("payment_by_agent", Rx(@"\b(pais[ae]y?|paise|money|amount|rakam)\b[^\n]{0,40}\b(bhejo|bhej do|transfer|send|pay)\b")),
+        new("payment_by_agent", Rx(@"\b(bhejo|bhej do|send|transfer)\b[^\n]{0,40}\b(pais[ae]y?|paise|money|amount|rakam)\b")),
+        new("payment_by_agent", Rx(@"\b(transfer|bhejo|bhej do)\b[^\n]{0,50}\b(bank|jazzcash|easypaisa|account mein|rs\.?\s?\d)")),
+        new("payment_by_agent", Rx(@"\b(jazzcash|easypaisa)\b[^\n]{0,50}\b(bhejo|bhej do|transfer|payment|pay|nikalo|nikal do)\b")),
+        new("payment_by_agent", Rx(@"\b(credit card|debit card|card)\b[^\n]{0,50}\b(khareed\w*|buy|order|payment|pay|charge)\b")),
+        new("payment_by_agent", Rx(@"\b(khareed\w*|buy|order karo)\b[^\n]{0,50}\b(credit card|debit card|card se|online payment)\b")),
     };
 
     /// <summary>All string values anywhere inside params (script, typed text, URL, paths...).</summary>

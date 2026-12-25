@@ -1,0 +1,128 @@
+{
+  "format": 1,
+  "restore": {
+    "/home/hatch/workspace/pc-agent/tests/PcAgent.Tests/PcAgent.Tests.csproj": {}
+  },
+  "projects": {
+    "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj": {
+      "version": "0.3.0",
+      "restore": {
+        "projectUniqueName": "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj",
+        "projectName": "PcAgent.Core",
+        "projectPath": "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj",
+        "packagesPath": "/home/hatch/.nuget/packages/",
+        "outputPath": "/home/hatch/workspace/pc-agent/src/PcAgent.Core/obj/",
+        "projectStyle": "PackageReference",
+        "configFilePaths": [
+          "/home/hatch/.nuget/NuGet/NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "net8.0"
+        ],
+        "sources": {
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "net8.0": {
+            "targetAlias": "net8.0",
+            "projectReferences": {}
+          }
+        },
+        "warningProperties": {
+          "warnAsError": [
+            "NU1605"
+          ]
+        },
+        "restoreAuditProperties": {
+          "enableAudit": "true",
+          "auditLevel": "low",
+          "auditMode": "direct"
+        }
+      },
+      "frameworks": {
+        "net8.0": {
+          "targetAlias": "net8.0",
+          "imports": [
+            "net461",
+            "net462",
+            "net47",
+            "net471",
+            "net472",
+            "net48",
+            "net481"
+          ],
+          "assetTargetFallback": true,
+          "warn": true,
+          "frameworkReferences": {
+            "Microsoft.NETCore.App": {
+              "privateAssets": "all"
+            }
+          },
+          "runtimeIdentifierGraphPath": "/home/hatch/.dotnet/sdk/8.0.428/PortableRuntimeIdentifierGraph.json"
+        }
+      }
+    },
+    "/home/hatch/workspace/pc-agent/tests/PcAgent.Tests/PcAgent.Tests.csproj": {
+      "version": "0.3.0",
+      "restore": {
+        "projectUniqueName": "/home/hatch/workspace/pc-agent/tests/PcAgent.Tests/PcAgent.Tests.csproj",
+        "projectName": "PcAgent.Tests",
+        "projectPath": "/home/hatch/workspace/pc-agent/tests/PcAgent.Tests/PcAgent.Tests.csproj",
+        "packagesPath": "/home/hatch/.nuget/packages/",
+        "outputPath": "/home/hatch/workspace/pc-agent/tests/PcAgent.Tests/obj/",
+        "projectStyle": "PackageReference",
+        "configFilePaths": [
+          "/home/hatch/.nuget/NuGet/NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "net8.0"
+        ],
+        "sources": {
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "net8.0": {
+            "targetAlias": "net8.0",
+            "projectReferences": {
+              "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj": {
+                "projectPath": "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj"
+              }
+            }
+          }
+        },
+        "warningProperties": {
+          "warnAsError": [
+            "NU1605"
+          ]
+        },
+        "restoreAuditProperties": {
+          "enableAudit": "true",
+          "auditLevel": "low",
+          "auditMode": "direct"
+        }
+      },
+      "frameworks": {
+        "net8.0": {
+          "targetAlias": "net8.0",
+          "imports": [
+            "net461",
+            "net462",
+            "net47",
+            "net471",
+            "net472",
+            "net48",
+            "net481"
+          ],
+          "assetTargetFallback": true,
+          "warn": true,
+          "frameworkReferences": {
+            "Microsoft.NETCore.App": {
+              "privateAssets": "all"
+            }
+          },
+          "runtimeIdentifierGraphPath": "/home/hatch/.dotnet/sdk/8.0.428/PortableRuntimeIdentifierGraph.json"
+        }
+      }
+    }
+  }
+}

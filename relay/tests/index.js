@@ -4,7 +4,7 @@
 // scans the directory instead, only *.test.js files match, so this file is
 // not double-run.
 import './commands.test.js';
-import './otp.test.js';
+import './login.test.js';
 import './pairing.test.js';
 import './security.test.js';
 import './worker.test.js';

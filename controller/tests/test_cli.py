@@ -41,6 +41,10 @@ class FakeAgent:
         self.shared_secret = None
         self.seen_ids = set()
         self.last_command = None
+        # App login snapshot the device would report (password stays in app).
+        self.login = {"loggedIn": True, "fresh": True,
+                      "maskedEmail": "aa***@example.com",
+                      "expiresAt": "2099-01-01T00:00:00Z"}
 
     def accept_pairing_payload(self, code, payload):
         opened = crypto.decrypt_pairing_payload(code, payload)
@@ -139,10 +143,11 @@ def make_handler(agent: FakeAgent, relay_state: dict | None):
                                      "hello": relay_state["hello"]})
                 else:
                     self._send(200, {"status": "claimed", "deviceId": DEVICE_ID})
-            elif relay_state is not None and self.path == f"/devices/{DEVICE_ID}/session":
-                self._send(200, {"deviceId": DEVICE_ID, "verified": True,
-                                 "fresh": True, "maskedEmail": "aa***@example.com",
-                                 "remainingSec": 1700})
+            elif self.path in ("/login-status",
+                               f"/devices/{DEVICE_ID}/login-status"):
+                login = (relay_state or {}).get("login", agent.login)
+                self._send(200, {"deviceId": DEVICE_ID, "online": True,
+                                 "login": login})
             elif relay_state is not None and self.path == "/devices":
                 relay_state["auth_seen"] = self.headers.get("Authorization")
                 self._send(200, [{"deviceId": DEVICE_ID, "deviceName": "Test PC",
@@ -173,13 +178,6 @@ def make_handler(agent: FakeAgent, relay_state: dict | None):
                 relay_state["hello"] = agent.accept_pairing_payload(
                     PAIR_CODE, body["payload"])
                 self._send(200, {"ok": True})
-            elif relay_state is not None and self.path == f"/devices/{DEVICE_ID}/otp/request":
-                relay_state["otp_requested"] = True
-                self._send(202, {"ok": True, "sent": True,
-                                 "maskedEmail": "aa***@example.com",
-                                 "expiresAt": "2099-01-01T00:00:00Z"})
-            elif relay_state is not None and self.path == f"/devices/{DEVICE_ID}/session/revoke":
-                self._send(200, {"ok": True, "verified": False})
             elif relay_state is not None and self.path == f"/devices/{DEVICE_ID}/commands":
                 if relay_state.get("offline_remaining", 0) > 0:
                     relay_state["offline_remaining"] -= 1
@@ -295,6 +293,37 @@ class TestDirectFlow(CliTestBase):
         self.assertEqual(code, 0, output)
         self.assertTrue(json.loads(output)["data"]["paired"])
 
+    def test_direct_login_status_and_gate(self):
+        self.pair_direct()
+        code, output = self.run_cli([
+            "login-status", "--direct", "--host", "127.0.0.1",
+            "--port", str(self.port), "--config", self.config,
+            "--timeout", "10"])
+        self.assertEqual(code, 0, output)
+        self.assertTrue(json.loads(output)["login"]["loggedIn"])
+
+        # Logged out in the app: work is refused pre-send (chat + voice),
+        # status.ping still allowed.
+        self.agent.login = {"loggedIn": False, "fresh": False,
+                            "maskedEmail": "", "expiresAt": None}
+        self.agent.last_command = None
+        code, output = self.run_cli([
+            "direct", "--host", "127.0.0.1", "--port", str(self.port),
+            "--config", self.config, "--type", "mouse.click",
+            "--params", '{"x": 1, "y": 2}', "--task", "click karo",
+            "--timeout", "10"])
+        self.assertEqual(code, 3, output)
+        printed = json.loads(output)
+        self.assertEqual(printed["error"]["code"], "login_required")
+        self.assertIn("Password chat mein kabhi nahi", printed["message"])
+        self.assertIsNone(self.agent.last_command, "nothing must be sent")
+
+        code, output = self.run_cli([
+            "status", "--direct", "--host", "127.0.0.1",
+            "--port", str(self.port), "--config", self.config,
+            "--timeout", "10"])
+        self.assertEqual(code, 0, output)
+
 
 class TestRelayFlow(CliTestBase):
     relay = True
@@ -348,7 +377,7 @@ class TestDeviceOfflineRetry(TestRelayFlow):
         self.assertEqual(self.relay_state["offline_hits"], 2)
 
 
-class TestVoiceAndOtpCli(TestRelayFlow):
+class TestVoiceAndLoginCli(TestRelayFlow):
     def pair_relay(self):
         code, output = self.run_cli([
             "pair", "--relay", f"http://127.0.0.1:{self.port}",
@@ -374,36 +403,73 @@ class TestVoiceAndOtpCli(TestRelayFlow):
         self.assertEqual(json.loads(output)["error"]["category"],
                          "voice_security_refused")
 
-    def test_otp_request_session_status_revoke(self):
+    def test_login_status_and_gate_chat_and_voice(self):
         self.pair_relay()
         code, output = self.run_cli([
-            "otp-request", "--config", self.config, "--timeout", "10"])
+            "login-status", "--config", self.config, "--timeout", "10"])
         self.assertEqual(code, 0, output)
-        self.assertTrue(self.relay_state.get("otp_requested"))
-        self.assertIn("aa***@example.com", output)
+        printed = json.loads(output)
+        self.assertTrue(printed["login"]["loggedIn"])
+        self.assertEqual(printed["login"]["maskedEmail"], "aa***@example.com")
+
+        # Device reports logged out: chat and voice work both refused
+        # pre-send with Roman Urdu guidance; status.ping still allowed.
+        self.relay_state["login"] = {"loggedIn": False, "fresh": False,
+                                     "maskedEmail": "", "expiresAt": None}
+        code, output = self.run_cli([
+            "login-status", "--config", self.config, "--timeout", "10"])
+        self.assertEqual(code, 0, output)
+        self.assertIn("Gmail + password se login karein",
+                      json.loads(output)["message"])
+        self.assertIn("Password chat mein kabhi nahi",
+                      json.loads(output)["message"])
+
+        self.agent.last_command = None
+        for origin in ("chat", "voice"):
+            code, output = self.run_cli([
+                "send", "--config", self.config, "--type", "mouse.click",
+                "--params", '{"x": 1, "y": 2}', "--origin", origin,
+                "--task", "click karo", "--timeout", "10"])
+            self.assertEqual(code, 3, output)
+            self.assertEqual(json.loads(output)["error"]["code"],
+                             "login_required")
+        self.assertIsNone(self.agent.last_command, "nothing must be sent")
 
         code, output = self.run_cli([
-            "session-status", "--config", self.config, "--timeout", "10"])
+            "status", "--config", self.config, "--timeout", "10",
+            "--poll-interval", "0.05"])
         self.assertEqual(code, 0, output)
-        self.assertTrue(json.loads(output)["verified"])
 
+        # Logged in again: work flows.
+        self.relay_state["login"] = {"loggedIn": True, "fresh": False,
+                                     "maskedEmail": "aa***@example.com",
+                                     "expiresAt": "2099-01-01T00:00:00Z"}
         code, output = self.run_cli([
-            "session-revoke", "--config", self.config, "--timeout", "10"])
+            "send", "--config", self.config, "--type", "mouse.click",
+            "--params", '{"x": 3, "y": 4}', "--task", "click karo",
+            "--timeout", "10", "--poll-interval", "0.05"])
         self.assertEqual(code, 0, output)
-        self.assertFalse(json.loads(output)["verified"])
 
-    def test_otp_never_accepted_by_cli(self):
-        code, output = self.run_cli([
-            "send", "--config", self.config, "--type", "status.ping",
-            "--otp", "123456"])
-        self.assertEqual(code, 3, output)
-        self.assertEqual(json.loads(output)["error"]["code"], "otp_in_chat")
+    def test_password_otp_never_accepted_and_otp_commands_removed(self):
+        for flag in ("--otp", "--password"):
+            code, output = self.run_cli([
+                "send", "--config", self.config, "--type", "status.ping",
+                flag, "123456"])
+            self.assertEqual(code, 3, output)
+            self.assertEqual(json.loads(output)["error"]["code"],
+                             "password_otp_entry")
 
         code, output = self.run_cli([
             "send", "--config", self.config, "--type", "status.ping",
             "--task", "otp code hai 123456"])
         self.assertEqual(code, 3, output)
         self.assertEqual(json.loads(output)["error"]["category"], "otp_in_chat")
+
+        for removed in ("otp-request", "session-status", "session-revoke"):
+            code, output = self.run_cli([removed, "--config", self.config])
+            self.assertEqual(code, 3, output)
+            self.assertEqual(json.loads(output)["error"]["code"], "otp_removed")
+            self.assertIn("login-status", output)
 
 
 class TestCliErrors(CliTestBase):

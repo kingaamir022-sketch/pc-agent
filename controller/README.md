@@ -139,7 +139,7 @@ VPN/proxy; lookup output and alerts say so explicitly. The exact
 identity/address behind an IP can only be obtained by police/court
 through the ISP — Muse cannot and must not claim to identify the person.
 
-### Voice origin + email OTP session
+### Voice origin + app login gate
 
 Commands carry `--origin chat|voice` (default chat) on send/direct/
 status/security-*. Voice may do normal work only: sensitive actions,
@@ -147,34 +147,40 @@ security commands, and pairing/settings changes are refused pre-send
 (exit 3, `voice_security_refused`) and again by the agent — origin is
 inside the envelope MAC/AAD, so it cannot be flipped in transit.
 
-Chat work needs a verified email-OTP session first:
+Chat **and** voice work need the Gmail + password login inside the PC
+Agent app. The password is typed ONLY in the app — it never reaches
+chat, this controller or the relay. The device reports
+`{loggedIn, fresh, maskedEmail, expiresAt}` to the relay; before sending
+any command except `status.ping` (always allowed), the controller reads
+that snapshot and refuses pre-send when logged out (exit 3,
+`login_required`, Roman Urdu guidance: log in in the app, never send
+the password in chat). Sensitive actions additionally need a *fresh*
+login plus `--approved` at the agent.
 
 ```bash
-python3 pc_agent.py otp-request      # OTP emailed to the address set in the app
-python3 pc_agent.py session-status   # masked email + verified/fresh state
-python3 pc_agent.py session-revoke   # close the session
+python3 pc_agent.py login-status   # loggedIn/fresh/masked email/expiry
 ```
 
-The user types the code ONLY in the PC Agent app. There is no verify
-command and no `--otp` option by design; OTP material in `--task` or
-`--params` is refused (`otp_in_chat`, exit 3). Never ask the user to
-paste an OTP in chat. Session: 30 minutes; sensitive actions need fresh
-verification (5 minutes) plus `--approved`.
+The old email-OTP system is removed: `otp-request` / `session-status` /
+`session-revoke` answer `otp_removed` (exit 3). There is no
+`--password`/`--otp` option by design; password/OTP material in
+`--task` or `--params` is refused (`password_otp_entry` / `otp_in_chat`,
+exit 3). Never ask the user to paste a password or OTP in chat.
 
 ### Tasks, workspaces, connectors, video pipeline
 
 ```bash
 # Checkpointed task with approved scope (steps + credit budget).
-# A started approved task COMPLETES in scope even if the OTP session
-# expires; expiry blocks only new tasks / new sensitive approvals.
+# A started approved task COMPLETES in scope; the login fresh window
+# expiring blocks only new sensitive approvals, not the started work.
 python3 pc_agent.py task-create --title "Video edit" \
   --steps-json '["clips","voice","export"]' \
   --approved-cost-credits 100 --approved --task "video edit karo"
 python3 pc_agent.py task-checkpoint --task-id <id> --step-index 0 \
   --step-action complete --source claude --cost-credits 12
 python3 pc_agent.py task-list
-# Crash/restart/decision pause: fresh OTP first (otp-request, user types
-# code in the app), then resume exactly where it stopped.
+# Crash/restart/decision pause: fresh login first (user logs in in the
+# app), then resume exactly where it stopped.
 python3 pc_agent.py task-resume --task-id <id>
 python3 pc_agent.py task-complete --task-id <id> --report "Video tayyar hai"
 
@@ -209,7 +215,10 @@ work.
 Urdu. It refuses blackmail/extortion, fraud/scams, hacking or
 unauthorised access to others' accounts/devices, theft of data/money,
 harassment/stalking/doxxing, impersonation, malware/ransomware,
-credential theft, and other clearly illegal tasks — with a category, a
+credential theft, other clearly illegal tasks, and the narrow
+mana-kaam (agent never logs any Gmail/account in, never grants Facebook
+Page/profile access, never types a password/OTP, never changes account
+security settings, never makes a payment) — with a category, a
 plain explanation (Roman Urdu + English), and a lawful alternative where
 one exists (exit code 3, nothing sent).
 
@@ -238,9 +247,12 @@ paid connectors need cost approval at the agent, free/local first.
 - The PC, its internet connection, and the agent app must all be on; a
   relay send to an offline device fails with `device_offline` (exit 2).
   There is no offline queue.
-- Passwords/OTP entry, payments, deletes, format/admin actions need the
-  user's approval; some bank/game apps may block automation. No physical
-  tasks. No 100% hack-proof or every-task guarantee.
+- The agent never logs any Gmail/account in, grants Facebook
+  Page/profile access, types a password/OTP, changes account security
+  settings, or makes a payment — those are always done by the user
+  (opening the page and guiding is fine). Deletes/format/admin actions
+  need the user's approval; some bank/game apps may block automation.
+  No physical tasks. No 100% hack-proof or every-task guarantee.
 - Pure-Python ChaCha20-Poly1305 is not constant-time. That is acceptable
   here (controller side, keys never leave it, no third-party packages
   allowed by the spec), but `crypto.py` should not be reused as a

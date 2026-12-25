@@ -135,9 +135,10 @@ public static class ZeroCostPolicy
             "screenshot size capped; bare payloads refused",
             "pairing/claim/auth attempts rate-limited",
             "pending command queue capped",
-            "OTP resend limited; email free route (owner Gmail SMTP " +
-            "app-password secure entry, ya free-tier provider) — provider " +
-            "ki apni free limit lagu hogi, agent kabhi paid email nahi lega",
+            "login attempts lockout-limited; health-alert email free route " +
+            "(owner Gmail SMTP app-password secure entry, ya free-tier " +
+            "provider) — provider ki apni free limit lagu hogi, agent kabhi " +
+            "paid email nahi lega",
         },
     };
 

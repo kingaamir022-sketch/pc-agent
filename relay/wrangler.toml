@@ -6,10 +6,10 @@
 # (paste a long random token, e.g. output of: openssl rand -hex 32)
 # The same token goes in the controller's PC_AGENT_CONTROLLER_TOKEN env var.
 #
-# Email OTP provider secrets (chat-session OTP; fail closed if unset):
-#   npx wrangler secret put EMAIL_API_URL
-#   npx wrangler secret put EMAIL_API_KEY
-#   npx wrangler secret put EMAIL_FROM
+# Login is Gmail + password inside the PC app only (v0.3.0); the relay
+# sends no email. Old EMAIL_API_URL / EMAIL_API_KEY / EMAIL_FROM secrets
+# are no longer used and can be deleted:
+#   npx wrangler secret delete EMAIL_API_URL   (etc.)
 
 name = "pc-agent-relay"
 main = "src/worker.js"

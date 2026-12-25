@@ -7,9 +7,9 @@ namespace PcAgent.Core;
 ///
 /// Order: health re-check -> diagnose recorded shutdown cause -> safe
 /// auto-repairs from the documented pre-approved list -> re-verify
-/// health -> only then OTP-verify + resume exact checkpoint step.
+/// health -> only then fresh-login + resume exact checkpoint step.
 /// Destructive steps / driver installs / deleting user files need fresh
-/// OTP + approval. Hardware faults cannot be self-repaired: alert in
+/// login + approval. Hardware faults cannot be self-repaired: alert in
 /// Roman Urdu with the exact cause and what the user must do, keep work
 /// paused safely, never resume into danger, never fake "solved".
 /// </summary>
@@ -27,7 +27,7 @@ public sealed record HealthRepairActionResult(bool Success, string Detail);
 public static class HealthRepairPlanner
 {
     /// <summary>Documented pre-approved safe auto-repair list. Anything
-    /// not on this list needs fresh OTP + approval (or is hardware).</summary>
+    /// not on this list needs fresh login + approval (or is hardware).</summary>
     public static readonly IReadOnlyList<string> SafeAutoRepairList = new[]
     {
         "reenable_defender_firewall", // Defender/Firewall wapas ON
@@ -39,7 +39,7 @@ public static class HealthRepairPlanner
         "free_disk_temp_only",        // disk jagah sirf temp se
     };
 
-    /// <summary>Approval-gated repairs (fresh OTP + user approval).</summary>
+    /// <summary>Approval-gated repairs (fresh login + user approval).</summary>
     public static readonly IReadOnlyList<string> ApprovalRepairList = new[]
     {
         "free_disk_user_files", // Recycle Bin / purani Windows files delete
@@ -88,7 +88,7 @@ public static class HealthRepairPlanner
                         "Recycle Bin / purani files delete karke jagah khali karna",
                         safe: false, approval: true,
                         userAction: "Yeh step aap ki files delete karega, is " +
-                                    "liye fresh OTP + aap ki approval lazmi hai.");
+                                    "liye fresh login + aap ki approval lazmi hai.");
                     break;
                 case "ram_pressure_serious":
                 case "ram_pressure":
@@ -104,7 +104,7 @@ public static class HealthRepairPlanner
                     Add("driver_install", f.Code,
                         "Driver install/update karna",
                         safe: false, approval: true,
-                        userAction: "Driver install ke liye fresh OTP + " +
+                        userAction: "Driver install ke liye fresh login + " +
                                     "aap ki approval lazmi hai.");
                     break;
                 case "cpu_overheat_critical":

@@ -99,10 +99,9 @@ public static class ErrorCodes
     public const string TooLarge = "too_large";
     public const string Internal = "internal";
     public const string VoiceRefused = "voice_refused";
-    public const string OtpRequired = "otp_required";
-    public const string OtpFreshRequired = "otp_fresh_required";
+    public const string LoginRequired = "login_required";
+    public const string LoginFreshRequired = "login_fresh_required";
     public const string LocalOnly = "local_only";
-    public const string OtpInChat = "otp_in_chat";
     public const string HealthCritical = "health_critical";
 }
 

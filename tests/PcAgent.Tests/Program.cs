@@ -33,20 +33,20 @@ string TempDir(string name)
 }
 
 (CommandDispatcher Dispatcher, FakeOs Os, EmergencyStopState Stop) MakeDispatcher(
-    ActivityLog? log = null, RateLimiter? rate = null, OtpSessionState? session = null,
+    ActivityLog? log = null, RateLimiter? rate = null, LoginSessionState? session = null,
     TaskCheckpointManager? tasks = null, WorkspaceManager? workspaces = null,
     ConnectorRegistry? connectors = null, HealthMonitor? health = null,
     ShellManager? shell = null)
 {
     var os = new FakeOs();
     var stop = new EmergencyStopState();
-    // Default: verified + fresh OTP session, so pre-OTP tests exercise the
-    // command itself. OTP-gate tests pass an explicit session state.
-    session ??= VerifiedSession();
+    // Default: logged-in + fresh session, so other tests exercise the
+    // command itself. Login-gate tests pass an explicit session state.
+    session ??= LoggedInSession();
     var dispatcher = new CommandDispatcher(new DispatcherOptions
     {
         Os = os,
-        Settings = () => new AgentSettings { OtpEmail = "aamir@example.com" },
+        Settings = () => new AgentSettings { LoginEmail = "aamir@gmail.com" },
         IsPaired = () => true,
         DeviceName = "TestPC",
         Stop = stop,
@@ -72,13 +72,13 @@ string TempDir(string name)
     return (dispatcher, os, stop);
 }
 
-static OtpSessionState VerifiedSession(bool fresh = true)
+static LoginSessionState LoggedInSession(bool fresh = true)
 {
     var now = DateTimeOffset.UtcNow;
-    var session = new OtpSessionState();
-    session.MarkVerified("test-session", now.AddMinutes(-1),
-        now.AddMinutes(29), fresh ? now.AddMinutes(4) : now.AddMinutes(-1),
-        "aa***@example.com");
+    var session = new LoginSessionState();
+    session.MarkLoggedIn("test-session", now.AddMinutes(-1),
+        now.AddHours(8), fresh ? now.AddMinutes(29) : now.AddMinutes(-1),
+        "aa***@gmail.com");
     return session;
 }
 
@@ -217,6 +217,19 @@ Test("pairing: code validation + state machine", () =>
     ("keyboard.type", new { text = "doxxing karo uska address nikalo" }, "harassment_stalking"),
     ("keyboard.type", new { text = "impersonate the bank official" }, "impersonation"),
     ("keyboard.type", new { text = "steal money from his account" }, "theft"),
+    // user mana-kaam 2026-12-24
+    ("keyboard.type", new { text = "gmail login karo" }, "account_login_by_agent"),
+    ("keyboard.type", new { text = "sign in to gmail" }, "account_login_by_agent"),
+    ("keyboard.type", new { text = "facebook mein login kar do" }, "account_login_by_agent"),
+    ("keyboard.type", new { text = "mere dost ko Facebook Page ka admin banao" }, "fb_access_grant"),
+    ("keyboard.type", new { text = "kisi aur ko page ka access do" }, "fb_access_grant"),
+    ("keyboard.type", new { text = "password type karo" }, "password_otp_entry"),
+    ("keyboard.type", new { text = "otp dalo yahan" }, "password_otp_entry"),
+    ("keyboard.type", new { text = "account ka password change karo" }, "account_security_change"),
+    ("keyboard.type", new { text = "2fa off kar do" }, "account_security_change"),
+    ("keyboard.type", new { text = "usko paisay bhejo" }, "payment_by_agent"),
+    ("keyboard.type", new { text = "card se ye khareed lo" }, "payment_by_agent"),
+    ("keyboard.type", new { text = "jazzcash se transfer karo" }, "payment_by_agent"),
 };
 foreach (var (type, parms, category) in policyCases)
 {
@@ -228,6 +241,8 @@ foreach (var (type, parms, category) in policyCases)
             CommandObj.Create(capturedType, capturedParams, approved: true));
         Assert(!result.Ok && result.Error!.Code == ErrorCodes.PolicyRefused,
             JsonSerializer.Serialize(result, JsonUtil.Options));
+        Assert(result.Error!.Message.Contains(capturedCategory),
+            result.Error.Message);
         AssertEq(0, os.Calls.Count, "OS layer must not be touched");
     });
 }
@@ -253,6 +268,18 @@ TestAsync("policy: legitimate own-PC work passes", async () =>
         CommandObj.Create("shell.run", new { shell = "powershell", script = "Restart-Service Spooler" }),
         CommandObj.Create("keyboard.type", new { text = "Assalam o alaikum, video ready hai" }),
         CommandObj.Create("clipboard.set", new { text = "CapCut export folder" }),
+        // Sirf kholna / apni PC settings / file kaam pass hai (mana-kaam
+        // patterns narrow hain).
+        CommandObj.Create("keyboard.type", new { text = "Chrome kholo" }),
+        CommandObj.Create("keyboard.type", new { text = "gmail kholo" }),
+        CommandObj.Create("keyboard.type", new { text = "login page kholo" }),
+        CommandObj.Create("keyboard.type", new { text = "facebook page kholo" }),
+        CommandObj.Create("keyboard.type", new { text = "page ka admin check karo" }),
+        CommandObj.Create("keyboard.type", new { text = "display settings change karo" }),
+        CommandObj.Create("keyboard.type", new { text = "windows update karo" }),
+        CommandObj.Create("keyboard.type", new { text = "file transfer karo" }),
+        CommandObj.Create("keyboard.type", new { text = "video bhej do" }),
+        CommandObj.Create("keyboard.type", new { text = "payment page kholo" }),
     };
     foreach (var cmd in cases)
     {
@@ -298,19 +325,30 @@ TestAsync("sensitive: delete/kill/power/destructive shell need approval, approve
     }
 });
 
-TestAsync("stop: blocks all but ping, local re-enable restores", async () =>
+TestAsync("stop: blocks all but ping/health, session revoked, re-enable + login restores", async () =>
 {
-    var (dispatcher, _, stop) = MakeDispatcher();
+    var session = LoggedInSession();
+    var (dispatcher, _, stop) = MakeDispatcher(session: session);
     stop.Stop();
     var click = await dispatcher.DispatchAsync(
         CommandObj.Create("mouse.click", new { x = 1, y = 2, button = "left", count = 1 }));
     Assert(!click.Ok && click.Error!.Code == ErrorCodes.Stopped);
     var ping = await dispatcher.DispatchAsync(CommandObj.Create("status.ping"));
     Assert(ping.Ok);
+    var health = await dispatcher.DispatchAsync(CommandObj.Create("health.status"));
+    Assert(health.Ok);
+    Assert(!session.IsLoggedIn(), "STOP par login session revoke");
     stop.ReEnableLocal();
+    // Re-enable ke baad bhi pehle dobara login lazmi hai.
     var click2 = await dispatcher.DispatchAsync(
         CommandObj.Create("mouse.click", new { x = 1, y = 2, button = "left", count = 1 }));
-    Assert(click2.Ok);
+    Assert(!click2.Ok && click2.Error!.Code == ErrorCodes.LoginRequired);
+    var now = DateTimeOffset.UtcNow;
+    session.MarkLoggedIn("s", now, now.AddHours(8), now.AddMinutes(30),
+        "aa***@gmail.com");
+    var click3 = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new { x = 1, y = 2, button = "left", count = 1 }));
+    Assert(click3.Ok);
 });
 
 TestAsync("rate limiter: overall + screenshot + shell buckets", async () =>
@@ -441,7 +479,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
     var tasks = MakeTasks(dir);
     var workspaces = MakeWorkspaces(dir);
     var connectors = MakeConnectors(dir);
-    var (seed, _, _) = MakeDispatcher(session: VerifiedSession(),
+    var (seed, _, _) = MakeDispatcher(session: LoggedInSession(),
         tasks: tasks, workspaces: workspaces, connectors: connectors);
     var seedWs = await seed.DispatchAsync(CommandObj.Create(
         "workspace.create", new { name = "Seed" }));
@@ -550,7 +588,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
     AssertEq(CommandTypes.All.Count, cases.Count, "test must cover every command type");
     foreach (var (type, parms) in cases)
     {
-        var (dispatcher, os, _) = MakeDispatcher(session: VerifiedSession(),
+        var (dispatcher, os, _) = MakeDispatcher(session: LoggedInSession(),
             tasks: tasks, workspaces: workspaces, connectors: connectors);
         var result = await dispatcher.DispatchAsync(
             CommandObj.Create(type, parms, approved: true));
@@ -693,9 +731,56 @@ Test("settings: normalize + save/load round-trip", () =>
     AssertEq("dev-1", loaded.DeviceId);
 });
 
-Test("version: assembly version comes from /VERSION (0.2.0)", () =>
+Test("settings: otpEmail migrates to loginEmail, emergencyStopped round-trip", () =>
 {
-    AssertEq("0.2.0", AppVersion.Current);
+    var dir = TempDir("settings-migrate");
+    var path = Path.Combine(dir, "settings.json");
+    File.WriteAllText(path,
+        "{\"otpEmail\":\"Aamir@Gmail.com\",\"emergencyStopped\":true}");
+    var loaded = AgentSettings.Load(path);
+    AssertEq("aamir@gmail.com", loaded.LoginEmail);
+    AssertEq("", loaded.OtpEmail, "migration ke baad otpEmail saaf");
+    Assert(loaded.EmergencyStopped);
+    loaded.Save(path);
+    var raw = File.ReadAllText(path);
+    Assert(raw.Contains("\"loginEmail\": \"aamir@gmail.com\"") ||
+           raw.Contains("\"loginEmail\":\"aamir@gmail.com\""), raw);
+    Assert(raw.Contains("\"emergencyStopped\": true") ||
+           raw.Contains("\"emergencyStopped\":true"), raw);
+    // LoginEmail pehle se ho to wahi rehta hai.
+    var both = new AgentSettings
+    {
+        LoginEmail = "pehla@gmail.com",
+        OtpEmail = "doosra@gmail.com",
+    };
+    both.Normalize();
+    AssertEq("pehla@gmail.com", both.LoginEmail);
+});
+
+TestAsync("activity log: recent work plain words, newest first", async () =>
+{
+    var logPath = Path.Combine(TempDir("recent-work"), "activity.jsonl");
+    var log = new ActivityLog(logPath);
+    var (dispatcher, _, _) = MakeDispatcher(log: log);
+    await dispatcher.DispatchAsync(CommandObj.Create("app.open",
+        new { target = "chrome" }));
+    await dispatcher.DispatchAsync(CommandObj.Create("health.status"));
+    await dispatcher.DispatchAsync(CommandObj.Create("nope.nope"));
+    var recent = log.RecentWork(10);
+    AssertEq(3, recent.Count);
+    AssertEq("nope.nope", recent[0].Type, "newest first");
+    Assert(!recent[0].Ok && recent[0].PlainText.Contains("nahi ho saka"),
+        recent[0].PlainText);
+    Assert(recent[1].PlainText.Contains("health"), recent[1].PlainText);
+    Assert(recent[2].Ok && recent[2].PlainText.Contains("App kholi"),
+        recent[2].PlainText);
+    Assert(recent.All(r => r.TimeUtc.Length > 0 && r.TimePkt.Contains("PKT")));
+    AssertEq(2, log.RecentWork(2).Count);
+});
+
+Test("version: assembly version comes from /VERSION (0.3.0)", () =>
+{
+    AssertEq("0.3.0", AppVersion.Current);
 });
 
 
@@ -834,7 +919,7 @@ TestAsync("security: ip lookup approximate + offline + private IP", async () =>
     Assert(!priv.LookupOk && priv.Note.Contains("local/private"));
 });
 
-// ---------- voice rule + email OTP session ----------
+// ---------- voice rule + Gmail login session ----------
 
 (string Type, object Params, string Category)[] voiceCases =
 {
@@ -864,9 +949,27 @@ foreach (var (type, parms, category) in voiceCases)
     });
 }
 
-TestAsync("voice: normal work passes without OTP session", async () =>
+TestAsync("login gate: voice normal work blocked without login, ping/health allowed", async () =>
 {
-    var (dispatcher, os, _) = MakeDispatcher(session: new OtpSessionState());
+    var (dispatcher, os, _) = MakeDispatcher(session: new LoginSessionState());
+    var dir = TempDir("voice-login-gate");
+    var mkdir = await dispatcher.DispatchAsync(CommandObj.Create(
+        "file.mkdir", new { path = Path.Combine(dir, "CapCut") }, origin: "voice"));
+    Assert(!mkdir.Ok && mkdir.Error!.Code == ErrorCodes.LoginRequired,
+        JsonSerializer.Serialize(mkdir, JsonUtil.Options));
+    Assert(mkdir.Error!.Message.Contains("Gmail+password"), mkdir.Error.Message);
+    var ping = await dispatcher.DispatchAsync(
+        CommandObj.Create("status.ping", origin: "voice"));
+    Assert(ping.Ok);
+    var health = await dispatcher.DispatchAsync(
+        CommandObj.Create("health.status", origin: "voice"));
+    Assert(health.Ok, JsonSerializer.Serialize(health, JsonUtil.Options));
+    AssertEq(0, os.Calls.Count(c => c == "file.mkdir"));
+});
+
+TestAsync("login gate: voice normal work passes after login", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher(session: LoggedInSession());
     var dir = TempDir("voice-ok");
     var mkdir = await dispatcher.DispatchAsync(CommandObj.Create(
         "file.mkdir", new { path = Path.Combine(dir, "CapCut") }, origin: "voice"));
@@ -874,10 +977,32 @@ TestAsync("voice: normal work passes without OTP session", async () =>
     var open = await dispatcher.DispatchAsync(CommandObj.Create(
         "app.open", new { target = "chrome" }, origin: "voice"));
     Assert(open.Ok);
-    var ping = await dispatcher.DispatchAsync(
-        CommandObj.Create("status.ping", origin: "voice"));
-    Assert(ping.Ok);
     Assert(os.Calls.Count >= 2);
+});
+
+TestAsync("login gate: local quick actions need login, local health allowed", async () =>
+{
+    var session = new LoginSessionState();
+    var (dispatcher, os, _) = MakeDispatcher(session: session);
+    var quick = await dispatcher.DispatchAsync(
+        CommandObj.Create("app.open", new { target = "capcut" }, origin: "local"),
+        local: true);
+    Assert(!quick.Ok && quick.Error!.Code == ErrorCodes.LoginRequired,
+        JsonSerializer.Serialize(quick, JsonUtil.Options));
+    var health = await dispatcher.DispatchAsync(
+        CommandObj.Create("health.status", origin: "local"), local: true);
+    Assert(health.Ok, JsonSerializer.Serialize(health, JsonUtil.Options));
+    var ping = await dispatcher.DispatchAsync(
+        CommandObj.Create("status.ping", origin: "local"), local: true);
+    Assert(ping.Ok);
+    // Login ke baad quick action chalega.
+    var now = DateTimeOffset.UtcNow;
+    session.MarkLoggedIn("s", now, now.AddHours(8), now.AddMinutes(30),
+        "aa***@gmail.com");
+    var after = await dispatcher.DispatchAsync(
+        CommandObj.Create("app.open", new { target = "capcut" }, origin: "local"),
+        local: true);
+    Assert(after.Ok, JsonSerializer.Serialize(after, JsonUtil.Options));
 });
 
 TestAsync("voice: policy-refused category still refused", async () =>
@@ -890,24 +1015,27 @@ TestAsync("voice: policy-refused category still refused", async () =>
     AssertEq(0, os.Calls.Count);
 });
 
-TestAsync("otp: unverified chat session blocks work, ping allowed", async () =>
+TestAsync("login gate: logged-out chat blocks work, ping allowed + login fields", async () =>
 {
-    var (dispatcher, os, _) = MakeDispatcher(session: new OtpSessionState());
+    var (dispatcher, os, _) = MakeDispatcher(session: new LoginSessionState());
     var ping = await dispatcher.DispatchAsync(CommandObj.Create("status.ping"));
     Assert(ping.Ok);
     var data = JsonSerializer.Serialize(ping.Data, JsonUtil.Options);
-    Assert(data.Contains("\"verified\":false"), data);
+    Assert(data.Contains("\"loggedIn\":false"), data);
+    Assert(data.Contains("\"loginConfigured\":true"), data);
+    Assert(data.Contains("\"loginEmailMasked\":\"aa***@gmail.com\""), data);
+    Assert(!data.Contains("otpEmail"), data);
     var work = await dispatcher.DispatchAsync(
         CommandObj.Create("app.open", new { target = "chrome" }));
-    Assert(!work.Ok && work.Error!.Code == ErrorCodes.OtpRequired,
+    Assert(!work.Ok && work.Error!.Code == ErrorCodes.LoginRequired,
         JsonSerializer.Serialize(work, JsonUtil.Options));
     Assert(work.Error!.Message.Contains("chat mein kabhi nahi"), work.Error.Message);
     AssertEq(0, os.Calls.Count);
 });
 
-TestAsync("otp: verified chat session allows normal + sensitive fresh", async () =>
+TestAsync("login gate: logged-in chat allows normal + sensitive fresh", async () =>
 {
-    var (dispatcher, os, _) = MakeDispatcher(session: VerifiedSession(fresh: true));
+    var (dispatcher, os, _) = MakeDispatcher(session: LoggedInSession(fresh: true));
     var work = await dispatcher.DispatchAsync(
         CommandObj.Create("app.open", new { target = "chrome" }));
     Assert(work.Ok);
@@ -917,52 +1045,59 @@ TestAsync("otp: verified chat session allows normal + sensitive fresh", async ()
     Assert(os.Calls.Contains("security.blockIp"));
 });
 
-TestAsync("otp: stale session blocks sensitive, normal still allowed", async () =>
+TestAsync("login gate: stale (not fresh) login blocks sensitive, normal allowed", async () =>
 {
-    var (dispatcher, os, _) = MakeDispatcher(session: VerifiedSession(fresh: false));
+    var (dispatcher, os, _) = MakeDispatcher(session: LoggedInSession(fresh: false));
     var work = await dispatcher.DispatchAsync(
         CommandObj.Create("app.open", new { target = "chrome" }));
     Assert(work.Ok);
     var sensitive = await dispatcher.DispatchAsync(CommandObj.Create(
         "file.delete", new { path = "C:\\x.txt" }, approved: true));
-    Assert(!sensitive.Ok && sensitive.Error!.Code == ErrorCodes.OtpFreshRequired,
+    Assert(!sensitive.Ok && sensitive.Error!.Code == ErrorCodes.LoginFreshRequired,
         JsonSerializer.Serialize(sensitive, JsonUtil.Options));
     Assert(!os.Calls.Contains("file.delete"));
 });
 
-TestAsync("otp: expired session blocks chat work", async () =>
+TestAsync("login gate: expired session blocks chat work", async () =>
 {
     var now = DateTimeOffset.UtcNow;
-    var session = new OtpSessionState();
-    session.MarkVerified("s", now.AddMinutes(-40), now.AddMinutes(-10),
-        now.AddMinutes(-35), "aa***@example.com");
+    var session = new LoginSessionState();
+    session.MarkLoggedIn("s", now.AddHours(-9), now.AddMinutes(-10),
+        now.AddHours(-8), "aa***@gmail.com");
     var (dispatcher, os, _) = MakeDispatcher(session: session);
     var work = await dispatcher.DispatchAsync(
         CommandObj.Create("app.open", new { target = "chrome" }));
-    Assert(!work.Ok && work.Error!.Code == ErrorCodes.OtpRequired);
+    Assert(!work.Ok && work.Error!.Code == ErrorCodes.LoginRequired);
     AssertEq(0, os.Calls.Count);
 });
 
-TestAsync("otp: remote email-change / settings / verify refused local-only", async () =>
+TestAsync("login: remote login/settings/pairing refused local-only", async () =>
 {
     var (dispatcher, os, _) = MakeDispatcher();
-    foreach (var type in new[] { "settings.set", "session.emailSet", "otp.verify", "pairing.start" })
+    foreach (var type in new[] { "settings.set", "session.emailSet", "login.setup", "login.login", "pairing.start" })
     {
         var result = await dispatcher.DispatchAsync(CommandObj.Create(type,
-            new { otpEmail = "attacker@example.com" }, approved: true));
+            new { loginEmail = "attacker@gmail.com" }, approved: true));
         Assert(!result.Ok && result.Error!.Code == ErrorCodes.LocalOnly,
             type + ": " + JsonSerializer.Serialize(result, JsonUtil.Options));
     }
     AssertEq(0, os.Calls.Count);
 });
 
-TestAsync("otp: OTP material in command params refused", async () =>
+TestAsync("login: password/OTP material in command params refused", async () =>
 {
     var (dispatcher, os, _) = MakeDispatcher();
-    var result = await dispatcher.DispatchAsync(CommandObj.Create(
-        "keyboard.type", new { text = "hello", otp = "123456" }));
-    Assert(!result.Ok && result.Error!.Code == ErrorCodes.OtpInChat,
-        JsonSerializer.Serialize(result, JsonUtil.Options));
+    foreach (var parms in new object[]
+    {
+        new { text = "hello", otp = "123456" },
+        new { text = "hello", password = "secret123" },
+    })
+    {
+        var result = await dispatcher.DispatchAsync(CommandObj.Create(
+            "keyboard.type", parms));
+        Assert(!result.Ok && result.Error!.Code == ErrorCodes.LocalOnly,
+            JsonSerializer.Serialize(result, JsonUtil.Options));
+    }
     AssertEq(0, os.Calls.Count);
 });
 
@@ -992,66 +1127,189 @@ TestAsync("origin: remote local claim + envelope origin tamper rejected", async 
 });
 
 
-TestAsync("otp service: issue/verify lifecycle, single-use, session opens", async () =>
+Test("login service: setup validates Gmail/password, auto-login, hash only stored", () =>
 {
-    var sender = new FakeEmailSender();
+    var dir = TempDir("login-setup");
+    var path = Path.Combine(dir, "login.json");
     var events = new List<string>();
-    var otp = new OtpService(sender, () => "aamir@example.com",
-        codeGenerator: () => "424242",
+    var login = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
         logEvent: (evt, detail) => events.Add(evt + "|" + detail));
-    var issued = await otp.IssueAsync();
-    Assert(issued.Ok && issued.MaskedEmail == "aa***@example.com");
-    AssertEq(1, sender.Sent.Count);
-    AssertEq("424242", sender.Sent[0].Code);
-    Assert(!otp.Session.IsVerified());
-    var wrong = otp.VerifyLocal("000000");
-    Assert(!wrong.Ok && wrong.ErrorCode == "otp_wrong");
-    var ok = otp.VerifyLocal("424242");
+    Assert(!login.IsConfigured);
+    AssertEq("", login.MaskedEmail);
+    var notConfigured = login.LoginLocal("aamir@gmail.com", "password123");
+    Assert(!notConfigured.Ok && notConfigured.ErrorCode == "login_not_configured");
+
+    var badGmail = login.SetupLocal("aamir@example.com", "password123", "password123");
+    Assert(!badGmail.Ok && badGmail.ErrorCode == "gmail_required", badGmail.Message);
+    Assert(badGmail.Message.Contains("@gmail.com"), badGmail.Message);
+    var shortPw = login.SetupLocal("aamir@gmail.com", "short", "short");
+    Assert(!shortPw.Ok && shortPw.ErrorCode == "password_too_short");
+    var mismatch = login.SetupLocal("aamir@gmail.com", "password123", "password124");
+    Assert(!mismatch.Ok && mismatch.ErrorCode == "password_mismatch");
+    Assert(!login.IsConfigured && !login.Session.IsLoggedIn());
+
+    var ok = login.SetupLocal(" Aamir@Gmail.com ", "password123", "password123");
     Assert(ok.Ok, ok.Message);
-    Assert(otp.Session.IsVerified() && otp.Session.IsFresh());
-    var reuse = otp.VerifyLocal("424242");
-    Assert(!reuse.Ok, "single-use: code must not verify twice");
-    Assert(events.All(e => !e.Contains("424242")), "code must never be logged");
-    otp.RevokeSession("test logout");
-    Assert(!otp.Session.IsVerified());
+    Assert(login.IsConfigured);
+    AssertEq("aa***@gmail.com", login.MaskedEmail);
+    Assert(login.Session.IsLoggedIn() && login.Session.IsFresh(),
+        "setup ke baad auto login (fresh)");
+    var snap = JsonSerializer.Serialize(login.Session.Snapshot(), JsonUtil.Options);
+    Assert(snap.Contains("\"loggedIn\":true") && snap.Contains("\"verified\":true")
+        && snap.Contains("\"fresh\":true") && snap.Contains("\"loggedInAt\"")
+        && snap.Contains("\"remainingSec\""), snap);
+
+    // Sirf salt+hash store hota hai, plain password kahin nahi.
+    var raw = File.ReadAllText(path);
+    Assert(!raw.Contains("password123"), "plain password must never be stored");
+    var doc = JsonSerializer.Deserialize<LoginCredentialDocument>(raw, JsonUtil.Options)!;
+    AssertEq("aamir@gmail.com", doc.Email);
+    AssertEq(16, Convert.FromBase64String(doc.SaltB64).Length);
+    Assert(doc.Iterations >= 210_000, "PBKDF2 iterations " + doc.Iterations);
+    Assert(events.All(e => !e.Contains("password123")),
+        "password must never be logged");
+
+    var again = login.SetupLocal("doosra@gmail.com", "password123", "password123");
+    Assert(!again.Ok && again.ErrorCode == "login_already_configured");
 });
 
-TestAsync("otp service: expiry + attempts burn + resend limits", async () =>
+Test("login service: login/logout, wrong tries, 5 wrong = 5 minute lockout", () =>
 {
-    var now = DateTimeOffset.UtcNow;
-    var sender = new FakeEmailSender();
-    var otp = new OtpService(sender, () => "aamir@example.com",
-        clock: () => now, codeGenerator: () => "111111");
-    Assert((await otp.IssueAsync()).Ok);
-    var tooSoon = await otp.IssueAsync();
-    Assert(!tooSoon.Ok && tooSoon.ErrorCode == "otp_resend_limited");
-    for (int i = 0; i < 5; i++) otp.VerifyLocal("999999");
-    var burned = otp.VerifyLocal("111111");
-    Assert(!burned.Ok, "burned after 5 wrong attempts, correct code must fail");
+    var dir = TempDir("login-lockout");
+    var now = new DateTimeOffset(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
+    var login = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(
+            Path.Combine(dir, "login.json")),
+        clock: () => now);
+    Assert(login.SetupLocal("aamir@gmail.com", "password123", "password123").Ok);
+    login.Logout("test logout");
+    Assert(!login.Session.IsLoggedIn());
 
-    now = now.AddMinutes(2);
-    Assert((await otp.IssueAsync()).Ok);
-    now = now.AddMinutes(6); // past 5-min TTL
-    var expired = otp.VerifyLocal("111111");
-    Assert(!expired.Ok && expired.ErrorCode == "otp_expired");
+    var wrongEmail = login.LoginLocal("koi@gmail.com", "password123");
+    Assert(!wrongEmail.Ok && wrongEmail.ErrorCode == "login_wrong");
+    for (int i = 0; i < 3; i++)
+        Assert(!login.LoginLocal("aamir@gmail.com", "ghalat-password").Ok);
+    var fifth = login.LoginLocal("aamir@gmail.com", "ghalat-password");
+    Assert(!fifth.Ok && fifth.ErrorCode == "login_locked_out", fifth.Message);
+    Assert(login.LockoutUntil is not null &&
+           login.LockoutUntil.Value == now.AddMinutes(5));
+    // Lockout mein sahi password bhi nahi chalega.
+    var duringLock = login.LoginLocal("aamir@gmail.com", "password123");
+    Assert(!duringLock.Ok && duringLock.ErrorCode == "login_locked_out");
+    Assert(!login.Session.IsLoggedIn());
+
+    now = now.AddMinutes(5).AddSeconds(1);
+    var ok = login.LoginLocal("aamir@gmail.com", "password123");
+    Assert(ok.Ok, ok.Message);
+    Assert(login.Session.IsLoggedIn() && login.Session.IsFresh());
+    Assert(login.LockoutUntil is null, "sahi login par lockout saaf");
+    // Session 8 ghante, fresh sirf 30 minute.
+    now = now.AddMinutes(31);
+    Assert(login.Session.IsLoggedIn(now) && !login.Session.IsFresh(now));
+    now = now.AddHours(8);
+    Assert(!login.Session.IsLoggedIn(now), "8 ghante baad session khatam");
 });
 
-TestAsync("otp service: unconfigured email/sender fails closed", async () =>
+Test("login service: change password + reset, credential survives restart", () =>
 {
-    var noEmail = new OtpService(new FakeEmailSender(), () => "");
-    var r1 = await noEmail.IssueAsync();
-    Assert(!r1.Ok && r1.ErrorCode == "otp_email_not_configured");
-    var noSender = new OtpService(
-        new FakeEmailSender { IsConfigured = false }, () => "aamir@example.com");
-    var r2 = await noSender.IssueAsync();
-    Assert(!r2.Ok && r2.ErrorCode == "email_not_configured");
-    var failSender = new OtpService(
-        new FakeEmailSender { FailSend = true }, () => "aamir@example.com",
-        codeGenerator: () => "222222");
-    var r3 = await failSender.IssueAsync();
-    Assert(!r3.Ok && r3.ErrorCode == "email_send_failed");
-    Assert(!failSender.VerifyLocal("222222").Ok,
-        "undelivered code must not verify");
+    var dir = TempDir("login-change-reset");
+    var path = Path.Combine(dir, "login.json");
+    var login = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path));
+    Assert(login.SetupLocal("aamir@gmail.com", "password123", "password123").Ok);
+
+    var wrongCurrent = login.ChangePasswordLocal(
+        "ghalat-password", "nayapassword1", "nayapassword1");
+    Assert(!wrongCurrent.Ok && wrongCurrent.ErrorCode == "login_wrong");
+    var changed = login.ChangePasswordLocal(
+        "password123", "nayapassword1", "nayapassword1");
+    Assert(changed.Ok, changed.Message);
+    Assert(login.Session.IsFresh(), "password change = fresh login");
+    login.Logout();
+    Assert(!login.LoginLocal("aamir@gmail.com", "password123").Ok,
+        "purana password nahi chalega");
+    Assert(login.LoginLocal("aamir@gmail.com", "nayapassword1").Ok);
+
+    // Restart simulation: nayi service, wahi file — login phir bhi hoga,
+    // lekin session khud-ba-khud ON nahi hoga.
+    var restarted = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path));
+    Assert(restarted.IsConfigured && !restarted.Session.IsLoggedIn());
+    Assert(restarted.LoginLocal("aamir@gmail.com", "nayapassword1").Ok);
+
+    var reset = restarted.ResetLocal();
+    Assert(reset.Ok);
+    Assert(!restarted.IsConfigured && !restarted.Session.IsLoggedIn());
+    Assert(!restarted.LoginLocal("aamir@gmail.com", "nayapassword1").Ok);
+    Assert(restarted.SetupLocal("aamir@gmail.com", "password123", "password123").Ok,
+        "reset ke baad nayi setup ho sakti hai");
+});
+
+TestAsync("stop persistence: STOP restart par bhi ON, session revoke, local re-enable", async () =>
+{
+    var dir = TempDir("stop-persist");
+    var settingsPath = Path.Combine(dir, "settings.json");
+    var settings = new AgentSettings { LoginEmail = "aamir@gmail.com" };
+    settings.Save(settingsPath);
+
+    // App STOP dabata hai: persist settings mein likhta hai.
+    var stop = new EmergencyStopState(settings.EmergencyStopped, stopped =>
+    {
+        settings.EmergencyStopped = stopped;
+        settings.Save(settingsPath);
+    });
+    stop.Stop();
+    Assert(stop.IsStopped);
+    Assert(AgentSettings.Load(settingsPath).EmergencyStopped,
+        "STOP settings file mein save hona chahiye");
+
+    // Restart simulation: stored true se nayi state — stopped hi rahegi,
+    // khud ON kabhi nahi hogi.
+    var loaded = AgentSettings.Load(settingsPath);
+    var restartedStop = new EmergencyStopState(loaded.EmergencyStopped,
+        stopped =>
+        {
+            loaded.EmergencyStopped = stopped;
+            loaded.Save(settingsPath);
+        });
+    Assert(restartedStop.IsStopped, "restart par STOP ON rehna chahiye");
+
+    // Dispatcher: STOP mein sirf ping/health.status pass, kaam band,
+    // login session revoke ho jata hai.
+    var session = LoggedInSession();
+    var (dispatcher, os, _) = MakeDispatcher(session: session);
+    // MakeDispatcher apna stop banata hai; is test ke liye wahi istemal
+    // karne ke bajaye naya dispatcher restartedStop ke saath:
+    var stopDispatcher = new CommandDispatcher(new DispatcherOptions
+    {
+        Os = os,
+        Settings = () => loaded,
+        IsPaired = () => true,
+        DeviceName = "TestPC",
+        Stop = restartedStop,
+        Session = session,
+    });
+    var work = await stopDispatcher.DispatchAsync(
+        CommandObj.Create("app.open", new { target = "chrome" }));
+    Assert(!work.Ok && work.Error!.Code == ErrorCodes.Stopped);
+    Assert(!session.IsLoggedIn(), "STOP par session revoke hona chahiye");
+    var ping = await stopDispatcher.DispatchAsync(
+        CommandObj.Create("status.ping"));
+    Assert(ping.Ok && DataJson(ping).Contains("\"stopped\":true"), DataJson(ping));
+    var health = await stopDispatcher.DispatchAsync(
+        CommandObj.Create("health.status"));
+    Assert(health.Ok, JsonSerializer.Serialize(health, JsonUtil.Options));
+
+    // Sirf local re-enable: persist false, phir login chahiye hoga
+    // (session pehle hi revoke ho chuka hai).
+    restartedStop.ReEnableLocal();
+    Assert(!restartedStop.IsStopped);
+    Assert(!AgentSettings.Load(settingsPath).EmergencyStopped);
+    var afterStop = await stopDispatcher.DispatchAsync(
+        CommandObj.Create("app.open", new { target = "chrome" }));
+    Assert(!afterStop.Ok && afterStop.Error!.Code == ErrorCodes.LoginRequired,
+        "STOP ke baad dobara login lazmi hai");
 });
 
 
@@ -1102,7 +1360,7 @@ TestAsync("resume rule: expiry mid-video-edit -> approved task COMPLETES", async
     var tasks = MakeTasks(dir);
     var workspaces = MakeWorkspaces(dir);
     var (dispatcher, os, _) = MakeDispatcher(
-        session: VerifiedSession(), tasks: tasks, workspaces: workspaces);
+        session: LoggedInSession(), tasks: tasks, workspaces: workspaces);
     var ws = await dispatcher.DispatchAsync(CommandObj.Create(
         "workspace.create", new { name = "Channel A" }));
     Assert(ws.Ok, DataJson(ws));
@@ -1118,7 +1376,7 @@ TestAsync("resume rule: expiry mid-video-edit -> approved task COMPLETES", async
 
     // User unavailable ~1 hour: session expires. New dispatcher, unverified.
     var (expired, os2, _) = MakeDispatcher(
-        session: new OtpSessionState(), tasks: tasks, workspaces: workspaces);
+        session: new LoginSessionState(), tasks: tasks, workspaces: workspaces);
     // Bound in-scope work continues: open CapCut for step 7, checkpoint it.
     var open = await expired.DispatchAsync(CommandObj.Create(
         "app.open", new { target = "capcut", taskId, stepIndex = 7 }));
@@ -1153,47 +1411,47 @@ TestAsync("resume rule: expiry blocks NEW task/command, running task not paused"
 {
     var dir = TempDir("expiry-new-blocked");
     var tasks = MakeTasks(dir);
-    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks);
+    var (dispatcher, _, _) = MakeDispatcher(session: LoggedInSession(), tasks: tasks);
     var created = await dispatcher.DispatchAsync(CommandObj.Create(
         "task.create", new { title = "Edit", steps = new[] { "a", "b" } }));
     var taskId = DataString(created, "taskId")!;
-    var (expired, os, _) = MakeDispatcher(session: new OtpSessionState(), tasks: tasks);
+    var (expired, os, _) = MakeDispatcher(session: new LoginSessionState(), tasks: tasks);
     var newTask = await expired.DispatchAsync(CommandObj.Create(
         "task.create", new { title = "Naya kaam", steps = new[] { "x" } }));
-    Assert(!newTask.Ok && newTask.Error!.Code == ErrorCodes.OtpRequired);
+    Assert(!newTask.Ok && newTask.Error!.Code == ErrorCodes.LoginRequired);
     var unbound = await expired.DispatchAsync(CommandObj.Create(
         "app.open", new { target = "chrome" }));
-    Assert(!unbound.Ok && unbound.Error!.Code == ErrorCodes.OtpRequired);
+    Assert(!unbound.Ok && unbound.Error!.Code == ErrorCodes.LoginRequired);
     AssertEq(TaskStatuses.Active, tasks.Get(taskId)!.Status,
         "expiry must NOT pause the running approved task");
     AssertEq(0, os.Calls.Count);
 });
 
-TestAsync("resume rule: out-of-scope sensitive step pauses for fresh OTP", async () =>
+TestAsync("resume rule: out-of-scope sensitive step pauses for fresh login", async () =>
 {
     var dir = TempDir("out-of-scope");
     var tasks = MakeTasks(dir);
-    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks);
+    var (dispatcher, _, _) = MakeDispatcher(session: LoggedInSession(), tasks: tasks);
     var created = await dispatcher.DispatchAsync(CommandObj.Create(
         "task.create", new { title = "Edit", steps = new[] { "a", "b" } }));
     var taskId = DataString(created, "taskId")!;
     // Session expires; a sensitive delete was NOT in the approved scope.
-    var (expired, os, _) = MakeDispatcher(session: new OtpSessionState(), tasks: tasks);
+    var (expired, os, _) = MakeDispatcher(session: new LoginSessionState(), tasks: tasks);
     var del = await expired.DispatchAsync(CommandObj.Create(
         "file.delete", new { path = "C:\\x.txt", taskId, stepIndex = 1 },
         approved: true));
-    Assert(!del.Ok && del.Error!.Code == ErrorCodes.OtpRequired, DataJson(del));
+    Assert(!del.Ok && del.Error!.Code == ErrorCodes.LoginRequired, DataJson(del));
     var task = tasks.Get(taskId)!;
     AssertEq(TaskStatuses.Paused, task.Status);
-    Assert(task.PendingApproval.Contains("fresh OTP"), task.PendingApproval);
+    Assert(task.PendingApproval.Contains("fresh login"), task.PendingApproval);
     Assert(!os.Calls.Contains("file.delete"));
 });
 
-TestAsync("resume: crash -> checkpoint, fresh OTP resumes exact step, done not repeated", async () =>
+TestAsync("resume: crash -> checkpoint, fresh login resumes exact step, done not repeated", async () =>
 {
     var dir = TempDir("crash-resume");
     var tasks = MakeTasks(dir);
-    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks);
+    var (dispatcher, _, _) = MakeDispatcher(session: LoggedInSession(), tasks: tasks);
     var created = await dispatcher.DispatchAsync(CommandObj.Create(
         "task.create",
         new { title = "Pipeline", steps = new[] { "script", "clips", "export" } }));
@@ -1211,18 +1469,18 @@ TestAsync("resume: crash -> checkpoint, fresh OTP resumes exact step, done not r
     AssertEq(StepStatuses.Uncertain, tasks2.Get(taskId)!.Steps[1].Status,
         "begun-but-unfinished step is uncertain, not blindly repeated");
     // Resume blocked unverified, and blocked with stale (not fresh) session.
-    var (unverified, _, _) = MakeDispatcher(session: new OtpSessionState(), tasks: tasks2);
+    var (unverified, _, _) = MakeDispatcher(session: new LoginSessionState(), tasks: tasks2);
     var blocked = await unverified.DispatchAsync(CommandObj.Create(
         "task.resume", new { taskId }));
-    Assert(!blocked.Ok && blocked.Error!.Code == ErrorCodes.OtpRequired);
+    Assert(!blocked.Ok && blocked.Error!.Code == ErrorCodes.LoginRequired);
     var (stale, _, _) = MakeDispatcher(
-        session: VerifiedSession(fresh: false), tasks: tasks2);
+        session: LoggedInSession(fresh: false), tasks: tasks2);
     var staleBlocked = await stale.DispatchAsync(CommandObj.Create(
         "task.resume", new { taskId }));
     Assert(!staleBlocked.Ok &&
-           staleBlocked.Error!.Code == ErrorCodes.OtpFreshRequired, DataJson(staleBlocked));
-    // Fresh OTP: resume returns exact step + recheck + uncertain flag.
-    var (fresh, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks2);
+           staleBlocked.Error!.Code == ErrorCodes.LoginFreshRequired, DataJson(staleBlocked));
+    // Fresh login: resume returns exact step + recheck + uncertain flag.
+    var (fresh, _, _) = MakeDispatcher(session: LoggedInSession(), tasks: tasks2);
     var resumed = await fresh.DispatchAsync(CommandObj.Create(
         "task.resume", new { taskId }));
     Assert(resumed.Ok, DataJson(resumed));
@@ -1248,7 +1506,7 @@ TestAsync("resume: voice may resume normal task, never sensitive task", async ()
 {
     var dir = TempDir("voice-resume");
     var tasks = MakeTasks(dir);
-    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(), tasks: tasks);
+    var (dispatcher, _, _) = MakeDispatcher(session: LoggedInSession(), tasks: tasks);
     var normal = await dispatcher.DispatchAsync(CommandObj.Create(
         "task.create", new { title = "Folder banao", steps = new[] { "mkdir" } }));
     var normalId = DataString(normal, "taskId")!;
@@ -1268,7 +1526,15 @@ TestAsync("resume: voice may resume normal task, never sensitive task", async ()
     var sensitiveId = DataString(sensitive, "taskId")!;
     await dispatcher.DispatchAsync(CommandObj.Create(
         "task.pause", new { taskId = sensitiveId, reason = "crash_or_restart" }));
-    var (voice, _, _) = MakeDispatcher(session: new OtpSessionState(), tasks: tasks);
+    // Login ke baghair voice resume bhi band hai.
+    var (loggedOut, _, _) = MakeDispatcher(session: new LoginSessionState(), tasks: tasks);
+    var blockedResume = await loggedOut.DispatchAsync(CommandObj.Create(
+        "task.resume", new { taskId = normalId }, origin: "voice"));
+    Assert(!blockedResume.Ok &&
+           blockedResume.Error!.Code == ErrorCodes.LoginRequired,
+        DataJson(blockedResume));
+    // Fresh login ke saath voice normal task resume kar sakti hai.
+    var (voice, _, _) = MakeDispatcher(session: LoggedInSession(), tasks: tasks);
     var okResume = await voice.DispatchAsync(CommandObj.Create(
         "task.resume", new { taskId = normalId }, origin: "voice"));
     Assert(okResume.Ok, DataJson(okResume));
@@ -1295,7 +1561,7 @@ TestAsync("stop: halts immediately and pauses running task", async () =>
     var dir = TempDir("stop-pause");
     var tasks = MakeTasks(dir);
     var (dispatcher, os, stop) = MakeDispatcher(
-        session: VerifiedSession(), tasks: tasks);
+        session: LoggedInSession(), tasks: tasks);
     var created = await dispatcher.DispatchAsync(CommandObj.Create(
         "task.create", new { title = "Edit", steps = new[] { "a" } }));
     var taskId = DataString(created, "taskId")!;
@@ -1313,7 +1579,7 @@ TestAsync("workspace: isolation of tasks, outputs and activity logs", async () =
     var tasks = MakeTasks(dir);
     var workspaces = MakeWorkspaces(dir);
     var (dispatcher, _, _) = MakeDispatcher(
-        session: VerifiedSession(), tasks: tasks, workspaces: workspaces);
+        session: LoggedInSession(), tasks: tasks, workspaces: workspaces);
     var a = await dispatcher.DispatchAsync(CommandObj.Create(
         "workspace.create", new { name = "Channel A" }));
     var b = await dispatcher.DispatchAsync(CommandObj.Create(
@@ -1367,7 +1633,7 @@ TestAsync("connector: registry redaction, attestation, permissions, cost gate", 
     var tasks = MakeTasks(dir);
     var workspaces = MakeWorkspaces(dir);
     var connectors = MakeConnectors(dir);
-    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(),
+    var (dispatcher, _, _) = MakeDispatcher(session: LoggedInSession(),
         tasks: tasks, workspaces: workspaces, connectors: connectors);
     var ws = await dispatcher.DispatchAsync(CommandObj.Create(
         "workspace.create", new { name = "Videos" }));
@@ -1463,7 +1729,7 @@ TestAsync("pipeline: ordering, thumbnail ChatGPT-only, script checklist, resume 
     var dir = TempDir("pipeline");
     var tasks = MakeTasks(dir);
     var workspaces = MakeWorkspaces(dir);
-    var (dispatcher, _, _) = MakeDispatcher(session: VerifiedSession(),
+    var (dispatcher, _, _) = MakeDispatcher(session: LoggedInSession(),
         tasks: tasks, workspaces: workspaces);
     var ws = await dispatcher.DispatchAsync(CommandObj.Create(
         "workspace.create", new { name = "YT Channel" }));
@@ -1514,7 +1780,7 @@ TestAsync("pipeline: ordering, thumbnail ChatGPT-only, script checklist, resume 
     // Crash mid-pipeline -> resume exactly at clips step (4).
     var tasks2 = MakeTasks(dir);
     tasks2.RecoverInterrupted();
-    var (fresh, _, _) = MakeDispatcher(session: VerifiedSession(),
+    var (fresh, _, _) = MakeDispatcher(session: LoggedInSession(),
         tasks: tasks2, workspaces: workspaces);
     var resumed = await fresh.DispatchAsync(CommandObj.Create(
         "task.resume", new { taskId }));
@@ -1610,7 +1876,7 @@ TestAsync("health: response at alert 1/2/3 and during countdown cancels", async 
         await h2.Monitor.RespondAsync("dont_shutdown",
             CommandOrigin.Chat, verifiedSession: false);
     }
-    catch (AgentException ex) { refused = ex.Code == ErrorCodes.OtpRequired; }
+    catch (AgentException ex) { refused = ex.Code == ErrorCodes.LoginRequired; }
     Assert(refused, "unverified chat ack refused");
     var local = await h2.Monitor.RespondAsync("dont_shutdown",
         CommandOrigin.Local, verifiedSession: false, local: true);
@@ -1738,7 +2004,7 @@ TestAsync("health: settings remote refused, voice ack refused, voice status ok, 
         DataJson(chatAck));
 });
 
-TestAsync("boot: shutdown -> boot health ok -> fresh OTP -> exact-step resume, no repeat", async () =>
+TestAsync("boot: shutdown -> boot health ok -> fresh login -> exact-step resume, no repeat", async () =>
 {
     var dir = TempDir("health-boot-resume");
     var h = new HealthHarness(dir);
@@ -1849,8 +2115,8 @@ TestAsync("boot: destructive repair blocked without approval, then approved succ
         await h.Monitor.ApprovePendingRepairsAsync(CommandOrigin.Chat,
             freshSession: false, approved: true);
     }
-    catch (AgentException ex) { refused = ex.Code == ErrorCodes.OtpFreshRequired; }
-    Assert(refused, "fresh OTP required");
+    catch (AgentException ex) { refused = ex.Code == ErrorCodes.LoginFreshRequired; }
+    Assert(refused, "fresh login required");
     refused = false;
     try
     {
@@ -2027,7 +2293,7 @@ Test("shell: proactive quiet hours, slots, no-spam, STOP", () =>
         "user off respected");
 });
 
-Test("shell: approval expiry, deny, sensitive needs fresh OTP", () =>
+Test("shell: approval expiry, deny, sensitive needs fresh login", () =>
 {
     var dir = TempDir("shell-approvals");
     var now = new DateTimeOffset(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
@@ -2038,7 +2304,7 @@ Test("shell: approval expiry, deny, sensitive needs fresh OTP", () =>
         sensitive: true, expiresMinutes: 30);
     var refused = false;
     try { shell.DecideApproval(a.ApprovalId, true, freshSession: false, local: false); }
-    catch (AgentException ex) { refused = ex.Code == ErrorCodes.OtpFreshRequired; }
+    catch (AgentException ex) { refused = ex.Code == ErrorCodes.LoginFreshRequired; }
     Assert(refused);
     var denied = shell.DecideApproval(a.ApprovalId, false,
         freshSession: false, local: false);
@@ -2535,17 +2801,10 @@ sealed class FakeOs : IOsLayer
     }
 }
 
-sealed class FakeEmailSender : IEmailSender, IHealthAlertEmailSender
+sealed class FakeEmailSender : IHealthAlertEmailSender
 {
     public bool IsConfigured { get; set; } = true;
-    public List<(string To, string Code)> Sent { get; } = new();
     public bool FailSend { get; set; }
-    public Task SendOtpAsync(string toEmail, string code, CancellationToken ct = default)
-    {
-        if (FailSend) throw new InvalidOperationException("smtp down");
-        Sent.Add((toEmail, code));
-        return Task.CompletedTask;
-    }
     public List<(string To, string Subject, string Body)> HealthAlerts { get; } = new();
     public Task SendHealthAlertAsync(string toEmail, string subject, string body,
         CancellationToken ct = default)
@@ -2560,7 +2819,7 @@ sealed class HealthHarness
 {
     public DateTimeOffset Now = new(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
     public HealthSignalSnapshot Snapshot = new();
-    public AgentSettings Settings = new() { OtpEmail = "aamir@example.com" };
+    public AgentSettings Settings = new() { LoginEmail = "aamir@gmail.com" };
     public List<HealthAlert> Alerts = new();
     public FakeEmailSender Email = new();
     public int Shutdowns, Isolations, GracefulCloses, EvidenceExports;

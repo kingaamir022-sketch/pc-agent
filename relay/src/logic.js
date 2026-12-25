@@ -9,17 +9,18 @@
 // tokens are stored as SHA-256 hashes only; plaintext values exist only in
 // the return value of the call that created them (shown once).
 //
-// Origin + email-OTP session (user rules 2026-12-24): every command
-// envelope carries origin "chat" | "voice" inside its MAC/AAD, so flipping
-// it anywhere in transit breaks agent authentication; the relay validates
-// and passes it through unchanged and rejects "local" claims. Chat work
-// needs an email-OTP verified session: the relay generates the OTP, stores
-// only a salted hash, emails it via a provider interface (fail closed when
-// unconfigured), and verification happens ONLY from the authenticated
-// device socket (the app UI) — there is no controller verify path and an
-// OTP must never be typed in chat. The OTP email address is registered
-// only by the device (set locally in the app); no controller route can
-// read or change it (status shows it masked).
+// Origin + app login status (user rules, v0.3.0): every command envelope
+// carries origin "chat" | "voice" inside its MAC/AAD, so flipping it
+// anywhere in transit breaks agent authentication; the relay validates
+// and passes it through unchanged and rejects "local" claims. The old
+// email-OTP system is REMOVED: the user now logs in with Gmail + password
+// inside the PC app only — the password never reaches chat, the controller
+// or this relay. The device only reports
+// {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt} over its
+// authenticated socket; the relay stores that snapshot on the device
+// record and shows it to the controller. A login_status carrying a
+// password/OTP/secret field is rejected outright and never stored. Old
+// OTP messages/routes answer 410 otp_removed.
 
 export const LIMITS = Object.freeze({
   // Pairing (PROTOCOL.md section 1 + 5)
@@ -42,14 +43,6 @@ export const LIMITS = Object.freeze({
   claimAttemptsPerMinute: 10,
   authAttemptsPerMinute: 30,
   commandsPerMinutePerDevice: 60, // zero-cost: free-tier guardrail
-  // Email OTP session
-  otpTtlMs: 5 * 60 * 1000,
-  otpMaxAttempts: 5,
-  otpResendMinIntervalMs: 60 * 1000,
-  otpMaxIssuesPerHour: 5,
-  sessionTtlMs: 30 * 60 * 1000,
-  sessionFreshMs: 5 * 60 * 1000,
-  otpEventsCap: 100,
 });
 
 export class RelayError extends Error {
@@ -272,10 +265,9 @@ export class RelayCore {
     this.devices = {}; // deviceId -> device record (token hash only)
     this.pending = {}; // deviceId -> { commandId -> {commandId, envelope, createdAt} }
     this.results = {}; // deviceId -> { commandId -> {commandId, envelope, completedAt} }
-    // deviceId -> {email, challenge:{salt,hash,expiresAt,attempts,issuedAt},
-    //   session:{sessionId,verifiedAt,expiresAt,freshUntil},
-    //   issueHistory:[ms], events:[{event,at,detail}]} — hash only, never code.
-    this.otp = {};
+    // App login snapshot lives on each device record as
+    // device.login = {loggedIn, fresh, maskedEmail, expiresAt} — reported
+    // by the device only; never a password/OTP (rejected, see below).
 
     // Live-only state (never serialized).
     this.sockets = new Map(); // deviceId -> socket {send(str), close(code, reason), readyState?}
@@ -459,6 +451,9 @@ export class RelayCore {
       createdAt: existing?.createdAt ?? t,
       lastSeenAt: t,
       pairingId: matched.pairingId,
+      // Re-pairing the same device keeps its last reported login snapshot;
+      // the app re-reports login_status after connecting anyway.
+      login: existing?.login ?? null,
     };
     if (socket) this.attachSocket(deviceId, socket);
     return { pairingId: matched.pairingId, deviceId, deviceToken };
@@ -528,6 +523,7 @@ export class RelayCore {
       online: this.isOnline(d.deviceId),
       lastSeenAt: d.lastSeenAt ? new Date(d.lastSeenAt).toISOString() : null,
       lastSeenAtMs: d.lastSeenAt ?? null,
+      login: this.#loginSnapshot(d),
     }));
   }
 
@@ -540,10 +536,9 @@ export class RelayCore {
       this.sockets.delete(deviceId);
       try { socket.close(4000, 'unpaired'); } catch { /* already gone */ }
     }
-    delete this.devices[deviceId];
+    delete this.devices[deviceId]; // login snapshot goes with the record
     delete this.pending[deviceId];
     delete this.results[deviceId];
-    delete this.otp[deviceId];
     for (const [key, resolvers] of this.waiters) {
       if (key.startsWith(`${deviceId}\n`)) {
         for (const resolve of resolvers) resolve(null);
@@ -761,22 +756,24 @@ export class RelayCore {
         return { type: 'hello', pairingId: target.pairingId };
       }
 
-      case 'otp_email_register': {
-        const out = this.registerOtpEmail(deviceId, msg.email);
-        return { type: 'otp_email_register', ...out };
+      case 'login_status': {
+        const login = this.recordLoginStatus(deviceId, msg);
+        return { type: 'login_status', login };
       }
 
-      case 'otp_verify': {
-        // App UI only, over the authenticated device socket. There is no
-        // controller/chat verify path anywhere in this relay.
-        const session = this.verifyOtp(deviceId, msg.code);
-        return { type: 'otp_session', session };
-      }
-
-      case 'otp_session_revoke': {
-        this.revokeSession(deviceId, 'User ne app se session band kiya (logout/STOP).');
-        return { type: 'otp_session_revoked' };
-      }
+      // Old email-OTP system: removed in v0.3.0. Answer loudly (410) so an
+      // old app/controller fails with a clear reason instead of hanging.
+      case 'otp_email_register':
+      case 'otp_request':
+      case 'otp_verify':
+      case 'otp_session_revoke':
+      case 'otp_sent':
+      case 'otp_session':
+      case 'otp_error':
+      case 'otp_session_revoked':
+        throw new RelayError(410, 'otp_removed',
+          'OTP system khatam ho gaya hai. PC par app mein Gmail + password ' +
+          'se login karein — password chat/relay par kabhi nahi bhejna.');
 
       case 'auth':
       case 'claim':
@@ -787,202 +784,104 @@ export class RelayCore {
     }
   }
 
-  // -- email OTP session ----------------------------------------------------
-  // Verification is device-socket only (app UI). Controller routes can
-  // request an OTP, read masked session status, and revoke — never verify,
-  // never read/change the email address.
-
-  #otpRecord(deviceId) {
-    return (this.otp[deviceId] ??= {
-      email: null, challenge: null, session: null, issueHistory: [], events: [],
-    });
-  }
-
-  #otpEvent(record, event, detail) {
-    record.events.push({ event, at: new Date(this.now()).toISOString(), detail });
-    while (record.events.length > this.limits.otpEventsCap) record.events.shift();
-  }
+  // -- app login status -----------------------------------------------------
+  // Gmail + password login happens ONLY inside the PC app. The device
+  // reports a snapshot {loggedIn, fresh, maskedEmail, expiresAt}; the
+  // relay stores it on the device record and shows it to the controller.
+  // There is no route/message that can log in, log out, or carry a
+  // password/OTP — a secret field in login_status is rejected, not stored.
 
   static maskEmail(email) {
-    if (!email || !email.includes('@')) return '';
+    if (!email || typeof email !== 'string' || !email.includes('@')) return '';
     const [local, domain] = email.split('@');
-    return `${local.slice(0, Math.min(2, local.length))}***@${domain}`;
+    if (!local || !domain) return '';
+    if (local.includes('*')) return `${local.slice(0, 64)}@${domain.slice(0, 128)}`;
+    return `${local.slice(0, Math.min(2, local.length))}***@${domain.slice(0, 128)}`;
   }
 
-  /** Device-only: register/change the OTP email (set locally in the app). */
-  registerOtpEmail(deviceId, email) {
-    if (!this.devices[deviceId]) {
-      throw new RelayError(401, 'unknown_device', 'This device is not paired with the relay.');
+  /** Current login snapshot for a device record (expiry applied). */
+  #loginSnapshot(device) {
+    const login = isPlainObject(device?.login) ? device.login : null;
+    if (!login) {
+      return { loggedIn: false, fresh: false, maskedEmail: '', expiresAt: null };
     }
-    const clean = typeof email === 'string' ? email.trim().toLowerCase() : '';
-    if (clean && !/^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$/.test(clean)) {
-      throw new RelayError(400, 'invalid_email', 'OTP email address is not valid.');
-    }
-    const record = this.#otpRecord(deviceId);
-    record.email = clean || null;
-    this.#otpEvent(record, 'otp_email_registered',
-      clean ? `OTP email app se set hua: ${RelayCore.maskEmail(clean)}` : 'OTP email hata diya gaya.');
-    return { maskedEmail: RelayCore.maskEmail(record.email) };
-  }
-
-  #generateOtpCode() {
-    // Rejection sampling: uniform 000000-999999, no modulo bias.
-    for (;;) {
-      const b = this.randomBytes(4);
-      const n = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
-      if (n < 4294000000) return String(n % 1000000).padStart(6, '0');
-    }
-  }
-
-  /**
-   * Generate + email an OTP. `sendEmail(email, code)` is the provider
-   * interface; when it is missing/not configured this fails closed and no
-   * challenge is left active. The code is never returned or stored plain.
-   */
-  async requestOtp(deviceId, sendEmail) {
-    if (!this.devices[deviceId]) {
-      throw new RelayError(404, 'unknown_device', 'No such device.');
-    }
-    const record = this.#otpRecord(deviceId);
-    if (!record.email) {
-      this.#otpEvent(record, 'otp_issue_failed', 'OTP email app settings mein set nahi hai.');
-      throw new RelayError(409, 'otp_email_not_configured',
-        'OTP email app settings mein set nahi hai. PC par app mein email likh kar save karein.');
-    }
-    if (typeof sendEmail !== 'function') {
-      this.#otpEvent(record, 'otp_issue_failed', 'Email bhejne wala system set nahi hai (fail closed).');
-      throw new RelayError(503, 'email_not_configured',
-        'Email sending is not configured on the relay; OTP not sent (fail closed).');
-    }
-    const t = this.now();
-    record.issueHistory = record.issueHistory.filter((x) => t - x < 60 * 60 * 1000);
-    const last = record.issueHistory[record.issueHistory.length - 1];
-    if (last !== undefined && t - last < this.limits.otpResendMinIntervalMs) {
-      this.#otpEvent(record, 'otp_resend_limited', 'Bohat jaldi dobara OTP manga gaya.');
-      throw new RelayError(429, 'otp_resend_limited',
-        'Thodi dair ruk kar dobara OTP mangein (1 minute).');
-    }
-    if (record.issueHistory.length >= this.limits.otpMaxIssuesPerHour) {
-      this.#otpEvent(record, 'otp_resend_limited', 'Ek ghante mein OTP ki had poori ho gayi.');
-      throw new RelayError(429, 'otp_resend_limited',
-        'Ek ghante mein bohat zyada OTP mange gaye. Baad mein try karein.');
-    }
-    const code = this.#generateOtpCode();
-    const salt = bytesToHex(this.randomBytes(16));
-    record.challenge = {
-      salt,
-      hash: sha256Hex(`pc-agent-otp-v1|${deviceId}|${salt}|${code}`),
-      issuedAt: t,
-      expiresAt: t + this.limits.otpTtlMs,
-      attempts: 0,
-    };
-    record.issueHistory.push(t);
-    try {
-      await sendEmail(record.email, code);
-    } catch {
-      record.challenge = null; // fail closed: undelivered code must not verify
-      this.#otpEvent(record, 'otp_issue_failed', 'OTP email bhejna fail ho gaya.');
-      throw new RelayError(502, 'email_send_failed', 'OTP email nahi bheji ja saki.');
-    }
-    this.#otpEvent(record, 'otp_issued',
-      `OTP email par bhej diya gaya: ${RelayCore.maskEmail(record.email)}`);
+    const expiresAt = typeof login.expiresAt === 'string' ? login.expiresAt : null;
+    const expired = expiresAt !== null && this.now() >= Date.parse(expiresAt);
     return {
-      sent: true,
-      maskedEmail: RelayCore.maskEmail(record.email),
-      expiresAt: new Date(record.challenge.expiresAt).toISOString(),
-      expiresAtMs: record.challenge.expiresAt,
-      message: 'OTP email par bhej diya hai. Code PC par app ki OTP screen ' +
-        'mein likhein — chat mein kabhi nahi.',
+      loggedIn: login.loggedIn === true && !expired,
+      fresh: login.loggedIn === true && login.fresh === true && !expired,
+      maskedEmail: RelayCore.maskEmail(login.maskedEmail),
+      expiresAt,
     };
   }
 
   /**
-   * Verify an OTP. Called ONLY from the authenticated device socket (app
-   * UI). Returns the new session snapshot on success.
+   * Device-only: record the app login snapshot. Only the four contract
+   * fields are kept; any password/OTP/secret-looking field (top level or
+   * nested) rejects the whole message and leaves the old snapshot intact.
    */
-  verifyOtp(deviceId, code) {
-    if (!this.devices[deviceId]) {
+  recordLoginStatus(deviceId, msg) {
+    const device = this.devices[deviceId];
+    if (!device) {
       throw new RelayError(401, 'unknown_device', 'This device is not paired with the relay.');
     }
-    const record = this.#otpRecord(deviceId);
-    const challenge = record.challenge;
-    const entered = typeof code === 'string' ? code.trim() : '';
-    if (!challenge) {
-      this.#otpEvent(record, 'otp_verify_failed', 'Koi OTP challenge active nahi tha.');
-      throw new RelayError(409, 'otp_not_issued', 'Pehle OTP mangein, phir code app mein likhein.');
+    if (!isPlainObject(msg)) {
+      throw new RelayError(400, 'invalid_login_status', 'login_status must be a JSON object.');
     }
-    if (this.now() >= challenge.expiresAt) {
-      record.challenge = null;
-      this.#otpEvent(record, 'otp_expired', 'OTP expire ho gaya tha.');
-      throw new RelayError(410, 'otp_expired', 'OTP expire ho gaya hai. Naya OTP mangein.');
-    }
-    if (challenge.attempts >= this.limits.otpMaxAttempts) {
-      record.challenge = null;
-      this.#otpEvent(record, 'otp_burned', 'Zyada ghalat koshishon par OTP band kar diya gaya.');
-      throw new RelayError(410, 'otp_burned', 'Bohat zyada ghalat koshishen. Naya OTP mangein.');
-    }
-    const candidate = sha256Hex(`pc-agent-otp-v1|${deviceId}|${challenge.salt}|${entered}`);
-    if (!timingSafeEqual(candidate, challenge.hash)) {
-      challenge.attempts += 1;
-      const burned = challenge.attempts >= this.limits.otpMaxAttempts;
-      if (burned) record.challenge = null;
-      this.#otpEvent(record, burned ? 'otp_burned' : 'otp_verify_failed',
-        burned ? 'Zyada ghalat koshishon par OTP band kar diya gaya.'
-               : 'Ghalat OTP likha gaya (app mein).');
-      throw new RelayError(401, burned ? 'otp_burned' : 'otp_wrong',
-        burned ? 'Bohat zyada ghalat koshishen. Naya OTP mangein.'
-               : 'Code ghalat hai. Email wala code dobara check karke likhein.');
-    }
-    record.challenge = null; // single-use
-    const t = this.now();
-    record.session = {
-      sessionId: uuidFromBytes(this.randomBytes(16)),
-      verifiedAt: t,
-      expiresAt: t + this.limits.sessionTtlMs,
-      freshUntil: t + this.limits.sessionFreshMs,
+    const secretKey = /(password|passwd|pwd|otp|secret|credential|api[-_]?key|access[-_]?token|refresh[-_]?token)/i;
+    const scan = (value) => {
+      if (Array.isArray(value)) return value.some(scan);
+      if (!isPlainObject(value)) return false;
+      return Object.entries(value).some(([k, v]) => secretKey.test(k) || scan(v));
     };
-    this.#otpEvent(record, 'otp_verified', 'OTP verify ho gaya; chat session khul gaya (30 minute).');
-    return this.sessionStatus(deviceId);
+    if (scan(msg)) {
+      throw new RelayError(400, 'password_not_allowed',
+        'Password/OTP relay par kabhi nahi bhejna. Login sirf PC par app ' +
+        'ke andar hota hai; relay ko sirf login_status bhejein.');
+    }
+    if (typeof msg.loggedIn !== 'boolean') {
+      throw new RelayError(400, 'invalid_login_status', 'login_status.loggedIn must be true or false.');
+    }
+    if (msg.fresh !== undefined && typeof msg.fresh !== 'boolean') {
+      throw new RelayError(400, 'invalid_login_status', 'login_status.fresh must be true or false.');
+    }
+    if (msg.maskedEmail !== undefined && typeof msg.maskedEmail !== 'string') {
+      throw new RelayError(400, 'invalid_login_status', 'login_status.maskedEmail must be a string.');
+    }
+    let expiresAt = null;
+    if (msg.expiresAt !== undefined && msg.expiresAt !== null) {
+      const ms = typeof msg.expiresAt === 'number'
+        ? msg.expiresAt
+        : (typeof msg.expiresAt === 'string' ? Date.parse(msg.expiresAt) : NaN);
+      if (!Number.isFinite(ms)) {
+        throw new RelayError(400, 'invalid_login_status',
+          'login_status.expiresAt must be an ISO time, epoch ms, or null.');
+      }
+      expiresAt = new Date(ms).toISOString();
+    }
+    device.login = {
+      loggedIn: msg.loggedIn,
+      fresh: msg.loggedIn && msg.fresh === true,
+      // Masked again here: even if a device sent the full address, only
+      // the masked form is ever stored or shown.
+      maskedEmail: RelayCore.maskEmail(
+        typeof msg.maskedEmail === 'string' ? msg.maskedEmail.trim().toLowerCase() : ''),
+      expiresAt,
+    };
+    return this.#loginSnapshot(device);
   }
 
-  sessionStatus(deviceId) {
-    if (!this.devices[deviceId]) {
+  /** Controller read: login snapshot + online flag for one device. */
+  loginStatus(deviceId) {
+    const device = this.devices[deviceId];
+    if (!device) {
       throw new RelayError(404, 'unknown_device', 'No such device.');
     }
-    const record = this.otp[deviceId];
-    const t = this.now();
-    const session = record?.session ?? null;
-    const verified = !!session && t < session.expiresAt;
     return {
       deviceId,
-      otpEmailConfigured: !!record?.email,
-      maskedEmail: RelayCore.maskEmail(record?.email),
-      verified,
-      fresh: verified && t < session.freshUntil,
-      verifiedAt: session ? new Date(session.verifiedAt).toISOString() : null,
-      verifiedAtMs: session?.verifiedAt ?? null,
-      expiresAt: session ? new Date(session.expiresAt).toISOString() : null,
-      expiresAtMs: session?.expiresAt ?? null,
-      freshUntil: session ? new Date(session.freshUntil).toISOString() : null,
-      freshUntilMs: session?.freshUntil ?? null,
-      remainingSec: verified ? Math.max(0, Math.floor((session.expiresAt - t) / 1000)) : 0,
-      recentEvents: (record?.events ?? []).slice(-10),
+      online: this.isOnline(deviceId),
+      login: this.#loginSnapshot(device),
     };
-  }
-
-  revokeSession(deviceId, reason = 'Session band kar diya gaya.') {
-    if (!this.devices[deviceId]) {
-      throw new RelayError(404, 'unknown_device', 'No such device.');
-    }
-    const record = this.#otpRecord(deviceId);
-    record.session = null;
-    record.challenge = null;
-    this.#otpEvent(record, 'otp_session_revoked', reason);
-    const socket = this.#liveSocket(deviceId);
-    if (socket) {
-      try { socket.send(JSON.stringify({ type: 'otp_session_revoked' })); } catch { /* gone */ }
-    }
-    return this.sessionStatus(deviceId);
   }
 
   // -- housekeeping / persistence ------------------------------------------
@@ -1033,8 +932,8 @@ export class RelayCore {
     return JSON.parse(JSON.stringify({
       version: 1,
       pairings: this.pairings,
+      // Device records carry the login snapshot (masked email only).
       devices: this.devices,
-      otp: this.otp, // email + OTP hash + session only; never a plaintext code
     }));
   }
 
@@ -1042,7 +941,8 @@ export class RelayCore {
     if (!isPlainObject(state)) return;
     if (isPlainObject(state.pairings)) this.pairings = state.pairings;
     if (isPlainObject(state.devices)) this.devices = state.devices;
-    if (isPlainObject(state.otp)) this.otp = state.otp;
+    // Legacy state.otp (pre-v0.3.0 email-OTP) is deliberately dropped:
+    // never read back, never re-exported.
   }
 
   /** Full state including pending/results (tests, debugging). */
@@ -1053,7 +953,6 @@ export class RelayCore {
       devices: this.devices,
       pending: this.pending,
       results: this.results,
-      otp: this.otp,
     }));
   }
 

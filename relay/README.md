@@ -28,11 +28,13 @@ online, message timing and sizes, envelope ids, envelope origin
 (chat|voice), and the pairing hello's public-key signature envelope
 (still encrypted). Pairing codes and device tokens are stored only as
 SHA-256 hashes; plaintext is returned exactly once, at creation/claim.
-For email OTP the relay also stores the OTP email address (registered by
-the app after the user sets it locally), a salted hash of the current OTP
-(never the plaintext code), and session state/events. Status responses
-show the email masked only. The email provider necessarily sees the OTP
-code in the message it delivers.
+Login is Gmail + password **inside the PC app only** (v0.3.0); the
+password never reaches chat, the controller or this relay. The device
+only reports a login snapshot `{loggedIn, fresh, maskedEmail, expiresAt}`,
+which the relay stores on the device record and shows to the controller
+(masked email only — a full address is masked before storing, and a
+`login_status` carrying a password/OTP/secret field is rejected, never
+stored). The old email-OTP system is removed; the relay sends no email.
 
 **If the relay or its `CONTROLLER_TOKEN` were compromised:** an attacker
 could create pairings, delete device records (denial of service — re-pair
@@ -55,14 +57,12 @@ Errors are `{ "error": { "code": "...", "message": "..." } }`.
 | `POST /pairing` | 201 `{pairingId, code, expiresAt, expiresAtMs}`. Code `XXXX-XXXX`, unambiguous alphabet, 5-minute expiry, single use. Shown once; only its hash is stored. |
 | `GET /pairing/:id` | `{pairingId, status, burned, deviceId, deviceName, expiresAt, …}` where status is `waiting` / `claimed` / `hello-ready` / `expired`; includes `hello: {envelope, helloSignature}` once the device has sent it. A pairing burned by wrong attempts reports `expired` with `burned: true`. |
 | `POST /pairing/:id/payload` `{payload}` | Forwards the encrypted pairing payload to the claimed device's socket. 409 `pairing_not_claimed` before claim, 409 `device_offline` if the device dropped. |
-| `GET /devices` | Bare array `[{deviceId, deviceName, appVersion, online, lastSeenAt, lastSeenAtMs}]`. |
+| `GET /devices` | Bare array `[{deviceId, deviceName, appVersion, online, lastSeenAt, lastSeenAtMs, login}]` where `login` is `{loggedIn, fresh, maskedEmail, expiresAt}`. |
 | `POST /devices/:id/commands` `{envelope}` | 404 unknown device; **409 `device_offline`** if no live socket (never queued for later); 429 `queue_full` at 20 pending; otherwise delivered over the socket and waits up to 25 s: 200 `{commandId, status:"done", envelope}` or 202 `{commandId, status:"pending"}`. |
 | `GET /devices/:id/results/:commandId` | `{status:"pending"}` or `{status:"done", envelope}`; 404 `result_not_found` after the 10-minute retention. |
 | `DELETE /devices/:id` | Unpair at the relay: registry, socket, pending and results removed. |
-| `POST /devices/:id/otp/request` | Email a 6-digit OTP to the locally-set address: 202 `{sent, maskedEmail, expiresAt}` (never the code). 409 `otp_email_not_configured`, 503 `email_not_configured` (fail closed), 429 `otp_resend_limited`. |
-| `POST /devices/:id/otp/verify` | Always 403 `otp_verify_local_only` — verification is app-UI only, OTP never goes through chat/controller. |
-| `GET /devices/:id/session` | Masked OTP email + verified/fresh session state + recent OTP events (no code). |
-| `POST /devices/:id/session/revoke` | Revoke the verified session; device socket gets `otp_session_revoked`. |
+| `GET /devices/:id/login-status` | `{deviceId, online, login:{loggedIn, fresh, maskedEmail, expiresAt}}` — the snapshot the device reported. Read-only; login/logout happen only in the PC app. Expired `expiresAt` reads as logged out. |
+| `POST /devices/:id/otp/*`, `GET/POST /devices/:id/session*` | Removed (old email-OTP): always **410 `otp_removed`** with guidance to log in in the app. |
 
 Device WebSocket — `GET /device/ws` (upgrade). First message within 10 s
 must be one of:
@@ -79,15 +79,15 @@ Failed first message → `{type:"error", code, message}` then the socket is
 closed (4003); each guess costs a fresh connection. After auth:
 
 - relay → device: `{type:"command", envelope}`,
-  `{type:"pairing_payload", payload}`, `{type:"otp_sent", …}`,
-  `{type:"otp_session", session}`, `{type:"otp_error", code, message}`,
-  `{type:"otp_session_revoked"}`
+  `{type:"pairing_payload", payload}`
 - device → relay: `{type:"result", envelope}`,
   `{type:"hello", envelope, helloSignature}`, `{type:"ping"}` (heartbeat
   ~every 30 s; refreshes `lastSeenAt`; no pong is defined by the spec),
-  `{type:"otp_email_register", email}` (address set locally in the app),
-  `{type:"otp_request"}`, `{type:"otp_verify", code}` (typed in the app
-  UI only), `{type:"otp_session_revoke"}`
+  `{type:"login_status", loggedIn, fresh, maskedEmail, expiresAt}` (app
+  login snapshot; a password/OTP field in it is rejected
+  `password_not_allowed` and never stored). Old OTP message types
+  (`otp_email_register`, `otp_request`, `otp_verify`, …) answer
+  `{type:"error", code:"otp_removed"}` (410).
 
 Envelope origin must be `chat` or `voice` when present; `local`/invalid
 is rejected 403 `invalid_origin`. Origin is inside the envelope MAC/AAD,
@@ -111,19 +111,15 @@ npx wrangler login
 npx wrangler deploy
 # Set the controller secret (generate one first, e.g. openssl rand -hex 32):
 npx wrangler secret put CONTROLLER_TOKEN
-# Email OTP provider (HTTPS email API; without these, OTP request fails
-# closed with email_not_configured and chat work stays blocked):
-npx wrangler secret put EMAIL_API_URL    # provider send endpoint
-npx wrangler secret put EMAIL_API_KEY    # provider API key
-npx wrangler secret put EMAIL_FROM       # verified sender address
+# No email provider needed anymore: login is Gmail + password inside the
+# PC app. Old EMAIL_* secrets are unused and can be deleted:
+npx wrangler secret delete EMAIL_API_URL
+npx wrangler secret delete EMAIL_API_KEY
+npx wrangler secret delete EMAIL_FROM
 ```
 
-Email setup options: any provider whose send API accepts a JSON POST
-`{from, to, subject, text}` with `Authorization: Bearer <key>` (e.g. a
-Resend/Mailgun/SendGrid-style endpoint or a small owner mail bridge).
 Secrets go only through `wrangler secret put` — never in code, git, or
-chat. Alternative for direct/loopback mode: owner SMTP configured locally
-in the app settings (password DPAPI-protected).
+chat.
 
 Then give the controller the relay URL (`https://pc-agent-relay.<account>.workers.dev`)
 and put the same token in its `PC_AGENT_CONTROLLER_TOKEN` environment
