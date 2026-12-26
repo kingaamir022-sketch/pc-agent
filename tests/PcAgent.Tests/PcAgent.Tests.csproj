@@ -8,4 +8,15 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\PcAgent.Core\PcAgent.Core.csproj" />
   </ItemGroup>
+  <!-- v0.9.1: stale bin/obj kabhi compile mein na ayein (remote par galti se push ho gaye thay). -->
+  <ItemGroup>
+    <Compile Remove="bin\**\*.cs" />
+    <Compile Remove="obj\**\*.cs" />
+    <None Remove="bin\**\*" />
+    <None Remove="obj\**\*" />
+    <Content Remove="bin\**\*" />
+    <Content Remove="obj\**\*" />
+    <EmbeddedResource Remove="bin\**\*" />
+    <EmbeddedResource Remove="obj\**\*" />
+  </ItemGroup>
 </Project>
