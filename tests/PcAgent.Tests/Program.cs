@@ -792,9 +792,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.5.3)", () =>
+Test("version: assembly version comes from /VERSION (0.6.0)", () =>
 {
-    AssertEq("0.5.3", AppVersion.Current);
+    AssertEq("0.6.0", AppVersion.Current);
 });
 
 
@@ -3717,7 +3717,7 @@ Test("startup v0.5.2: global handler, watchdog, prebuild mehfooz", () =>
     var mainForm = File.ReadAllText(Path.Combine(root,
         "src", "PcAgent.App", "MainForm.cs"));
     // Har prebuild page alag mehfooz, fail par rollback + dobara try.
-    Assert(mainForm.Contains("TryEnsureSection(_prebuildQueue"),
+    Assert(mainForm.Contains("TryEnsureSection(prebuiltId"),
         "prebuild mehfooz");
     Assert(mainForm.Contains("safeModeNextLaunch: true"),
         "page fail par agli launch safe");
@@ -3945,7 +3945,8 @@ Test("audit v0.5.3: tray order, save-settings built-only, relay/loopback hadd", 
             .ToArray()));
     var mainForm = Read("src", "PcAgent.App", "MainForm.cs");
     Assert(mainForm.Contains("NotifyIcon? _tray") &&
-           mainForm.Contains("if (_tray is not null) _tray.Text"),
+           mainForm.Contains("if (_tray is not null)") &&
+           mainForm.Contains("if (_tray.Text != trayText)"),
         "tray null crash fix (asal startup wajah)");
     Assert(mainForm.Contains("_sections.ContainsKey(\"settings\")") &&
            mainForm.Contains("_sections.ContainsKey(\"health\")"),
@@ -3969,6 +3970,133 @@ Test("audit v0.5.3: tray order, save-settings built-only, relay/loopback hadd", 
         "boot deadline + installer MZ check");
 });
 
+
+// ---------- v0.6.0 rendering architecture ----------
+Test("render v0.6.0: host mein sirf ek page, atomic switch har page par", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    var mainForm = File.ReadAllText(Path.Combine(root, "src",
+        "PcAgent.App", "MainForm.cs"));
+    // Page bante waqt host mein NAHI jata (cache mein rehta hai).
+    var newSection = mainForm[
+        mainForm.IndexOf("private (Panel Page, TableLayoutPanel Stack) NewSection")..];
+    newSection = newSection[..newSection.IndexOf("private static IEnumerable<Control> AllControls")];
+    Assert(!newSection.Contains("_sectionHost.Controls.Add(page)"),
+        "NewSection page ko host mein na dalay");
+    Assert(newSection.Contains("_sections[id] = page"),
+        "page cache mein mehfooz ho");
+    // Switch: ek SuspendLayout mein nav+header+remove+add,
+    // beech mein koi RefreshUi/paint nahi.
+    var show = mainForm[mainForm.IndexOf("private void ShowSection")..];
+    show = show[..show.IndexOf("Dynamic host saaf karo")];
+    Assert(show.Contains("_sectionHost.SuspendLayout()") &&
+           show.Contains("_header.SuspendLayout()") &&
+           show.Contains("_sidebar.SuspendLayout()"),
+        "switch ek SuspendLayout mein ho");
+    Assert(show.Contains("_sectionHost.Controls.Remove(old)") &&
+           show.Contains("_sectionHost.Controls.Add(shown)"),
+        "purana remove, naya add — host mein sirf ek page");
+    Assert(show.Contains("_sectionTitle.Text") &&
+           show.Contains("_sectionSubtitle.Text"),
+        "header title/subtitle switch ke andar atomic badlein");
+    Assert(!show.Contains("RefreshUi("),
+        "switch ke dauran bhaari refresh na ho");
+    Assert(show.Contains("QueueDeferredRefresh()"),
+        "data refresh switch ke baad deferred ho");
+    Assert(show.Contains("_pendingSection"),
+        "tez click par aakhri page jeetay, aadha switch na rahe");
+    Assert(show.Contains("_scrollPositions"),
+        "cache page ki scroll jagah yaad rahe");
+    // Har page (Home + prebuild walay 10) switch ke liye tayyar:
+    // nav mein hai aur banne ka rasta hai.
+    var allIds = new[] { "home" }.Concat(UiLayout.PrebuildOrder)
+        .ToArray();
+    AssertEq(11, allIds.Length);
+    foreach (var id in allIds)
+    {
+        Assert(mainForm.Contains($"(\"{id}\","),
+            $"nav mein {id} ho");
+        var buildPath = id == "home"
+            ? "BuildHome()"
+            : $"case \"{id}\":";
+        Assert(mainForm.Contains(buildPath),
+            $"{id} banne ka rasta ho");
+    }
+});
+
+Test("render v0.6.0: scroll composited, custom control opaque", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    var theme = File.ReadAllText(Path.Combine(root, "src",
+        "PcAgent.App", "Theme.cs"));
+    // Scroll walay dono panel WS_EX_COMPOSITED.
+    AssertEq(2, theme.Split("0x02000000").Length - 1);
+    Assert(theme.Contains("WS_EX_COMPOSITED"),
+        "composited scroll panel");
+    // Har custom control Opaque + apna background khud bharta hai.
+    var opaque = theme.Split("ControlStyles.Opaque").Length - 1;
+    Assert(opaque >= 14, $"opaque custom controls: {opaque}");
+    Assert(!theme.Contains("BackColor = Color.Transparent"),
+        "custom control ka BackColor transparent na ho");
+    // MainForm mein transparent sirf sidebar/hero gradient ke
+    // upar walay label reh gaye hain, scroll content nahi.
+    var mainForm = File.ReadAllText(Path.Combine(root, "src",
+        "PcAgent.App", "MainForm.cs"));
+    var transparent = mainForm.Split("Color.Transparent").Length - 1;
+    Assert(transparent <= 12,
+        $"transparent container sirf gradient par: {transparent}");
+    Assert(mainForm.Contains("BackColor = Theme.CardBg") &&
+           mainForm.Contains("BackColor = Theme.ContentBg"),
+        "card/page container opaque hon");
+});
+
+Test("render v0.6.0: refresh sirf tabdeeli par, switch mein band", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    var mainForm = File.ReadAllText(Path.Combine(root, "src",
+        "PcAgent.App", "MainForm.cs"));
+    var theme = File.ReadAllText(Path.Combine(root, "src",
+        "PcAgent.App", "Theme.cs"));
+    // Switch ke dauran refresh band, baad mein deferred.
+    Assert(mainForm.Contains("if (_switching)") &&
+           mainForm.Contains("_refreshPending = true"),
+        "switch ke dauran refresh ruke");
+    // Event refresh jama (coalesce), har event alag rebuild na kare.
+    Assert(mainForm.Contains("RequestRefreshUi") &&
+           mainForm.Contains("_refreshQueued"),
+        "event refresh coalesce ho");
+    // Change-only setters har jagah.
+    Assert(mainForm.Contains("private static void SetText") &&
+           mainForm.Contains("if (label.Text != text)"),
+        "label text sirf tabdeeli par");
+    Assert(theme.Contains("if (key == _stateKey) return"),
+        "chip sirf tabdeeli par paint");
+    Assert(theme.Contains("detail == Detail && userAction == UserAction"),
+        "tile sirf tabdeeli par paint");
+    // Refresh sirf maujooda page ka, saaray pages ka nahi.
+    Assert(mainForm.Contains("else if (page == \"khyal\")") &&
+           mainForm.Contains("else if (page == \"ijazat\")"),
+        "refresh sirf maujooda page tak mehdood");
+    // Data prebuild mein tayyar, click par bhaari kaam nahi.
+    Assert(mainForm.Contains("RefreshUi(prebuiltId)"),
+        "prebuild mein page data pehle se tayyar");
+    // DPI badle to cache walay page bhi scale hon.
+    Assert(mainForm.Contains("page.Parent != _sectionHost") &&
+           mainForm.Contains("ScaleControl(page, ratio)"),
+        "cache page DPI scale se peeche na rahe");
+});
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)

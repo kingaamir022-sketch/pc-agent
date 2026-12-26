@@ -215,7 +215,7 @@ internal sealed class RoundedButton : Button
     {
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        BackColor = Color.Transparent;
+        BackColor = Theme.CardBg;
         ForeColor = Color.White;
         Font = Theme.Font(11f, FontStyle.Bold);
         Height = UiLayout.PrimaryButtonHeight;
@@ -223,7 +223,7 @@ internal sealed class RoundedButton : Button
         Margin = new Padding(0, 4, 0, 8); // 8px grid
         TextAlign = ContentAlignment.MiddleCenter;
         UseVisualStyleBackColor = false;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -305,7 +305,7 @@ internal sealed class PageHero : Panel
         Height = UiLayout.PageHeroHeight;
         Margin = new Padding(0, 0, 0, 16);
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     public override Size GetPreferredSize(Size proposedSize) =>
@@ -371,7 +371,7 @@ internal sealed class CardPanel : Panel
         Padding = new Padding(UiLayout.CardPadding);
         Margin = new Padding(0, 0, 0, 16);
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     public override Size GetPreferredSize(Size proposedSize)
@@ -420,13 +420,22 @@ internal sealed class ChipLabel : Label
         AutoSize = false;
         Font = Theme.Font(9.5f, FontStyle.Bold);
         TextAlign = ContentAlignment.MiddleCenter;
+        BackColor = Color.White;
         Margin = new Padding(0, 0, 8, 0);
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
+
+    private string _stateKey = "";
 
     public void SetState(string text, bool ok, bool bad = false)
     {
+        // Sirf asal tabdeeli par paint/layout (v0.6.0): refresh
+        // timer har 3 second wahi halat dobara likh kar screen
+        // ko hilata tha.
+        var key = text + "|" + ok + "|" + bad;
+        if (key == _stateKey) return;
+        _stateKey = key;
         Text = text;
         ChipFill = bad ? Color.FromArgb(254, 226, 226)
             : ok ? Color.FromArgb(220, 252, 231)
@@ -486,14 +495,14 @@ internal sealed class NavButton : Button
         Text = label;
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        BackColor = Color.Transparent;
+        BackColor = Theme.SidebarTop;
         ForeColor = Color.White;
         Font = Theme.Font(10.5f, FontStyle.Bold);
         Height = UiLayout.NavItemHeight;
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 2, 0, 2);
         UseVisualStyleBackColor = false;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -565,9 +574,10 @@ internal sealed class WrapLabel : Label
         Text = text;
         Font = Theme.Font(size, bold ? FontStyle.Bold : FontStyle.Regular);
         ForeColor = muted ? Theme.Muted : Theme.Ink;
+        BackColor = Theme.CardBg;
         AutoSize = false;
         Margin = new Padding(0, 0, 0, 8);
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     public void FitWidth(int width)
@@ -613,13 +623,13 @@ internal sealed class ActionCardButton : Button
     {
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        BackColor = Color.Transparent;
+        BackColor = Theme.CardBg;
         Height = UiLayout.QuickActionCardHeight;
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 0, 12, 12);
         UseVisualStyleBackColor = false;
         Font = Theme.Font(12f, FontStyle.Bold);
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -685,10 +695,10 @@ internal sealed class StepRow : Panel
     public StepRow()
     {
         Height = UiLayout.StepRowHeight;
-        BackColor = Color.Transparent;
+        BackColor = Theme.CardBg;
         Margin = new Padding(0);
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     public override Size GetPreferredSize(Size proposedSize) =>
@@ -738,10 +748,10 @@ internal sealed class ChatBubble : Panel
         Role = role;
         MessageText = text;
         TimeText = timeText;
-        BackColor = Color.Transparent;
+        BackColor = Theme.CardBg;
         Margin = new Padding(0, 0, 0, 10);
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     public void FitWidth(int hostWidth)
@@ -818,19 +828,25 @@ internal sealed class StatusTile : Panel
     public StatusTile()
     {
         Height = UiLayout.StatusTileHeight;
-        BackColor = Color.Transparent;
+        BackColor = Theme.ContentBg;
         Margin = new Padding(0, 0, 12, 12);
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     public void Set(string value, string state, string detail = "",
         string userAction = "")
     {
         // Khali/"—" kabhi nahi: saaf "Maloom nahi" (v0.5.1 video).
-        Value = UiLayout.TileValueOrUnknown(value);
-        State = Value == "Maloom nahi" && state == "neutral"
+        var nextValue = UiLayout.TileValueOrUnknown(value);
+        var nextState = nextValue == "Maloom nahi" && state == "neutral"
             ? "unknown" : state;
+        // Sirf asal tabdeeli par paint (v0.6.0 refresh rule).
+        if (nextValue == Value && nextState == State &&
+            detail == Detail && userAction == UserAction)
+            return;
+        Value = nextValue;
+        State = nextState;
         Detail = detail; UserAction = userAction;
         Invalidate();
     }
@@ -929,10 +945,11 @@ internal sealed class ToggleSwitch : CheckBox
         Height = UiLayout.ToggleHeight;
         Font = Theme.Font(11f);
         ForeColor = Theme.Ink;
+        BackColor = Theme.CardBg;
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 4, 0, 8);
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     public override Size GetPreferredSize(Size proposedSize) =>
@@ -975,9 +992,9 @@ internal sealed class StepBadge : Panel
     public StepBadge()
     {
         Size = new Size(34, 34);
-        BackColor = Color.Transparent;
+        BackColor = Theme.CardBg;
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1004,11 +1021,11 @@ internal sealed class TaskCard : Panel
     public TaskCard()
     {
         Height = UiLayout.TaskCardHeight;
-        BackColor = Color.Transparent;
+        BackColor = Theme.CardBg;
         Margin = new Padding(0, 0, 0, 10);
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -1081,14 +1098,14 @@ internal sealed class FilterChip : Button
     {
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
-        BackColor = Color.Transparent;
+        BackColor = Theme.CardBg;
         Font = Theme.Font(10f, FontStyle.Bold);
         Height = UiLayout.FilterChipHeight;
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 0, 8, 8);
         UseVisualStyleBackColor = false;
         AutoSize = false;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
     public override Size GetPreferredSize(Size proposedSize) =>
         new(Math.Max(Width, TextRenderer.MeasureText(Text, Font).Width +
@@ -1121,6 +1138,22 @@ internal sealed class BufferedPanel : Panel
             ControlStyles.OptimizedDoubleBuffer |
             ControlStyles.ResizeRedraw, true);
     }
+
+    // v0.6.0 rendering architecture: scroll walay panel par
+    // WS_EX_COMPOSITED — poora panel (bachon samet) ek offscreen
+    // buffer mein banta hai, scroll par lafz dohre/smear nahi
+    // hote ("Kul halat" bar bar wala masla). Bachay Opaque hain
+    // aur apna background khud bharte hain, is liye composited
+    // paint saaf rehta hai.
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
+            return cp;
+        }
+    }
 }
 
 /// <summary>Double-buffered flow host: scroll par rows ghost/overlap
@@ -1133,5 +1166,21 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel
         SetStyle(ControlStyles.AllPaintingInWmPaint |
             ControlStyles.OptimizedDoubleBuffer |
             ControlStyles.ResizeRedraw, true);
+    }
+
+    // v0.6.0 rendering architecture: scroll walay panel par
+    // WS_EX_COMPOSITED — poora panel (bachon samet) ek offscreen
+    // buffer mein banta hai, scroll par lafz dohre/smear nahi
+    // hote ("Kul halat" bar bar wala masla). Bachay Opaque hain
+    // aur apna background khud bharte hain, is liye composited
+    // paint saaf rehta hai.
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
+            return cp;
+        }
     }
 }

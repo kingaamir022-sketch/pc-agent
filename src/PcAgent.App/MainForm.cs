@@ -141,13 +141,13 @@ public sealed class MainForm : Form
     {
         ColumnCount = 1, Dock = DockStyle.Top, AutoSize = true,
         AutoSizeMode = AutoSizeMode.GrowAndShrink,
-        BackColor = Color.Transparent,
+        BackColor = Theme.CardBg,
     };
     private readonly TableLayoutPanel _customForbidHost = new()
     {
         ColumnCount = 1, Dock = DockStyle.Top, AutoSize = true,
         AutoSizeMode = AutoSizeMode.GrowAndShrink,
-        BackColor = Color.Transparent,
+        BackColor = Theme.CardBg,
     };
     private readonly TextBox _customPermName = new();
     private readonly TextBox _customPermDesc = new();
@@ -189,6 +189,16 @@ public sealed class MainForm : Form
         { Interval = 40 };
     private readonly Queue<string> _prebuildQueue = new();
     private Panel _header = new();
+    // v0.6.0 rendering architecture: host mein ek waqt mein SIRF
+    // ek page hota hai (baaki cache mein, host se bahar). Switch
+    // ke dauran refresh band rehta hai aur baad mein ek dafa
+    // deferred chalta hai — beech ki khali/overlap halat kabhi
+    // paint nahi hoti.
+    private bool _switching;
+    private string? _pendingSection;
+    private bool _refreshPending;
+    private bool _refreshQueued;
+    private readonly Dictionary<string, Point> _scrollPositions = new();
     private double _appliedScale = 1.0;
     private bool _treeScaled;
     private bool _applyingResponsive;
@@ -287,11 +297,12 @@ public sealed class MainForm : Form
             ShowSection("health");
             _tray?.ShowBalloonTip(15000, "PC Agent Health Alert",
                 alert.RomanUrduText, ToolTipIcon.Warning);
-            RefreshUi();
         });
-        _host.Health.StateChanged += () => SafeBeginInvoke(() => RefreshUi());
-        _host.StateChanged += () => SafeBeginInvoke(() => RefreshUi());
-        _host.Relay.StatusChanged += () => SafeBeginInvoke(() => RefreshUi());
+        // Event refresh jama (coalesce): relay/health/security ke
+        // lagataar event har dafa poora refresh na chalayen.
+        _host.Health.StateChanged += RequestRefreshUi;
+        _host.StateChanged += RequestRefreshUi;
+        _host.Relay.StatusChanged += RequestRefreshUi;
         _host.Security.EventRecorded += ev =>
         {
             if (ev.Severity == "high")
@@ -301,14 +312,22 @@ public sealed class MainForm : Form
                     var alert = SecurityAlertBuilder.Build(ev);
                     _tray?.ShowBalloonTip(10000, "PC Agent Security Alert",
                         alert.RomanUrduText, ToolTipIcon.Warning);
-                    RefreshUi();
+                    RequestRefreshUi();
                 });
             }
         };
 
         _refreshTimer = new System.Windows.Forms.Timer { Interval = 3000 };
         _refreshTimer.Tick += (_, _) =>
-            _host.StartupGuard.TryRun(() => RefreshUi(), "refresh_timer");
+            _host.StartupGuard.TryRun(() =>
+            {
+                // Switch ke dauran ruka refresh yahan poora ho
+                // jaye agar deferred post kisi wajah se na chala.
+                if (_refreshPending && !_switching)
+                    QueueDeferredRefresh();
+                else
+                    RefreshUi();
+            }, "refresh_timer");
         _refreshTimer.Start();
 
         Load += (_, _) =>
@@ -380,8 +399,14 @@ public sealed class MainForm : Form
                     // Har page alag mehfooz: ek page fail ho to
                     // baaki app chalti rahe, woh page click par
                     // dobara try hoga (v0.5.2).
-                    TryEnsureSection(_prebuildQueue.Dequeue(),
-                        out _);
+                    var prebuiltId = _prebuildQueue.Dequeue();
+                    if (TryEnsureSection(prebuiltId, out _))
+                        // Data bhi pehle se tayyar (v0.6.0): click
+                        // par bhaari kaam na ho, Khyal/Ijazat bhi
+                        // foran poora page dikhayen. Refresh sirf
+                        // usi page ka hai, maujooda page ko nahi
+                        // chherta (change-only setters).
+                        RefreshUi(prebuiltId);
                 };
                 _prebuildTimer.Start();
             }
@@ -451,6 +476,12 @@ public sealed class MainForm : Form
         if (Math.Abs(ratio - 1.0) < 0.001) return;
         SuspendLayout();
         foreach (Control c in Controls) ScaleControl(c, ratio);
+        // Cache walay pages host se bahar hain (v0.6.0 single-page
+        // host) — DPI badle to unhein bhi scale karo, warna woh
+        // purani scaling par khulenge.
+        foreach (var page in _sections.Values)
+            if (page.Parent != _sectionHost)
+                ScaleControl(page, ratio);
         ResumeLayout(true);
     }
 
@@ -649,7 +680,7 @@ public sealed class MainForm : Form
         var titles = new TableLayoutPanel
         {
             ColumnCount = 1, Dock = DockStyle.Fill,
-            BackColor = Color.Transparent, Margin = new Padding(0),
+            BackColor = Color.White, Margin = new Padding(0),
         };
         titles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         titles.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -659,12 +690,14 @@ public sealed class MainForm : Form
         _sectionTitle.AutoSize = true;
         _sectionTitle.MinimumSize = new Size(0, UiLayout.HeaderTitleHeight);
         _sectionTitle.Dock = DockStyle.Fill;
+        _sectionTitle.BackColor = Color.White;
         _sectionTitle.Margin = new Padding(0);
         _sectionSubtitle.Font = Theme.Font(10f);
         _sectionSubtitle.ForeColor = Theme.Muted;
         _sectionSubtitle.AutoSize = true;
         _sectionSubtitle.MinimumSize = new Size(0, UiLayout.HeaderSubtitleHeight);
         _sectionSubtitle.Dock = DockStyle.Fill;
+        _sectionSubtitle.BackColor = Color.White;
         _sectionSubtitle.Margin = new Padding(2, 0, 0, 0);
         titles.Controls.Add(_sectionTitle, 0, 0);
         titles.Controls.Add(_sectionSubtitle, 0, 1);
@@ -674,7 +707,7 @@ public sealed class MainForm : Form
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Color.White,
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             Margin = new Padding(16, 14, 0, 0),
         };
@@ -753,77 +786,116 @@ public sealed class MainForm : Form
                 _host.Shell.Proactive.QuietEndPkt),
             "proactive_toggle");
 
-    /// <summary>Page switch — ek dum, beech ki khali/overlap halat
-    /// kabhi nazar nahi (v0.5.1, user video: click par header purana,
-    /// nav selection dair se, content safed/gray khali dabay, kai
-    /// second baad page, purana+neya overlap).
-    /// Tartib: (1) nav selection + header FORAN badal kar paint,
-    /// (2) naya page tayyar karo — is dauran purana page saaf
-    /// dikhta rehta hai, khali dabay kabhi nahi, (3) data refresh +
-    /// layout pehle, phir visibility ek saath badal kar usi frame
-    /// mein poora paint. Pages background mein pehle se tayyar hote
-    /// hain, is liye aam tor par sab kuch ek hi frame mein hota hai.</summary>
+    /// <summary>Page switch — v0.6.0 rendering architecture.
+    /// Wajah (user video v0.5.3): saaray 11 pages ek hi host mein
+    /// hidden pare thay; har layout/paint un sab ko chhoota tha,
+    /// refresh timer beech mein UI rebuild karta tha, is liye
+    /// click par kai second khali safed dabay, purana page
+    /// jhalakta, header title overlap hota tha.
+    /// Naya tareeqa: host mein ek waqt mein SIRF ek page hota hai
+    /// (baaki cache mein, host se bahar, dispose nahi). Switch
+    /// ek hi SuspendLayout mein hota hai: nav selection + header
+    /// title/subtitle + purana page remove + naya page add — sab
+    /// ek saath, beech ki koi halat paint hi nahi hoti. Data
+    /// prebuild mein pehle se tayyar hota hai; switch ke dauran
+    /// refresh band, baad mein ek deferred refresh sirf badli
+    /// hui values likhta hai.</summary>
     private void ShowSection(string id)
     {
+        // Tez clicks: aakhri click jeetay, beech wala switch
+        // aadha na rahe.
+        if (_switching)
+        {
+            _pendingSection = id;
+            return;
+        }
         if (id == _currentSection &&
-            _sections.TryGetValue(id, out var already) && already.Visible)
+            _sections.TryGetValue(id, out var already) &&
+            already.Parent == _sectionHost)
             return;
-        // (1) Nav + header foran.
-        foreach (var (key, btn) in _nav)
-        {
-            btn.Selected = key == id;
-            btn.Invalidate();
-        }
-        _sectionTitle.Text = NavItems.First(n => n.Id == id).Title;
-        _sectionSubtitle.Text = PageSubtitleLocal(id);
-        _sidebar.Refresh();
-        _header.Refresh();
-        // (2) Page tayyar (prebuilt ho to foran; na ho to purana
-        // page saaf dikhta rehta hai, naya peeche banta hai).
-        // Page banne mein fail ho to app band nahi hogi: purana page
-        // wapas, saaf paigham, aur click par dobara try (v0.5.2).
-        if (!TryEnsureSection(id, out _) ||
-            !_sections.TryGetValue(id, out var shown))
-        {
-            foreach (var (key, btn) in _nav)
-            {
-                btn.Selected = key == _currentSection;
-                btn.Invalidate();
-            }
-            _sectionTitle.Text =
-                NavItems.First(n => n.Id == _currentSection).Title;
-            _sectionSubtitle.Text =
-                PageSubtitleLocal(_currentSection);
-            _sidebar.Refresh();
-            _header.Refresh();
-            MessageBox.Show(this,
-                StartupGuard.RomanUrduCrashMessage(
-                    "prebuild", appStillRunning: true) +
-                "\n\nIsi option par dobara click karke phir " +
-                "koshish kar sakte hain.",
-                "PC Agent", MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-            return;
-        }
-        // Data + layout switch se PEHLE, taake naya page pehli paint
-        // mein hi poora aur sahi aaye.
-        RefreshUi(id);
-        shown.PerformLayout();
-        // (3) Atomic switch: visibility ek saath, phir synchronous
-        // paint — beech ki koi halat screen par aati hi nahi.
-        _sectionHost.SuspendLayout();
+        _switching = true;
         try
         {
-            foreach (var (key, panel) in _sections)
-                panel.Visible = key == id;
-            _currentSection = id;
-            if (id == "home") ScrollPageToTop(id);
+            // Page tayyar karo PEHLE (aam tor par prebuilt, foran).
+            // Fail ho to maujooda page, header aur nav bilkul
+            // waisay hi rehte hain — rollback ki zaroorat hi nahi,
+            // kyun ke abhi kuch badla hi nahi.
+            if (!TryEnsureSection(id, out _) ||
+                !_sections.TryGetValue(id, out var shown))
+            {
+                MessageBox.Show(this,
+                    StartupGuard.RomanUrduCrashMessage(
+                        "prebuild", appStillRunning: true) +
+                    "\n\nIsi option par dobara click karke phir " +
+                    "koshish kar sakte hain.",
+                    "PC Agent", MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+            // Atomic switch: sab tabdeeli ek SuspendLayout mein,
+            // paint sirf aakhir mein ek dafa.
+            _sectionHost.SuspendLayout();
+            _header.SuspendLayout();
+            _sidebar.SuspendLayout();
+            try
+            {
+                foreach (var (key, btn) in _nav)
+                    btn.Selected = key == id;
+                // Header title ek hi label hai; title+subtitle
+                // ek saath badalte hain, paint baad mein ek dafa —
+                // purana title naye par kabhi nahi charhta.
+                _sectionTitle.Text =
+                    NavItems.First(n => n.Id == id).Title;
+                _sectionSubtitle.Text = PageSubtitleLocal(id);
+                // Purana page host se bahar, cache mein mehfooz
+                // (scroll jagah yaad rakh kar, dispose nahi).
+                foreach (var old in _sectionHost.Controls
+                             .Cast<Control>().ToArray())
+                {
+                    if (old is Panel oldPage)
+                        _scrollPositions[_currentSection] =
+                            oldPage.AutoScrollPosition;
+                    _sectionHost.Controls.Remove(old);
+                }
+                shown.Dock = DockStyle.Fill;
+                shown.Visible = true;
+                _sectionHost.Controls.Add(shown);
+                _currentSection = id;
+                if (id == "home")
+                    ScrollPageToTop(id);
+                else if (_scrollPositions.TryGetValue(id, out var pos))
+                {
+                    try
+                    {
+                        shown.AutoScrollPosition =
+                            new Point(-pos.X, -pos.Y);
+                    }
+                    catch { /* scroll jagah na mile to upar se */ }
+                }
+            }
+            finally
+            {
+                _sidebar.ResumeLayout(false);
+                _header.ResumeLayout(false);
+                _sectionHost.ResumeLayout(true);
+            }
+            // Ek hi synchronous paint har hisse ka — naya page
+            // pehli nazar mein poora, khali dabay kabhi nahi.
+            _sectionHost.Refresh();
+            _header.Refresh();
+            _sidebar.Refresh();
         }
-        finally { _sectionHost.ResumeLayout(true); }
-        shown.PerformLayout();
-        _sectionHost.Refresh();
-        _header.Refresh();
-        _sidebar.Refresh();
+        finally { _switching = false; }
+        if (_pendingSection is { } next && next != _currentSection)
+        {
+            _pendingSection = null;
+            ShowSection(next);
+            return;
+        }
+        _pendingSection = null;
+        // Data refresh switch ke BAAD, deferred: pehli paint
+        // tayyar data ke saath ho chuki, ab sirf badli values.
+        QueueDeferredRefresh();
         if (id == "khyal" && !_careFolderReportFetched)
             _ = RefreshCareFolderReportAsync();
     }
@@ -976,7 +1048,7 @@ public sealed class MainForm : Form
             _careSolvedSignature = "";
             // Content pages ko nayi padding/width par fit karo.
             foreach (var page in _sections.Values)
-                if (page.Visible) page.PerformLayout();
+                if (page.Parent == _sectionHost) page.PerformLayout();
         }
         finally
         {
@@ -1079,7 +1151,10 @@ public sealed class MainForm : Form
             AutoScroll = true,
             BackColor = Theme.ContentBg,
             Padding = new Padding(UiLayout.ContentPadding, 24, UiLayout.ContentPadding, 24),
-            Visible = false,
+            // v0.6.0: page host mein tab hi jata hai jab woh
+            // maujooda page bane; baaki waqt cache mein host se
+            // bahar rehta hai (layout/paint use chhoota hi nahi).
+            Visible = true,
         };
         // v0.3.1: Dock=Top => stack hamesha page ki poori chauraai
         // leta hai. Purana AutoSize+manual Width stack ko ~200px par
@@ -1090,7 +1165,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.ContentBg,
             Margin = new Padding(0),
         };
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -1111,6 +1186,10 @@ public sealed class MainForm : Form
         }
         void Fit()
         {
+            // Cache mein para page (host se bahar) fit nahi hota;
+            // host mein aate hi Resize/VisibleChanged fit karega.
+            if (page.Parent is null || page.ClientSize.Width <= 0)
+                return;
             // Bohat chauri window par content cap tak centered (page
             // padding barha kar); aam width par poori jagah istemal.
             var scale = DeviceDpi / 96.0;
@@ -1141,8 +1220,9 @@ public sealed class MainForm : Form
         }
         page.Resize += (_, _) => Fit();
         page.VisibleChanged += (_, _) => { if (page.Visible) Fit(); };
+        // Host mein add NAHI karna (v0.6.0 single-page host):
+        // ShowSection maujooda page ko host mein lata hai.
         _sections[id] = page;
-        _sectionHost.Controls.Add(page);
         return (page, stack);
     }
 
@@ -1167,7 +1247,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
         };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         // v0.5.1: heading/subtitle WrapLabel hain, height font se
@@ -1179,7 +1259,7 @@ public sealed class MainForm : Form
             ColumnCount = 2,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0, 0, 0, 10),
             MinimumSize = new Size(0, subtitle is null
                 ? UiLayout.CardHeaderNoSubHeight
@@ -1197,7 +1277,7 @@ public sealed class MainForm : Form
         {
             Width = UiLayout.CardHeaderIconTile + 14,
             Height = UiLayout.CardHeaderIconTile + 4,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0),
         };
         iconHost.Paint += (_, e) =>
@@ -1220,7 +1300,7 @@ public sealed class MainForm : Form
             ColumnCount = 1,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0),
             Dock = DockStyle.Fill,
         };
@@ -1259,7 +1339,7 @@ public sealed class MainForm : Form
             ColumnCount = tiles.Length,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.ContentBg,
             Margin = new Padding(0, 0, 0, 4),
         };
         for (var i = 0; i < tiles.Length; i++)
@@ -1294,7 +1374,7 @@ public sealed class MainForm : Form
             ColumnCount = 2,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0, 2, 0, 6),
         };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
@@ -1306,7 +1386,7 @@ public sealed class MainForm : Form
             ForeColor = Theme.Ink,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
         };
         control.Dock = controlWidth > 0 ? DockStyle.Right : DockStyle.Fill;
         if (controlWidth > 0) control.Width = controlWidth;
@@ -1326,7 +1406,7 @@ public sealed class MainForm : Form
             ColumnCount = buttons.Length,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0, 4, 0, 0),
         };
         for (var i = 0; i < buttons.Length; i++)
@@ -1349,7 +1429,7 @@ public sealed class MainForm : Form
         var host = new Panel
         {
             Height = button.Height + 8,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0, 6, 0, 0),
         };
         button.Width = UiLayout.SaveButtonWidth;
@@ -1368,7 +1448,7 @@ public sealed class MainForm : Form
             ColumnCount = 2,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0, 0, 0, 6),
             MinimumSize = new Size(0, UiLayout.StepHeaderHeight),
         };
@@ -1381,7 +1461,7 @@ public sealed class MainForm : Form
             ColumnCount = 1,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0),
             Dock = DockStyle.Fill,
         };
@@ -1494,6 +1574,11 @@ public sealed class MainForm : Form
             {
                 ScaleControl(panel, _appliedScale);
                 ApplyResponsiveToNew(panel, gridStart, rowStart);
+                // Host se bahar hai, is liye asal host size de kar
+                // layout pehle se tayyar rakho — click par sirf
+                // add+paint hoga, layout ka bojh nahi.
+                if (_sectionHost.ClientSize.Width > 0)
+                    panel.Size = _sectionHost.ClientSize;
                 panel.PerformLayout();
             }
             return _sections.ContainsKey(id);
@@ -1564,7 +1649,7 @@ public sealed class MainForm : Form
             Height = UiLayout.HeroCardHeight,
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 0, 16),
-            BackColor = Color.Transparent,
+            BackColor = Theme.ContentBg,
         };
         hero.Paint += (_, e) =>
         {
@@ -1669,7 +1754,7 @@ public sealed class MainForm : Form
             ColumnCount = UiLayout.QuickActionColumns,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
@@ -1707,7 +1792,7 @@ public sealed class MainForm : Form
         _stepsHost.WrapContents = false;
         _stepsHost.AutoSize = true;
         _stepsHost.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        _stepsHost.BackColor = Color.Transparent;
+        _stepsHost.BackColor = Theme.CardBg;
         Row(steps, _stepsHost);
         Row(steps, _homeSummary);
         Row(steps, _statusLabel);
@@ -1884,7 +1969,7 @@ public sealed class MainForm : Form
             ColumnCount = 3,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0, 2, 0, 6),
         };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
@@ -1897,7 +1982,7 @@ public sealed class MainForm : Form
             ForeColor = Theme.Ink,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
         };
         box.Dock = DockStyle.Fill;
         box.Margin = new Padding(12, 0, 0, 0);
@@ -2271,7 +2356,7 @@ public sealed class MainForm : Form
         _careSolvedHost.WrapContents = false;
         _careSolvedHost.AutoSize = true;
         _careSolvedHost.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        _careSolvedHost.BackColor = Color.Transparent;
+        _careSolvedHost.BackColor = Theme.CardBg;
         Row(solved, _careSolvedHost);
     }
 
@@ -2477,7 +2562,7 @@ public sealed class MainForm : Form
                         System.Text.Json.JsonValueKind.Number
                 ? scoreEl.GetInt32() : (int?)null;
             var scoreWords = S(root, "scoreWords");
-            _careScoreValue.Text = score is { } sc ? sc + "/100" : "Maloom nahi";
+            SetText(_careScoreValue, score is { } sc ? sc + "/100" : "Maloom nahi");
             SetWrap(_careScoreWords, scoreWords);
             SetWrap(_careScoreMeta,
                 "Aakhri halka check: " +
@@ -2491,8 +2576,12 @@ public sealed class MainForm : Form
                 {
                     if (!_careTiles.TryGetValue(S(t, "id"), out var tile))
                         continue;
-                    tile.TileLabel = S(t, "label");
-                    tile.IconKind = S(t, "icon");
+                    var tileLabel = S(t, "label");
+                    var tileIcon = S(t, "icon");
+                    if (tile.TileLabel != tileLabel)
+                        tile.TileLabel = tileLabel;
+                    if (tile.IconKind != tileIcon)
+                        tile.IconKind = tileIcon;
                     var state = S(t, "status") switch
                     {
                         CareStatus.Theek => "ok",
@@ -2506,9 +2595,11 @@ public sealed class MainForm : Form
 
             var stopped = B("stopped");
             if (_careCheckButton is not null)
-                _careCheckButton.Enabled = !stopped && !_careCheckRunning;
+                SetEnabled(_careCheckButton,
+                    !stopped && !_careCheckRunning);
             if (_careDeepButton is not null)
-                _careDeepButton.Enabled = !stopped && !_careCheckRunning;
+                SetEnabled(_careDeepButton,
+                    !stopped && !_careCheckRunning);
             if (_careCrashCard is not null)
                 _careCrashCard.Visible = B("crashOfferPending");
 
@@ -2551,10 +2642,10 @@ public sealed class MainForm : Form
                       Pkt(lastRun) +
                       (lastResult.Length > 0 ? " — " + lastResult : ""));
                 if (_careBackupRunButton is not null)
-                    _careBackupRunButton.Enabled =
-                        enabled && !stopped && !_careBackupRunning;
+                    SetEnabled(_careBackupRunButton,
+                        enabled && !stopped && !_careBackupRunning);
                 if (_careBackupDisableButton is not null)
-                    _careBackupDisableButton.Enabled = enabled;
+                    SetEnabled(_careBackupDisableButton, enabled);
             }
 
             // Rozana report (Khyal page + Home).
@@ -2594,13 +2685,7 @@ public sealed class MainForm : Form
                 _careSolvedSignature = solvedSignature;
                 _careSolvedHost.SuspendLayout();
                 ClearDispose(_careSolvedHost);
-                var width = Math.Max(Theme.Px(this, 320),
-                    _careSolvedHost.ClientSize.Width);
-                if (width <= Theme.Px(this, 320) &&
-                    _careSolvedHost.Parent is not null)
-                    width = Math.Max(Theme.Px(this, 320),
-                        _careSolvedHost.Parent.ClientSize.Width -
-                        Theme.Px(this, UiLayout.CardPadding * 2));
+                var width = DynamicWidth(_careSolvedHost);
                 if (solved.Count == 0)
                 {
                     var empty = new WrapLabel(
@@ -2625,7 +2710,7 @@ public sealed class MainForm : Form
         {
             // Care status na parha ja sakay to page khali nahi girna
             // chahiye; score par saaf maloom nahi.
-            _careScoreValue.Text = "Maloom nahi";
+            SetText(_careScoreValue, "Maloom nahi");
             SetWrap(_careScoreWords, "Halat maloom nahi");
         }
     }
@@ -2936,7 +3021,7 @@ public sealed class MainForm : Form
         _taskCardsHost.WrapContents = false;
         _taskCardsHost.AutoSize = true;
         _taskCardsHost.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        _taskCardsHost.BackColor = Color.Transparent;
+        _taskCardsHost.BackColor = Theme.CardBg;
         Row(paused, _taskCardsHost);
         Theme.StyleList(_pausedTasksList, 96);
         Row(paused, _pausedTasksList);
@@ -3023,14 +3108,14 @@ public sealed class MainForm : Form
         _threadHost.WrapContents = false;
         _threadHost.AutoScroll = true;
         _threadHost.Height = 340;
-        _threadHost.BackColor = Color.Transparent;
+        _threadHost.BackColor = Theme.CardBg;
         Row(thread, _threadHost);
         var composer = new TableLayoutPanel
         {
             ColumnCount = 2,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0, 8, 0, 0),
         };
         composer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -3142,7 +3227,7 @@ public sealed class MainForm : Form
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false, AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.Transparent,
+            BackColor = Theme.CardBg,
             Margin = new Padding(0, 0, 0, 6),
         };
         foreach (var (id, label) in UiLayout.LogFilters)
@@ -3174,7 +3259,7 @@ public sealed class MainForm : Form
         _timelineHost.WrapContents = false;
         _timelineHost.AutoSize = true;
         _timelineHost.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        _timelineHost.BackColor = Color.Transparent;
+        _timelineHost.BackColor = Theme.CardBg;
         Row(card, _timelineHost);
 
         var raw = Card(stack, "Raw log (technical)",
@@ -3298,8 +3383,66 @@ public sealed class MainForm : Form
     /// <summary>Sirf maujooda (ya switch honay walay) page ka
     /// bhaari refresh — har page ki lists/log har 3 second parhna
     /// UI ko rok kar page switch blank/ghost karta tha (v0.5.1).</summary>
+    /// <summary>Event refresh jama karo (v0.6.0): relay/health/
+    /// security ke lagataar event ek hi refresh mein badal jayen,
+    /// UI bar bar rebuild na ho.</summary>
+    private void RequestRefreshUi()
+    {
+        if (_refreshQueued || IsDisposed) return;
+        _refreshQueued = true;
+        SafeBeginInvoke(() =>
+        {
+            _refreshQueued = false;
+            RefreshUi();
+        });
+    }
+
+    /// <summary>Switch ke baad ek deferred refresh (v0.6.0):
+    /// pehli paint tayyar data ke saath ho chuki hoti hai, yah
+    /// sirf badli hui values likhta hai.</summary>
+    private void QueueDeferredRefresh()
+    {
+        _refreshPending = false;
+        SafeBeginInvoke(() => RefreshUi());
+    }
+
+    /// <summary>Label text sirf asal tabdeeli par (v0.6.0):
+    /// wahi text dobara likhna layout/paint ko be-wajah hilata
+    /// tha, scroll ke dauran smear ki ek wajah yahi thi.</summary>
+    private static void SetText(Label label, string text)
+    {
+        if (label.Text != text) label.Text = text;
+    }
+
+    private static void SetEnabled(Control control, bool enabled)
+    {
+        if (control.Enabled != enabled) control.Enabled = enabled;
+    }
+
+    /// <summary>Dynamic rows ki chauraai: host cache mein ho
+    /// (prebuild data tayyar karte waqt) to asal host size se
+    /// andaza, taake rows pehli nazar mein sahi chauraai par hon.</summary>
+    private int DynamicWidth(Control host)
+    {
+        var width = host.ClientSize.Width;
+        if (width > Theme.Px(this, 320)) return width;
+        var scale = DeviceDpi / 96.0;
+        var fromHost = _sectionHost.ClientSize.Width -
+            (int)Math.Round((UiLayout.ContentPadding * 2 +
+                UiLayout.CardPadding * 2) * scale);
+        return Math.Max(Theme.Px(this, 320), fromHost);
+    }
+
     private void RefreshUi(string? forSection = null)
     {
+        // Page switch ke dauran refresh BAND (v0.6.0): beech mein
+        // UI rebuild hi khali dabay/overlap ki wajah tha. Switch
+        // ke baad deferred refresh khud chalega.
+        if (_switching)
+        {
+            _refreshPending = true;
+            return;
+        }
         // Refresh fail ho to page-switch aadha na rahe, dialog na
         // aaye: log + agli tick par dobara (audit P1).
         _host.StartupGuard.TryRun(
@@ -3322,6 +3465,8 @@ public sealed class MainForm : Form
         if (IsDisposed) return;
         var page = forSection ?? _currentSection;
         var stopped = _host.Stop.IsStopped;
+        // Header chips har page par, lekin sirf tabdeeli par paint
+        // (ChipLabel.SetState khud guard karta hai).
         _chipPair.SetState(_host.IsPaired ? "Pair hai" : "Pair nahi",
             _host.IsPaired);
         _chipRelay.SetState(_host.Relay.IsConnected ? "Relay online" : "Relay offline",
@@ -3331,99 +3476,121 @@ public sealed class MainForm : Form
             loginSnap.LoggedIn);
         _chipStop.SetState(stopped ? "STOP mode" : "Agent ON hai",
             !stopped, bad: stopped);
-        var deviceName = _host.Settings.DeviceName.Length > 0
-            ? _host.Settings.DeviceName : Environment.MachineName;
-        _heroDevice.Text = deviceName;
-        _heroOnline.Text = stopped
-            ? "STOP mode — sab band hai"
-            : _host.Relay.IsConnected
-                ? "Online hai — Muse se jura hua"
-                : _host.IsPaired
-                    ? "Pair hai, relay offline hai"
-                    : "Abhi pair nahi hai";
-        _heroOnline.ForeColor = stopped
-            ? Color.FromArgb(252, 165, 165)
-            : _host.Relay.IsConnected
-                ? Color.FromArgb(134, 239, 172)
-                : Color.FromArgb(253, 224, 71);
-        _heroMeta.Text = $"PC Agent v{AppVersion.Current}  |  Kharcha: 0  |  " +
-            "Sirf aap ke PC ke liye";
-        _heroChipPair.SetState(_host.IsPaired ? "Pair hai" : "Pair nahi",
-            _host.IsPaired);
-        _heroChipRelay.SetState(_host.Relay.IsConnected
-            ? "Relay online" : "Relay offline", _host.Relay.IsConnected,
-            bad: !stopped && !_host.Relay.IsConnected && _host.IsPaired);
-        _heroChipLogin.SetState(loginSnap.LoggedIn
-            ? "Login hai" : "Login nahi", loginSnap.LoggedIn);
-        if (page == "home") RefreshSteps();
-        if (page == "chats" && _sections.ContainsKey("chats"))
-            RefreshChatThread();
-        _homeSummary.Text = stopped
-            ? "STOP mode hai — sab remote commands band hain. Dobara ON bayein " +
-              "taraf walay haray button se hoga, sirf is PC se."
-            : !loginSnap.LoggedIn
-                ? "Pehle Login page se Gmail+password login karein, phir kaam hoga."
-                : _host.IsPaired
-                    ? "Sab tayyar hai. Muse chat mein kaam batayen."
-                    : "Pehle Pairing walay page se Muse se jorain.";
-        _statusLabel.Text =
-            "Kharcha: 0 (koi token/subscription nahi)  |  " +
-            $"Halat: {(stopped ? "STOP mode" : "ON hai")}  |  " +
-            $"Pairing: {(_host.IsPaired ? "Pair hai" : "Pair nahi hai")}  |  " +
-            $"Relay: {_host.Relay.StatusText}  |  " +
-            $"Login: {(loginSnap.LoggedIn ? "Login hai" : "Login nahi")}";
-        RefreshLoginUi(loginSnap);
-        // Ijazat toggles settings se sync (tabdeeli event na chale).
-        _syncingPermissions = true;
-        try
+        SetEnabled(_stopButton, !stopped);
+        SetEnabled(_reenableButton, stopped);
+        if (_tray is not null)
         {
-        foreach (var (id, toggle) in _permissionToggles)
-            toggle.Checked = _host.Settings.IsPermissionEnabled(id);
+            var trayText = stopped
+                ? "PC Agent — STOP"
+                : _host.Relay.IsConnected
+                    ? "PC Agent — online (session active)"
+                    : "PC Agent";
+            if (_tray.Text != trayText) _tray.Text = trayText;
         }
-        finally { _syncingPermissions = false; }
-        if (page == "ijazat" && _sections.ContainsKey("ijazat"))
-            RefreshCustomIjazatUi();
-        _healthLabel.Text = _host.Health.SummaryText();
-        RefreshTiles();
-        // Home care card + Khyal page dono ko care halat chahiye.
-        if ((page is "home" or "khyal") &&
-            _sections.ContainsKey("khyal")) RefreshCareUi();
-        else if (page == "home") RefreshHomeCareOnly();
-        if (page == "kaam" && _sections.ContainsKey("kaam"))
-            RefreshTaskCards();
-        if (page == "log" && _sections.ContainsKey("log"))
-            RefreshTimeline();
-        _pairingLabel.Text = _host.IsPaired
-            ? $"Pair hai: {_host.Settings.ControllerName}  (Device: {_host.Settings.DeviceName})"
-            : "Abhi pair nahi hai. Relay code likhein ya direct code bana kar Muse ko dein.";
-        _stopButton.Enabled = !stopped;
-        _reenableButton.Enabled = stopped;
-        if (_tray is not null) _tray.Text = stopped
-            ? "PC Agent — STOP"
-            : _host.Relay.IsConnected
-                ? "PC Agent — online (session active)"
-                : "PC Agent";
-        // Lists sirf apne page par, aur sirf jab data badla ho —
-        // har 3 second Clear/Add se scroll/selection udta aur rows
-        // overlap jhalakte thay (v0.5.1 video).
-        if (page == "log")
+        // Is ke baad SIRF maujooda (ya prebuild honay walay) page
+        // ka kaam — baaki pages cache mein hain, unhein chhoona
+        // hi nahi (v0.6.0: pehle har refresh saaray pages ke
+        // label/tile/list likhta tha).
+        if (page == "home")
         {
-            var tail = _host.ActivityLog.ReadTail(60);
-            var text = string.Join(Environment.NewLine, tail);
-            if (_logBox.Text != text)
+            var deviceName = _host.Settings.DeviceName.Length > 0
+                ? _host.Settings.DeviceName : Environment.MachineName;
+            SetText(_heroDevice, deviceName);
+            SetText(_heroOnline, stopped
+                ? "STOP mode — sab band hai"
+                : _host.Relay.IsConnected
+                    ? "Online hai — Muse se jura hua"
+                    : _host.IsPaired
+                        ? "Pair hai, relay offline hai"
+                        : "Abhi pair nahi hai");
+            var onlineInk = stopped
+                ? Color.FromArgb(252, 165, 165)
+                : _host.Relay.IsConnected
+                    ? Color.FromArgb(134, 239, 172)
+                    : Color.FromArgb(253, 224, 71);
+            if (_heroOnline.ForeColor != onlineInk)
+                _heroOnline.ForeColor = onlineInk;
+            SetText(_heroMeta,
+                $"PC Agent v{AppVersion.Current}  |  Kharcha: 0  |  " +
+                "Sirf aap ke PC ke liye");
+            _heroChipPair.SetState(_host.IsPaired ? "Pair hai" : "Pair nahi",
+                _host.IsPaired);
+            _heroChipRelay.SetState(_host.Relay.IsConnected
+                ? "Relay online" : "Relay offline", _host.Relay.IsConnected,
+                bad: !stopped && !_host.Relay.IsConnected && _host.IsPaired);
+            _heroChipLogin.SetState(loginSnap.LoggedIn
+                ? "Login hai" : "Login nahi", loginSnap.LoggedIn);
+            RefreshSteps();
+            SetWrap(_homeSummary, stopped
+                ? "STOP mode hai — sab remote commands band hain. Dobara ON bayein " +
+                  "taraf walay haray button se hoga, sirf is PC se."
+                : !loginSnap.LoggedIn
+                    ? "Pehle Login page se Gmail+password login karein, phir kaam hoga."
+                    : _host.IsPaired
+                        ? "Sab tayyar hai. Muse chat mein kaam batayen."
+                        : "Pehle Pairing walay page se Muse se jorain.");
+            SetWrap(_statusLabel,
+                "Kharcha: 0 (koi token/subscription nahi)  |  " +
+                $"Halat: {(stopped ? "STOP mode" : "ON hai")}  |  " +
+                $"Pairing: {(_host.IsPaired ? "Pair hai" : "Pair nahi hai")}  |  " +
+                $"Relay: {_host.Relay.StatusText}  |  " +
+                $"Login: {(loginSnap.LoggedIn ? "Login hai" : "Login nahi")}");
+            RefreshLoginUi(loginSnap);
+            if (_sections.ContainsKey("khyal")) RefreshCareUi();
+            else RefreshHomeCareOnly();
+        }
+        else if (page == "login")
+        {
+            RefreshLoginUi(loginSnap);
+            RefreshTiles();
+        }
+        else if (page == "pairing")
+        {
+            SetWrap(_pairingLabel, _host.IsPaired
+                ? $"Pair hai: {_host.Settings.ControllerName}  (Device: {_host.Settings.DeviceName})"
+                : "Abhi pair nahi hai. Relay code likhein ya direct code bana kar Muse ko dein.");
+            RefreshTiles();
+        }
+        else if (page == "health")
+        {
+            SetWrap(_healthLabel, _host.Health.SummaryText());
+            RefreshTiles();
+        }
+        else if (page == "khyal")
+        {
+            RefreshCareUi();
+        }
+        else if (page == "ijazat")
+        {
+            // Ijazat toggles settings se sync (tabdeeli event na chale,
+            // aur sirf asal tabdeeli par).
+            _syncingPermissions = true;
+            try
             {
-                var atBottom = _logBox.SelectionStart >=
-                    _logBox.Text.Length - 2;
-                _logBox.Text = text;
-                if (atBottom)
+                foreach (var (id, toggle) in _permissionToggles)
                 {
-                    _logBox.SelectionStart = _logBox.Text.Length;
-                    _logBox.ScrollToCaret();
+                    var enabled = _host.Settings.IsPermissionEnabled(id);
+                    if (toggle.Checked != enabled)
+                        toggle.Checked = enabled;
                 }
             }
+            finally { _syncingPermissions = false; }
+            RefreshCustomIjazatUi();
         }
-        if (page == "kaam")
+        else if (page == "security")
         {
+            RefreshTiles();
+            // Saaf Roman Urdu khulasa, duplicate jama — raw English
+            // technical text yahan nahi (v0.5.1).
+            var lines = SecurityAlertSummary.Lines(
+                _host.Security.Recent(40));
+            FillList(_securityList, lines.Count > 0 ? lines
+                : new List<string>
+                    { "Abhi koi security alert nahi hai. PC mehfooz hai." });
+        }
+        else if (page == "kaam")
+        {
+            RefreshTaskCards();
             FillList(_pausedTasksList, _host.Tasks.Paused().Select(t =>
                 $"{t.TaskId} | {t.Title} — step {t.CurrentStepIndex + 1}/{t.Steps.Count}" +
                 $" ({t.PausedReason})").DefaultIfEmpty(
@@ -3440,8 +3607,9 @@ public sealed class MainForm : Form
                 $"{c.LoginRoute} | kharcha: {c.CostTier}").DefaultIfEmpty(
                 "Abhi koi connector register nahi hai."));
         }
-        if (page == "chats")
+        else if (page == "chats")
         {
+            RefreshChatThread();
             FillList(_chatsList, _host.Shell.ListChats().Select(c =>
                 $"{c.ChatId} | {c.Name}" + (c.IsMain ? " (main)" : "")));
             FillList(_goalsList, _host.Shell.ListGoals().Select(g =>
@@ -3460,16 +3628,24 @@ public sealed class MainForm : Form
             FillList(_memoryList, _host.Shell.ListMemory().Select(m =>
                 $"{m.Key}: {m.Value}"));
         }
-        if (page == "security")
+        else if (page == "log")
         {
-            // Saaf Roman Urdu khulasa, duplicate jama — raw English
-            // technical text yahan nahi (v0.5.1).
-            var lines = SecurityAlertSummary.Lines(
-                _host.Security.Recent(40));
-            FillList(_securityList, lines.Count > 0 ? lines
-                : new List<string>
-                    { "Abhi koi security alert nahi hai. PC mehfooz hai." });
+            RefreshTimeline();
+            var tail = _host.ActivityLog.ReadTail(60);
+            var text = string.Join(Environment.NewLine, tail);
+            if (_logBox.Text != text)
+            {
+                var atBottom = _logBox.SelectionStart >=
+                    _logBox.Text.Length - 2;
+                _logBox.Text = text;
+                if (atBottom)
+                {
+                    _logBox.SelectionStart = _logBox.Text.Length;
+                    _logBox.ScrollToCaret();
+                }
+            }
         }
+        // settings page: koi periodic data nahi, refresh khali hai.
     }
 
     /// <summary>List sirf tab dobara bharo jab items badle hon;
@@ -3547,7 +3723,7 @@ public sealed class MainForm : Form
         _threadHost.SuspendLayout();
         ClearDispose(_threadHost);
         var width = Math.Max(Theme.Px(this, 320),
-            _threadHost.ClientSize.Width - Theme.Px(this, 24));
+            DynamicWidth(_threadHost) - Theme.Px(this, 24));
         if (messages.Count == 0)
         {
             var emptyChat = new WrapLabel(
@@ -3576,7 +3752,7 @@ public sealed class MainForm : Form
         (bool LoggedIn, bool Fresh, string MaskedEmail, long RemainingSec) snap)
     {
         var configured = _host.Login.IsConfigured;
-        _loginStatusLabel.Text = _host.LoginStatusText;
+        SetWrap(_loginStatusLabel, _host.LoginStatusText);
         if (_setupCard is not null) _setupCard.Visible = !configured;
         if (_loginCard is not null)
             _loginCard.Visible = configured && !snap.LoggedIn;
@@ -3590,18 +3766,19 @@ public sealed class MainForm : Form
         var lockout = _host.Login.LockoutUntil;
         var locked = lockout is { } until &&
             until > DateTimeOffset.UtcNow;
-        _lockoutLabel.Text = locked
+        SetWrap(_lockoutLabel, locked
             ? "Bohat zyada ghalat koshishen ho gayi hain. " +
               UiLayout.FormatRemaining(
                   lockout!.Value - DateTimeOffset.UtcNow) +
               " — us ke baad phir login karein."
-            : "";
-        if (_loginButton is not null) _loginButton.Enabled = !locked;
-        _loginStateLabel.Text = snap.LoggedIn
+            : "");
+        if (_loginButton is not null)
+            SetEnabled(_loginButton, !locked);
+        SetWrap(_loginStateLabel, snap.LoggedIn
             ? $"Gmail: {snap.MaskedEmail}  |  Baqi waqt: " +
               UiLayout.FormatRemaining(
                   TimeSpan.FromSeconds(snap.RemainingSec))
-            : "";
+            : "");
         if (_loginEmailBox.Text.Length == 0 &&
             _host.Settings.LoginEmail.Length > 0)
             _loginEmailBox.Text = _host.Settings.LoginEmail;
@@ -3615,13 +3792,7 @@ public sealed class MainForm : Form
         _stepsSignature = signature;
         _stepsHost.SuspendLayout();
         ClearDispose(_stepsHost);
-        var width = Math.Max(Theme.Px(this, 320),
-            _stepsHost.ClientSize.Width);
-        if (width <= Theme.Px(this, 320) &&
-            _stepsHost.Parent is not null)
-            width = Math.Max(Theme.Px(this, 320),
-                _stepsHost.Parent.ClientSize.Width -
-                Theme.Px(this, UiLayout.CardPadding * 2));
+        var width = DynamicWidth(_stepsHost);
         var entries = new List<(string Text, string Time, bool Ok)>();
         foreach (var line in lines)
         {
@@ -3745,13 +3916,7 @@ public sealed class MainForm : Form
         _taskCardsSignature = signature;
         _taskCardsHost.SuspendLayout();
         ClearDispose(_taskCardsHost);
-        var width = Math.Max(Theme.Px(this, 320),
-            _taskCardsHost.ClientSize.Width);
-        if (width <= Theme.Px(this, 320) &&
-            _taskCardsHost.Parent is not null)
-            width = Math.Max(Theme.Px(this, 320),
-                _taskCardsHost.Parent.ClientSize.Width -
-                Theme.Px(this, UiLayout.CardPadding * 2));
+        var width = DynamicWidth(_taskCardsHost);
         if (paused.Count == 0)
             _taskCardsHost.Controls.Add(new WrapLabel(
                 "Koi ruka hua kaam nahi hai. Sab kaam chal raha hai ya " +
@@ -3794,13 +3959,7 @@ public sealed class MainForm : Form
         _timelineSignature = signature;
         _timelineHost.SuspendLayout();
         ClearDispose(_timelineHost);
-        var width = Math.Max(Theme.Px(this, 320),
-            _timelineHost.ClientSize.Width);
-        if (width <= Theme.Px(this, 320) &&
-            _timelineHost.Parent is not null)
-            width = Math.Max(Theme.Px(this, 320),
-                _timelineHost.Parent.ClientSize.Width -
-                Theme.Px(this, UiLayout.CardPadding * 2));
+        var width = DynamicWidth(_timelineHost);
         var entries = new List<(string Text, string Time, bool Ok)>();
         foreach (var line in lines)
         {

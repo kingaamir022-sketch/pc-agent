@@ -283,3 +283,32 @@ settings null entry par STOP barqarar, replay MAC ke baad, health
 countdown asal waqt se, kharab date/schedule/workspace mehfooz,
 login iterations hadd, update installer MZ/size/https check, boot
 deadline, clipboard/drag/power/ShellRunner hadd.
+
+## v0.6.0 — rendering architecture fix (2026-12-25)
+
+User video (v0.5.3): app khul gayi, lekin page switch/scroll par
+screen phir kharab — khali safed dabay kai second, purana page
+jhalakta, scroll par lafz dohre/smear ("Kul halat" bar bar),
+header title overlap, Khyal/Ijazat 15+ second khali, lists overlap.
+Wajah: saaray 11 pages ek hi host mein hidden pare thay, har
+layout/paint un sab ko chhoota tha; refresh timer har 3 second
+bina tabdeeli ke bhi har page ke label/tile/list dobara likhta
+tha; container aur custom control transparent thay, scroll par
+parent-paint smear karta tha; switch se pehle bhaari RefreshUi
+chalta tha.
+
+Naya tareeqa: host mein ek waqt mein SIRF ek page (baaki cache
+mein, host se bahar, dispose nahi, scroll jagah yaad). Switch ek
+hi SuspendLayout mein atomic hai — nav selection, header
+title/subtitle (ek hi label), purana page remove, naya add — sab
+ek saath, paint aakhir mein ek dafa, beech ki khali/overlap halat
+kabhi nazar nahi. Page data prebuild mein pehle se tayyar hota
+hai, is liye Khyal/Ijazat bhi click par foran poora page dikhate
+hain. Switch ke dauran refresh band rehta hai, baad mein ek
+deferred refresh sirf badli hui values likhta hai; event refresh
+coalesce hota hai aur refresh sirf maujooda page tak mehdood hai.
+Scroll walay panel (page, chat thread, nav) WS_EX_COMPOSITED
+hain; har custom control Opaque hai aur apna background khud
+bharta hai; card/page container opaque hain (transparent sirf
+sidebar/hero gradient ke upar walay label reh gaye). DPI badle
+to cache walay pages bhi scale hote hain.
