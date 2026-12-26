@@ -1340,7 +1340,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_typed_options(p)
     p.add_argument("--label", required=True)
     p.add_argument("--platform", required=True,
-                   help="claude|chatgpt|elevenlabs|capcut|youtube|facebook|"
+                   help="claude|chatgpt|canva|gemini|google-drive|ideogram|"
+                        "leonardo|pexels|pixabay|suno|udio|elevenlabs|"
+                        "capcut|youtube|facebook|"
                         "clip-generator|website|api")
     p.add_argument("--account-label", default=None,
                    help="account label; stored masked only")
@@ -1389,6 +1391,31 @@ def build_parser() -> argparse.ArgumentParser:
             "taskKind": a.task_kind or "",
             "estimatedCredits": a.estimated_credits,
             "purpose": a.purpose or ""}.items() if v is not None}))
+
+    p = sub.add_parser("connector-catalog",
+                       help="connector.catalog: sab connectors + halat")
+    _add_typed_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "connector.catalog", {}))
+
+    p = sub.add_parser("connector-choose",
+                       help="connector.choose: maqsad ke liye connector "
+                            "(script=claude, thumbnail=chatgpt, "
+                            "voice=elevenlabs, music=suno/udio, "
+                            "stock=pexels/pixabay, upload=youtube)")
+    _add_typed_options(p)
+    p.add_argument("--purpose", required=True,
+                   help="script|title|description|thumbnail|design|"
+                        "voice|music|stock|edit|upload|storage|research")
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "connector.choose", {"purpose": a.purpose}))
+
+    p = sub.add_parser("connector-test",
+                       help="connector.test: connect halat check")
+    _add_typed_options(p)
+    p.add_argument("--platform", required=True)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "connector.test", {"platform": a.platform}))
 
     p = sub.add_parser("pipeline-create",
                        help="pipeline.create: checkpointed video pipeline")

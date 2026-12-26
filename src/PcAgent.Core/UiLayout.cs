@@ -192,11 +192,11 @@ public static class UiLayout
     /// banana hi ghost/blank ki jad tha (v0.5.0 video, 7 second).</summary>
     public static readonly string[] PrebuildOrder =
     {
-        "ijazat", "khyal", "login", "health", "security", "kaam",
+        "ijazat", "khyal", "connectors", "login", "health", "security", "kaam",
         "chats", "settings", "pairing", "log",
     };
 
-    /// <summary>Sidebar fit hisaab (logical px): 11 nav items bina
+    /// <summary>Sidebar fit hisaab (logical px): 12 nav items bina
     /// scroll fit hon (1080p 150% par bhi), STOP/ON hamesha alag
     /// saaf jagah par. Window chhoti ho to nav item chhota hota hai,
     /// 30 se kam nahi (us se neeche scroll majboori hai).</summary>
@@ -206,7 +206,7 @@ public static class UiLayout
         int HintHeight, bool AllFit);
 
     public static SidebarFitLayout SidebarFit(int clientHeightPx,
-        double dpiScale, int itemCount = 11, bool compact = false)
+        double dpiScale, int itemCount = 12, bool compact = false)
     {
         var scale = Math.Clamp(dpiScale, 0.75, 3.0);
         var budget = clientHeightPx / scale;
@@ -215,7 +215,7 @@ public static class UiLayout
         var stop = StopButtonHeight;
         var reenable = PrimaryButtonHeight;
         // Bohat zyada scaling / chhoti height: brand+bottom compact
-        // ho jate hain taake 11 nav items phir bhi bina scroll fit
+        // ho jate hain taake 12 nav items phir bhi bina scroll fit
         // hon (175% par bhi Activity Log kata nahi).
         if (budget < 660)
         {
@@ -245,6 +245,7 @@ public static class UiLayout
         ("health", "health", "#15803D", "#0E7490"),
         ("khyal", "khyal", "#0F766E", "#15803D"),
         ("ijazat", "ijazat", "#7C3AED", "#2563EB"),
+        ("connectors", "plug", "#0E7490", "#7C3AED"),
         ("security", "security", "#0F766E", "#1E3A8A"),
         ("kaam", "kaam", "#B45309", "#B91C1C"),
         ("chats", "chats", "#2563EB", "#6D28D9"),
@@ -272,6 +273,7 @@ public static class UiLayout
         ("health", "Masla solve hoga, PC sirf bohat bade khatray par band hoga"),
         ("khyal", "Har cheez ka khyal — halat, backup aur rozana report"),
         ("ijazat", "Kaun sa kaam agent kar sakti hai — aap ki marzi"),
+        ("connectors", "Claude, ChatGPT, Canva aur video wali platforms"),
         ("security", "Firewall, Defender aur hamlay ke saboot"),
         ("kaam", "Ruka kaam, workspaces aur juri hui platforms"),
         ("chats", "Har kaam ki apni chat, goals aur approvals"),
@@ -514,6 +516,7 @@ public static class UiLayout
         ("health", "PC Health"),
         ("khyal", "Khyal"),
         ("ijazat", "Ijazat"),
+        ("connectors", "Connectors"),
         ("security", "Security"),
         ("kaam", "Kaam / Workspaces"),
         ("chats", "Chats / Goals"),
@@ -541,7 +544,7 @@ public static class UiLayout
     public const string InputBorder = "#CBD5E1";
     /// <summary>Vector icon kind per section id (drawn, never font glyphs).</summary>
     public static readonly string[] IconKinds =
-        { "home", "pairing", "otp", "health", "khyal", "ijazat", "security", "kaam", "chats",
+        { "home", "pairing", "otp", "health", "khyal", "ijazat", "connectors", "security", "kaam", "chats",
           "settings", "log", "stop", "capcut", "chrome", "camera", "send",
           "check", "clock", "alert", "mail", "refresh", "trash", "save",
           "folder", "target", "calendar", "eye", "power", "info", "wifi",
@@ -628,6 +631,11 @@ public static class PlainActivity
             _ when type.StartsWith("power.") => "PC power ka kaam kiya",
             _ when type.StartsWith("shell.chat") => "Chat ka kaam kiya",
             _ when type.StartsWith("workspace.") => "Workspace ka kaam kiya",
+            "connector.catalog" => "Connectors ki halat dekhi",
+            "connector.connect" => "Connector connect tasdeeq ki",
+            "connector.disconnect" => "Connector disconnect kiya",
+            "connector.test" => "Connector test kiya",
+            "connector.choose" => "Kaam ke liye connector chuna",
             _ when type.StartsWith("connector.") => "Connector ka kaam kiya",
             _ when type.StartsWith("pipeline.") => "Video pipeline ka kaam kiya",
             _ => "Ek kaam kiya",

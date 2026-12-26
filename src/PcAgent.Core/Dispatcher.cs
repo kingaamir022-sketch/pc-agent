@@ -1342,6 +1342,80 @@ public sealed class CommandDispatcher
             }
             case CommandTypes.ConnectorList:
                 return _opt.Connectors.List(OptString(p, "platform"));
+            case CommandTypes.ConnectorCatalog:
+                // Har catalog connector + halat (connect hai/nahi),
+                // maqsad, connect tareeqa, free/paid saaf.
+                return new
+                {
+                    connectors = _opt.Connectors.CatalogStatus(),
+                    pipelinePlan = ConnectorCatalog.PipelinePlan.Select(
+                        plan => new
+                        {
+                            purpose = plan.Purpose,
+                            purposeLabel =
+                                ConnectorPurposes.Label(plan.Purpose),
+                            platforms = plan.Platforms,
+                        }).ToList(),
+                    note = "Login hamesha aap khud browser/app mein " +
+                           "karenge — agent password/OTP kabhi nahi " +
+                           "dalti. Paid/credits par kharch se pehle " +
+                           "approval lazmi hai. Kharcha: 0 default.",
+                };
+            case CommandTypes.ConnectorConnect:
+                // Local-only (OriginGate): user ne browser mein khud
+                // login karke app mein tasdeeq ki.
+                return _opt.Connectors.MarkConnected(
+                    ReqString(p, "platform"),
+                    OptString(p, "accountLabel") ?? "");
+            case CommandTypes.ConnectorDisconnect:
+                return new
+                {
+                    disconnected = _opt.Connectors.MarkDisconnected(
+                        ReqString(p, "platform")),
+                };
+            case CommandTypes.ConnectorTest:
+            {
+                // Halat check ka natija likho. Asal check app/browser
+                // mein hota hai; yahan sirf waqt + saade alfaaz.
+                var platform = ReqString(p, "platform");
+                var record = _opt.Connectors.List(platform)
+                    .FirstOrDefault();
+                if (record is null || !record.Connected)
+                    return new
+                    {
+                        platform,
+                        connected = false,
+                        ok = false,
+                        note = "Yeh connector abhi connect nahi hai. " +
+                               "Connectors page se Connect dabayen, " +
+                               "browser mein khud login karein, phir " +
+                               "tasdeeq dabayen.",
+                    };
+                var tested = _opt.Connectors.MarkTested(platform,
+                    OptBool(p, "ok") ?? true,
+                    OptString(p, "note") ??
+                    "Connect halat maujood hai.");
+                return new
+                {
+                    platform,
+                    connected = true,
+                    ok = OptBool(p, "ok") ?? true,
+                    lastTestedAtUtc = tested.LastTestedAtUtc,
+                    lastTestResult = tested.LastTestResult,
+                };
+            }
+            case CommandTypes.ConnectorChoose:
+            {
+                // Pipeline maqsad ke liye connector chunna:
+                // script=Claude, thumbnail=ChatGPT, voice=ElevenLabs…
+                var purpose = ReqString(p, "purpose")
+                    .Trim().ToLowerInvariant();
+                if (!ConnectorPurposes.All.Contains(purpose))
+                    throw Invalid("Maqsad in mein se ho: " +
+                        string.Join(", ", ConnectorPurposes.All));
+                return ConnectorCatalog.ChooseForPurpose(purpose,
+                    _opt.Connectors.List());
+            }
             case CommandTypes.ConnectorGet:
                 return _opt.Connectors.Get(ReqString(p, "connectorId"))
                     ?? throw new AgentException(ErrorCodes.NotFound,
@@ -1439,6 +1513,8 @@ public sealed class CommandDispatcher
                     rules = new[]
                     {
                         "Thumbnail sirf ChatGPT se.",
+                        "Script/title/description cloud AI (Claude) se; voice ElevenLabs, music Suno/Udio ya free, stock Pexels/Pixabay, edit CapCut, upload YouTube/Facebook.",
+                        "Jo connector connect nahi, pehle Connectors page se connect karein (login user khud). Paid/credits par pehle approval.",
                         "Script policy checklist lazmi (reused/repetitious, AI disclosure, copyright, advertiser-friendly).",
                         "ElevenLabs account rotation/limit evasion mana hai.",
                         "Har external step ka source + cost + output path checkpoint mein likhein.",

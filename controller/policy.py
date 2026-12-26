@@ -524,7 +524,10 @@ _LOCAL_ONLY_PREFIXES = ("settings.", "pairing.", "session.", "otp.",
                         "login.", "health.settings", "shell.memoryset",
                         "shell.proactiveconfigure", "care.backupconfigure",
                         # Ijazat badalna sirf app se (status remote ok)
-                        "permission.set")
+                        "permission.set",
+                        # Connector connect/disconnect tasdeeq sirf
+                        # app se; catalog/choose/test remote ok
+                        "connector.connect", "connector.disconnect")
 _DESTRUCTIVE_SHELL = [re.compile(p, re.IGNORECASE) for p in (
     r"Remove-Item[^\n]*-Recurse",
     r"\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r",
@@ -783,6 +786,8 @@ _PERMISSION_NONE = {
     "workspace.create", "workspace.list", "workspace.switch",
     "workspace.archive", "workspace.get", "connector.register",
     "connector.list", "connector.get", "connector.remove",
+    "connector.catalog", "connector.connect",
+    "connector.disconnect", "connector.test", "connector.choose",
     "care.backupConfigure",
 }
 def _permission_text_category(text):

@@ -178,6 +178,16 @@ public static class CommandTypes
     public const string ConnectorGet = "connector.get";
     public const string ConnectorRemove = "connector.remove";
     public const string ConnectorUse = "connector.use";
+    // v0.6.7 connector catalog: halat dekhna remote, connect/test
+    // tasdeeq sirf app se (login user khud browser mein karta hai).
+    public const string ConnectorCatalog = "connector.catalog";
+    /// <summary>Local-only: connect tasdeeq sirf app ke Connectors
+    /// page se, login ke baad user khud dabata hai.</summary>
+    public const string ConnectorConnect = "connector.connect";
+    /// <summary>Local-only: disconnect halat bhi sirf app se.</summary>
+    public const string ConnectorDisconnect = "connector.disconnect";
+    public const string ConnectorTest = "connector.test";
+    public const string ConnectorChoose = "connector.choose";
     public const string PipelineCreate = "pipeline.create";
     public const string HealthStatus = "health.status";
     public const string HealthAlertAck = "health.alertAck";
@@ -236,7 +246,9 @@ public static class CommandTypes
         WorkspaceCreate, WorkspaceList, WorkspaceSwitch, WorkspaceArchive,
         WorkspaceGet,
         ConnectorRegister, ConnectorList, ConnectorGet, ConnectorRemove,
-        ConnectorUse, PipelineCreate,
+        ConnectorUse, ConnectorCatalog, ConnectorConnect,
+        ConnectorDisconnect, ConnectorTest, ConnectorChoose,
+        PipelineCreate,
         HealthStatus, HealthAlertAck, HealthSettings, HealthRepairApprove,
         CareStatus, CareCheck, CareReport, CareFolderReport,
         CareBackupConfigure, CareBackupRun,

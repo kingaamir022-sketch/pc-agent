@@ -230,6 +230,16 @@ public static class ConnectorPlatforms
     public const string CapCut = "capcut";
     public const string YouTube = "youtube";
     public const string Facebook = "facebook";
+    // v0.6.7 catalog (video poori karne wali platforms)
+    public const string Canva = "canva";
+    public const string Gemini = "gemini";
+    public const string GoogleDrive = "google-drive";
+    public const string Ideogram = "ideogram";
+    public const string Leonardo = "leonardo";
+    public const string Pexels = "pexels";
+    public const string Pixabay = "pixabay";
+    public const string Suno = "suno";
+    public const string Udio = "udio";
     public const string ClipGenerator = "clip-generator";
     public const string Website = "website";
     public const string Api = "api";
@@ -237,7 +247,8 @@ public static class ConnectorPlatforms
     public static readonly IReadOnlySet<string> All = new HashSet<string>
     {
         Claude, ChatGpt, ElevenLabs, CapCut, YouTube, Facebook,
-        ClipGenerator, Website, Api,
+        Canva, Gemini, GoogleDrive, Ideogram, Leonardo, Pexels,
+        Pixabay, Suno, Udio, ClipGenerator, Website, Api,
     };
 }
 
@@ -273,6 +284,13 @@ public sealed class ConnectorRecord
     /// within the platform's terms (required for multiple accounts on
     /// one platform, e.g. paid ElevenLabs work accounts).</summary>
     [JsonPropertyName("policyAttestation")] public bool PolicyAttestation { get; set; }
+    /// <summary>v0.6.7: user ne browser/app mein khud login karke
+    /// connect tasdeeq ki hai. Login agent kabhi nahi karti; yahan
+    /// sirf halat hai, koi password/key nahi.</summary>
+    [JsonPropertyName("connected")] public bool Connected { get; set; }
+    [JsonPropertyName("connectedAtUtc")] public string ConnectedAtUtc { get; set; } = "";
+    [JsonPropertyName("lastTestedAtUtc")] public string LastTestedAtUtc { get; set; } = "";
+    [JsonPropertyName("lastTestResult")] public string LastTestResult { get; set; } = "";
     [JsonPropertyName("createdAtUtc")] public string CreatedAtUtc { get; set; } = "";
     [JsonPropertyName("updatedAtUtc")] public string UpdatedAtUtc { get; set; } = "";
 }
@@ -381,7 +399,10 @@ public sealed class ConnectorRegistry
         if (!ConnectorPlatforms.All.Contains(platform))
             throw new AgentException(ErrorCodes.InvalidCommand,
                 "Platform in mein se ho: " + string.Join(", ", ConnectorPlatforms.All));
+        var catalog = ConnectorCatalog.Find(platform);
         loginRoute = (loginRoute ?? "").Trim().ToLowerInvariant();
+        if (loginRoute.Length == 0 && catalog is not null)
+            loginRoute = catalog.ConnectMethod;
         if (!ConnectorLoginRoutes.All.Contains(loginRoute))
             throw new AgentException(ErrorCodes.InvalidCommand,
                 "Login route in mein se ho: " +
@@ -406,7 +427,9 @@ public sealed class ConnectorRegistry
             Platform = platform,
             AccountLabelMasked = MaskAccountLabel(accountLabel),
             LoginRoute = loginRoute,
-            AllowedTasks = CheckpointRedactor.CleanList(allowedTasks, 30),
+            AllowedTasks = (allowedTasks is { Count: > 0 }
+                ? CheckpointRedactor.CleanList(allowedTasks, 30)
+                : catalog?.Purposes.ToList() ?? new List<string>()),
             CreditCostNotes = CheckpointRedactor.Clean(creditCostNotes, 500),
             PolicyFlags = CheckpointRedactor.CleanList(policyFlags, 20),
             PolicyAttestation = policyAttestation,
@@ -436,6 +459,124 @@ public sealed class ConnectorRegistry
             $"Connector register hua: {record.Platform} ({record.Label}, " +
             $"{record.AccountLabelMasked}, {record.LoginRoute})");
         return record;
+    }
+
+    /// <summary>Catalog ki har platform ki halat: connect hai ya
+    /// nahi (app Connectors page + connector.catalog command).</summary>
+    public List<ConnectorStatus> CatalogStatus()
+    {
+        var records = List();
+        return ConnectorCatalog.All.Select(entry =>
+        {
+            var record = records.FirstOrDefault(r => string.Equals(
+                r.Platform, entry.Platform,
+                StringComparison.OrdinalIgnoreCase));
+            return new ConnectorStatus(
+                entry.Platform, entry.Name, entry.Purposes,
+                entry.Purposes.Select(ConnectorPurposes.Label).ToArray(),
+                entry.ConnectMethod,
+                record?.CostTier ?? entry.CostTier,
+                entry.CostNote, entry.ConnectUrl, entry.PurposeNote,
+                record?.Connected ?? false, record?.ConnectorId,
+                record?.AccountLabelMasked ?? "",
+                record?.LastTestedAtUtc ?? "",
+                record?.LastTestResult ?? "");
+        }).ToList();
+    }
+
+    /// <summary>
+    /// User ne browser/app mein khud login kar liya — halat yahan
+    /// likho (local app se; login agent ne nahi kiya, password/OTP
+    /// kabhi nahi manga gaya). Record na ho to catalog se banao.
+    /// </summary>
+    public ConnectorRecord MarkConnected(string platform,
+        string accountLabel = "")
+    {
+        platform = (platform ?? "").Trim().ToLowerInvariant();
+        var entry = ConnectorCatalog.Find(platform)
+            ?? throw new AgentException(ErrorCodes.InvalidCommand,
+                "Yeh platform catalog mein nahi hai: " + platform);
+        ConnectorRecord? result = null;
+        _store.Update(doc =>
+        {
+            result = doc.Connectors.FirstOrDefault(c => string.Equals(
+                c.Platform, platform, StringComparison.OrdinalIgnoreCase));
+            var now = _clock().ToString("o");
+            if (result is null)
+            {
+                if (doc.Connectors.Count >= MaxConnectors)
+                    throw new AgentException(ErrorCodes.InvalidCommand,
+                        "Connector ki had poori ho gayi.");
+                result = new ConnectorRecord
+                {
+                    ConnectorId = Guid.NewGuid().ToString(),
+                    Label = entry.Name,
+                    Platform = platform,
+                    LoginRoute = entry.ConnectMethod,
+                    AllowedTasks = entry.Purposes.ToList(),
+                    CostTier = entry.CostTier,
+                    FreeAlternative =
+                        ZeroCostPolicy.FreeAlternative(platform),
+                    CreatedAtUtc = now,
+                };
+                doc.Connectors.Add(result);
+            }
+            result.Connected = true;
+            result.ConnectedAtUtc = now;
+            result.UpdatedAtUtc = now;
+            if (!string.IsNullOrWhiteSpace(accountLabel))
+                result.AccountLabelMasked =
+                    MaskAccountLabel(accountLabel);
+        });
+        Log("connector_connected",
+            $"Connector connect tasdeeq: {entry.Name} (login user ne khud kiya)");
+        return result!;
+    }
+
+    /// <summary>Connect halat hatao (account logout user khud karega;
+    /// yahan sirf agent ki halat saaf hoti hai).</summary>
+    public bool MarkDisconnected(string platform)
+    {
+        platform = (platform ?? "").Trim().ToLowerInvariant();
+        var changed = false;
+        _store.Update(doc =>
+        {
+            foreach (var record in doc.Connectors.Where(c =>
+                         string.Equals(c.Platform, platform,
+                             StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!record.Connected) continue;
+                record.Connected = false;
+                record.ConnectedAtUtc = "";
+                record.UpdatedAtUtc = _clock().ToString("o");
+                changed = true;
+            }
+        });
+        if (changed)
+            Log("connector_disconnected",
+                "Connector halat saaf: " + platform);
+        return changed;
+    }
+
+    /// <summary>Test button ka natija likho (halat check; koi secret
+    /// nahi, sirf waqt + saade alfaaz).</summary>
+    public ConnectorRecord MarkTested(string platform, bool ok,
+        string note)
+    {
+        platform = (platform ?? "").Trim().ToLowerInvariant();
+        ConnectorRecord? result = null;
+        _store.Update(doc =>
+        {
+            result = doc.Connectors.FirstOrDefault(c => string.Equals(
+                c.Platform, platform, StringComparison.OrdinalIgnoreCase));
+            if (result is null) return;
+            result.LastTestedAtUtc = _clock().ToString("o");
+            result.LastTestResult = CheckpointRedactor.Clean(
+                (ok ? "Theek hai — " : "Masla hai — ") + note, 300);
+            result.UpdatedAtUtc = result.LastTestedAtUtc;
+        });
+        return result ?? throw new AgentException(ErrorCodes.NotFound,
+            "Pehle is connector ko connect karein, phir test hoga.");
     }
 
     public bool Remove(string connectorId)
@@ -498,8 +639,9 @@ public static class VideoPipelineTemplate
             },
             new()
             {
-                Title = "Title + script + thumbnail prompt (Claude)",
-                Detail = "Best title, script aur thumbnail prompt. Script ko " +
+                Title = "Title + script + description + thumbnail prompt (Claude)",
+                Detail = "Cloud AI (Claude) se best title, script, " +
+                         "description aur thumbnail prompt. Script ko " +
                          "YouTube content + monetization policies par self-check " +
                          "karke checklist workspace mein likho.",
                 CommandType = "pipeline.script",
@@ -529,6 +671,24 @@ public static class VideoPipelineTemplate
             },
             new()
             {
+                Title = "Stock video/photo lo (Pexels/Pixabay)",
+                Detail = "Jahan asal stock chahiye wahan Pexels/Pixabay se " +
+                         "free stock, license check karke. Na chahiye ho " +
+                         "to step skip likh kar aage barho.",
+                CommandType = "pipeline.stock",
+                Source = "pexels",
+            },
+            new()
+            {
+                Title = "Music banao/chuno (Suno/Udio ya free)",
+                Detail = "Background music Suno/Udio se (credits par " +
+                         "pehle approval) ya Pixabay/CapCut free music. " +
+                         "Copyright rights check lazmi.",
+                CommandType = "pipeline.music",
+                Source = "suno",
+            },
+            new()
+            {
                 Title = "ElevenLabs voice generate karo",
                 Detail = "Script ke mutabiq voice; credits kharch se pehle approval. " +
                          "Account rotation/limit evasion mana hai.",
@@ -543,6 +703,16 @@ public static class VideoPipelineTemplate
                          "Saath title/thumbnail/description package.",
                 CommandType = "pipeline.assembly",
                 Source = "capcut",
+            },
+            new()
+            {
+                Title = "Upload + save (YouTube/Facebook, Drive backup)",
+                Detail = "User ki approval se YouTube/Facebook upload; " +
+                         "final video + title/thumbnail/description " +
+                         "Google Drive par save. AI label jahan lazmi " +
+                         "ho wahan ON (user app mein tasdeeq karega).",
+                CommandType = "pipeline.upload",
+                Source = "youtube",
             },
         };
     }

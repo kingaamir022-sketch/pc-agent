@@ -68,6 +68,11 @@ public sealed class MainForm : Form
     private readonly ListBox _workspacesList = new();
     private readonly TextBox _workspaceNameBox = new();
     private readonly ListBox _connectorsList = new();
+    // Connectors page (v0.6.7): har catalog card ki halat label
+    private readonly Dictionary<string, WrapLabel> _connectorStatus =
+        new();
+    private readonly WrapLabel _connectorPageStatus = new("", 11f,
+        bold: true);
     private readonly WrapLabel _healthLabel = new("", 11f);
     private readonly ToggleSwitch _healthAutoShutdown = new();
     private readonly NumericUpDown _healthInterval = new();
@@ -218,6 +223,7 @@ public sealed class MainForm : Form
         ("health", "health", "PC Health"),
         ("khyal", "khyal", "Khyal"),
         ("ijazat", "ijazat", "Ijazat"),
+        ("connectors", "plug", "Connectors"),
         ("security", "security", "Security"),
         ("kaam", "kaam", "Kaam"),
         ("chats", "chats", "Chats"),
@@ -1563,6 +1569,7 @@ public sealed class MainForm : Form
                 case "health": BuildHealth(); break;
                 case "khyal": BuildKhyal(); break;
                 case "ijazat": BuildIjazat(); break;
+                case "connectors": BuildConnectors(); break;
                 case "security": BuildSecurity(); break;
                 case "kaam": BuildKaam(); break;
                 case "chats": BuildChats(); break;
@@ -2979,6 +2986,154 @@ public sealed class MainForm : Form
         _customForbidHost.ResumeLayout();
     }
 
+
+    /// <summary>Connectors page (v0.6.7): Muse ki tarha har
+    /// platform ka card — maqsad, free/paid, halat, Connect (browser
+    /// khulta hai, login user khud) aur Test button. Agent password/
+    /// OTP kabhi nahi dalti; koi secret save nahi hota.</summary>
+    private void BuildConnectors()
+    {
+        var (_, stack) = NewSection("connectors");
+
+        var intro = Card(stack, "Video ke connectors",
+            "Jo cheez jis kaam ke liye connect ho, woh kaam wahi se",
+            "plug");
+        Row(intro, new WrapLabel(
+            "Script, title aur description cloud AI (Claude) se; " +
+            "thumbnail ChatGPT se; design Canva se; voice ElevenLabs; " +
+            "music Suno/Udio; stock Pexels/Pixabay; edit CapCut; " +
+            "upload YouTube/Facebook; save Google Drive. Connect " +
+            "dabane par browser khulega — login aap khud karenge, " +
+            "agent password/OTP kabhi nahi dalegi. Login ho jaye to " +
+            "\"Login ho gaya — tasdeeq karo\" dabayen. Free pehle; " +
+            "paid/credits par kharch se pehle approval lazmi hai.",
+            11f));
+        Row(intro, _connectorPageStatus);
+
+        foreach (var entry in ConnectorCatalog.All)
+        {
+            var captured = entry;
+            var paid = ZeroCostPolicy.CostsMoney(entry.CostTier);
+            var card = Card(stack, entry.Name,
+                string.Join(" · ", entry.Purposes.Select(
+                    ConnectorPurposes.Label)),
+                "plug", paid ? Theme.AmberBg : Theme.SuccessBg);
+            Row(card, new WrapLabel(entry.PurposeNote, 11f));
+            Row(card, new WrapLabel(
+                (paid ? "Kharcha: paid/credits. " : "Kharcha: free. ") +
+                entry.CostNote + " Connect tareeqa: " +
+                (entry.ConnectMethod ==
+                     ConnectorLoginRoutes.DesktopApp
+                    ? "PC ki app khulegi."
+                    : entry.ConnectMethod ==
+                          ConnectorLoginRoutes.ApiKeySecureEntry
+                        ? "API key sirf PC par secure entry se."
+                        : "browser mein aap khud login karenge."),
+                10.5f, muted: true));
+            var status = new WrapLabel("", 11f, bold: true);
+            _connectorStatus[entry.Platform] = status;
+            Row(card, status);
+
+            var connect = Primary("Connect Karo", icon: "plug");
+            connect.Click += async (_, _) =>
+                await OpenConnectorAsync(captured);
+            var confirm = Primary("Login Ho Gaya — Tasdeeq Karo",
+                variant: "secondary", icon: "check");
+            confirm.Click += (_, _) =>
+            {
+                _host.Connectors.MarkConnected(captured.Platform);
+                _connectorPageStatus.Text = captured.Name +
+                    " connect tasdeeq ho gayi. Ab is ka kaam yahin " +
+                    "se hoga.";
+                RefreshUi();
+            };
+            var test = Primary("Test Karo", variant: "secondary",
+                icon: "refresh");
+            test.Click += async (_, _) =>
+                await TestConnectorAsync(captured);
+            var disconnect = Primary("Disconnect",
+                variant: "ghost", icon: "trash");
+            disconnect.Click += (_, _) =>
+            {
+                _host.Connectors.MarkDisconnected(captured.Platform);
+                _connectorPageStatus.Text = captured.Name +
+                    " ki halat saaf kar di. Account se logout " +
+                    "browser mein aap khud kar sakte hain.";
+                RefreshUi();
+            };
+            Row(card, ButtonRow(connect, confirm));
+            Row(card, ButtonRow(test, disconnect));
+        }
+        RefreshConnectorsUi();
+    }
+
+    /// <summary>Connect button: browser (ya CapCut app) kholo.
+    /// Login user khud karega — agent kuch type nahi karti.</summary>
+    private async Task OpenConnectorAsync(ConnectorCatalogEntry entry)
+    {
+        try
+        {
+            _connectorPageStatus.Text = entry.Name +
+                " khul raha hai — login aap khud karein, phir wapas " +
+                "aa kar tasdeeq dabayen.";
+            var target = entry.Platform == ConnectorPlatforms.CapCut
+                ? "CapCut" : entry.ConnectUrl;
+            var result = await _host.Dispatcher.DispatchAsync(
+                CommandObj.Create("app.open", new { target },
+                    origin: "local"), local: true);
+            _connectorPageStatus.Text = result.Ok
+                ? entry.Name + " khul gaya. Login aap khud karein — " +
+                  "password/OTP agent kabhi nahi dalegi. Phir " +
+                  "\"Login Ho Gaya — Tasdeeq Karo\" dabayen."
+                : entry.Name + " nahi khula: " +
+                  result.Error?.Message;
+        }
+        catch (Exception ex)
+        {
+            _connectorPageStatus.Text =
+                entry.Name + " nahi khula: " + ex.Message;
+        }
+        RefreshUi();
+    }
+
+    /// <summary>Test button: halat check karke natija card par.
+    /// Connect na ho to saaf wajah; connect ho to page khol kar
+    /// user khud dekh sakta hai ke login zinda hai.</summary>
+    private async Task TestConnectorAsync(ConnectorCatalogEntry entry)
+    {
+        var record = _host.Connectors.List(entry.Platform)
+            .FirstOrDefault();
+        if (record is null || !record.Connected)
+        {
+            _connectorPageStatus.Text = entry.Name +
+                " abhi connect nahi hai — pehle Connect dabayen.";
+            RefreshUi();
+            return;
+        }
+        _host.Connectors.MarkTested(entry.Platform, true,
+            "Connect halat maujood hai; page khol diya hai, login " +
+            "zinda hai ya nahi aap dekh lein.");
+        await OpenConnectorAsync(entry);
+    }
+
+    private void RefreshConnectorsUi()
+    {
+        foreach (var status in _host.Connectors.CatalogStatus())
+        {
+            if (!_connectorStatus.TryGetValue(status.Platform,
+                    out var label))
+                continue;
+            var text = status.Connected
+                ? "● Connect hai" +
+                  (status.AccountLabelMasked.Length > 0
+                      ? " (" + status.AccountLabelMasked + ")" : "")
+                : "○ Connect nahi hai";
+            if (status.LastTestResult.Length > 0)
+                text += "  ·  Aakhri test: " + status.LastTestResult;
+            if (label.Text != text) label.Text = text;
+        }
+    }
+
     private void BuildSecurity()
     {
         var (_, stack) = NewSection("security");
@@ -3581,6 +3736,10 @@ public sealed class MainForm : Form
             }
             finally { _syncingPermissions = false; }
             RefreshCustomIjazatUi();
+        }
+        else if (page == "connectors")
+        {
+            RefreshConnectorsUi();
         }
         else if (page == "security")
         {

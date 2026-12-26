@@ -25,6 +25,10 @@ public static class ZeroCostPolicy
     public static string DefaultTier(string platform) => platform switch
     {
         ConnectorPlatforms.ElevenLabs => Credits,
+        ConnectorPlatforms.Leonardo => Credits,
+        ConnectorPlatforms.Ideogram => Credits,
+        ConnectorPlatforms.Suno => Credits,
+        ConnectorPlatforms.Udio => Credits,
         ConnectorPlatforms.ClipGenerator => Credits,
         ConnectorPlatforms.Api => Paid,
         ConnectorPlatforms.CapCut => Free,
@@ -62,6 +66,14 @@ public static class ZeroCostPolicy
                    "(paid generation ki zaroorat nahi)";
         if (kind.Contains("thumbnail") || kind.Contains("image"))
             return "CapCut/Canva free template ya PC par local image edit";
+        if (platform is ConnectorPlatforms.Suno or ConnectorPlatforms.Udio ||
+            kind.Contains("music"))
+            return "Pixabay/CapCut ki free music (bilkul free)";
+        if (kind.Contains("stock"))
+            return "Pexels/Pixabay free stock (license check karke)";
+        if (kind.Contains("script") || kind.Contains("title") ||
+            kind.Contains("description"))
+            return "Claude/Gemini/ChatGPT ka free plan pehle";
         return "PC par local/free tareeqa pehle try karein; paid platform " +
                "sirf aap ki marzi aur approval se";
     }

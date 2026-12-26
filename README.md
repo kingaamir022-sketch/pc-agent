@@ -113,7 +113,19 @@ allowed connectors, apna activity log. Ek workspace ka kaam doosre mein
 nahi milega. App ke **Workspaces** hisse mein workspace bana, switch aur
 archive kar sakte hain.
 
-## Connectors (Claude, ChatGPT, ElevenLabs, CapCut, YouTube...)
+## Connectors (Claude, ChatGPT, Canva, CapCut, ElevenLabs...)
+
+App ke **Connectors** page par har platform ka card hai: Canva,
+CapCut, ChatGPT, Claude (Cloud AI), ElevenLabs, Facebook, Gemini,
+Google Drive, Ideogram, Leonardo, Pexels, Pixabay, Suno, Udio,
+YouTube. Har card par maqsad, free/paid aur halat saaf likhi hai.
+**Connect Karo** dabane par browser khulega — login aap khud
+karenge, agent password/OTP kabhi nahi dalegi. Phir "Login Ho
+Gaya — Tasdeeq Karo" dabayen. Jo cheez jis kaam ke liye connect
+ho woh kaam wahi se hoga: script/title/description Claude se,
+thumbnail ChatGPT se, design Canva se, voice ElevenLabs, music
+Suno/Udio, stock Pexels/Pixabay, edit CapCut, upload
+YouTube/Facebook, save Google Drive.
 
 - Platforms connector registry mein register hoti hain: sirf label,
   platform, masked account, login ka tareeqa (browser profile / API key

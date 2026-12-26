@@ -377,3 +377,29 @@ save. mouse.click x/y ke saath pehle se move+click ek command tha,
 pin kar diya. Har action par STOP/policy/Ijazat/custom mana/comment
 policy/voice check barqarar — beech mein STOP dabay to baqi actions
 nahi chalte, partial reply mein completed/total + wajah ati hai.
+
+## v0.6.7 — Connectors page
+
+User: "Muse ki tarha connectors add karo — cloud AI (Claude),
+ChatGPT, Canva, jo jo video poori karne mein madad de sab. Jo
+cheez jis maqsad ke liye connect ho woh kaam wahi se."
+
+Sidebar mein naya **Connectors** page (12 nav items, sidebar fit
+12 par bhi bina scroll). Har catalog platform ka card dictionary
+tartib mein: Canva, CapCut, ChatGPT, Claude (Cloud AI),
+ElevenLabs, Facebook, Gemini, Google Drive, Ideogram, Leonardo,
+Pexels, Pixabay, Suno, Udio, YouTube. Card par maqsad (script/
+thumbnail/voice/music/stock/upload), free ya paid saaf alfaaz
+mein, halat (connect hai/nahi + aakhri test), **Connect Karo**
+(browser khulta hai, login user khud — agent password/OTP kabhi
+nahi dalti), **Login Ho Gaya — Tasdeeq Karo**, **Test Karo** aur
+**Disconnect**. Koi secret plain store nahi; registry mein sirf
+label, masked account aur halat. Zero-budget default: free
+pehle, paid/credits par kharch se pehle approval.
+
+Pipeline routing: script/title/description prompts Claude se,
+thumbnail ChatGPT se (locked rule barqarar), design Canva,
+voice ElevenLabs, music Suno/Udio, stock Pexels/Pixabay, edit
+CapCut, upload YouTube/Facebook, save Google Drive. Pipeline
+11 steps: stock, music aur upload/save steps jud gaye.
+Mockup: `docs/mockups/12-connectors.png`.

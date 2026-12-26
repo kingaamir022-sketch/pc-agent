@@ -421,6 +421,24 @@ New command types (same envelope/origin/OTP gates as section 4):
   estimatedCredits, purpose}` — workspace permission + allowed task kind +
   cost approval (or in-scope task budget) required; spend recorded.
   All `connector.*` refused on voice.
+- Connector catalog (v0.6.7): `connector.catalog` har catalog
+  platform (Canva, CapCut, ChatGPT, Claude, ElevenLabs, Facebook,
+  Gemini, Google Drive, Ideogram, Leonardo, Pexels, Pixabay, Suno,
+  Udio, YouTube) ki halat deta hai — maqsad (script/thumbnail/
+  voice/music/stock/upload...), connect tareeqa (browser login user
+  khud / API key secure entry / desktop app), free ya paid saaf,
+  connect hai ya nahi. `connector.connect/disconnect {platform}`
+  LOCAL-ONLY hai: app ke Connectors page se, browser mein khud
+  login ke baad user tasdeeq dabata hai; remote se jhooti halat
+  nahi ban sakti, agent password/OTP kabhi nahi dalti, koi secret
+  store nahi hota. `connector.test {platform}` halat check ka
+  natija likhta hai. `connector.choose {purpose}` pipeline maqsad
+  ka connector chunta hai: script/title/description=Claude,
+  thumbnail=ChatGPT, design=Canva, voice=ElevenLabs,
+  music=Suno/Udio, stock=Pexels/Pixabay, edit=CapCut,
+  upload=YouTube/Facebook, storage=Google Drive — connect shuda
+  free pehle, paid par approval note, connect na ho to pehle
+  connect karne ka saaf paigham.
 - `pipeline.create {workspaceId, title, materialSource,
   competitorOrNiche, clipSource, approvedCostCredits}` creates the
   8-step checkpointed video pipeline (material source -> Claude DNA/niche
@@ -429,7 +447,7 @@ New command types (same envelope/origin/OTP gates as section 4):
   CapCut assembly/export/verify/package).
 - Controller CLI equivalents: `task-create`, `task-checkpoint`,
   `task-list`, `task-resume`, `task-complete`, `task-pause`, `task-cancel`,
-  `workspace-create/list/switch/archive`, `connector-add/list/use`,
+  `workspace-create/list/switch/archive`, `connector-add/list/use/catalog/choose/test`,
   `pipeline-create` (all with `--origin`, `--approved`, `--task`).
 
 ## 10. Health monitor, boot repair, Muse-like shell (2026-12-24)

@@ -564,6 +564,11 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         ["task.cancel"] = new { taskId = seedTaskId },
         ["workspace.archive"] = new { workspaceId = seedWsId },
         ["connector.remove"] = new { connectorId = seedConnId },
+        ["connector.catalog"] = null,
+        ["connector.connect"] = new { platform = "canva" },
+        ["connector.disconnect"] = new { platform = "canva" },
+        ["connector.test"] = new { platform = "canva" },
+        ["connector.choose"] = new { purpose = "script" },
         ["health.status"] = null,
         ["health.alertAck"] = new { response = "watching" },
         ["health.settings"] = null,
@@ -609,7 +614,8 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         // Local-only types refuse remote; missing-id shell cases 404.
         if (type is "health.settings" or "shell.memorySet" or
             "shell.proactiveConfigure" or "care.backupConfigure" or
-            "permission.set")
+            "permission.set" or "connector.connect" or
+            "connector.disconnect")
         {
             Assert(!result.Ok &&
                    result.Error!.Code == ErrorCodes.LocalOnly, type);
@@ -1408,7 +1414,8 @@ TestAsync("resume rule: expiry mid-video-edit -> approved task COMPLETES", async
         "app.open", new { target = "capcut", taskId, stepIndex = 7 }));
     Assert(open.Ok, "in-scope running task work must continue: " + DataJson(open));
     // Remaining steps complete in order, still unverified (in scope).
-    for (int i = 0; i <= 7; i++)
+    // v0.6.7 pipeline 11 steps (stock/music/upload bhi).
+    for (int i = 0; i <= 10; i++)
     {
         var ckpt = await expired.DispatchAsync(CommandObj.Create(
             "task.checkpoint",
@@ -1418,7 +1425,7 @@ TestAsync("resume rule: expiry mid-video-edit -> approved task COMPLETES", async
                 source = i == 3 ? "chatgpt" : null,
                 policyChecklist = i == 2
                     ? VideoPipelineTemplate.PolicyChecklistItems : null,
-                note = i == 7 ? "export verify ho gaya" : null,
+                note = i == 9 ? "export verify ho gaya" : null,
             }));
         Assert(ckpt.Ok, $"step {i}: " +
             JsonSerializer.Serialize(ckpt, JsonUtil.Options));
@@ -1818,6 +1825,170 @@ TestAsync("pipeline: ordering, thumbnail ChatGPT-only, script checklist, resume 
 });
 
 
+
+
+Test("connectors v0.6.7: catalog har platform maqsad/connect/free-paid", () =>
+{
+    var expected = new[]
+    {
+        "canva", "capcut", "chatgpt", "claude", "elevenlabs",
+        "facebook", "gemini", "google-drive", "ideogram", "leonardo",
+        "pexels", "pixabay", "suno", "udio", "youtube",
+    };
+    AssertEq(string.Join(",", expected),
+        string.Join(",", ConnectorCatalog.All.Select(e => e.Platform)),
+        "catalog dictionary tartib mein, sab platforms");
+    foreach (var entry in ConnectorCatalog.All)
+    {
+        Assert(ConnectorPlatforms.All.Contains(entry.Platform),
+            entry.Platform);
+        Assert(entry.Purposes.Length > 0 &&
+               entry.Purposes.All(p => ConnectorPurposes.All.Contains(p)),
+            entry.Platform + " maqsad");
+        Assert(ConnectorLoginRoutes.All.Contains(entry.ConnectMethod),
+            entry.Platform + " connect tareeqa");
+        Assert(entry.ConnectUrl.StartsWith("https://"),
+            entry.Platform + " connect url https");
+        Assert(entry.CostNote.Length > 5 &&
+               (entry.CostNote.Contains("Free") ||
+                entry.CostNote.Contains("free") ||
+                entry.CostNote.Contains("Credits") ||
+                entry.CostNote.Contains("credits")),
+            entry.Platform + " free/paid saaf: " + entry.CostNote);
+        AssertEq(entry.CostTier,
+            ZeroCostPolicy.DefaultTier(entry.Platform),
+            entry.Platform + " zero-cost default tier");
+    }
+    // Maqsad routing pin: jo cheez jis kaam ke liye, wahi se.
+    AssertEq("claude", ConnectorCatalog
+        .PlatformsForPurpose("script")[0]);
+    AssertEq("claude", ConnectorCatalog
+        .PlatformsForPurpose("title")[0]);
+    AssertEq("claude", ConnectorCatalog
+        .PlatformsForPurpose("description")[0]);
+    AssertEq("chatgpt", ConnectorCatalog
+        .PlatformsForPurpose("thumbnail")[0]);
+    AssertEq("canva", ConnectorCatalog
+        .PlatformsForPurpose("design")[0]);
+    AssertEq("elevenlabs", ConnectorCatalog
+        .PlatformsForPurpose("voice")[0]);
+    AssertEq("suno", ConnectorCatalog
+        .PlatformsForPurpose("music")[0]);
+    AssertEq("pexels", ConnectorCatalog
+        .PlatformsForPurpose("stock")[0]);
+    AssertEq("capcut", ConnectorCatalog
+        .PlatformsForPurpose("edit")[0]);
+    AssertEq("youtube", ConnectorCatalog
+        .PlatformsForPurpose("upload")[0]);
+    AssertEq("google-drive", ConnectorCatalog
+        .PlatformsForPurpose("storage")[0]);
+});
+
+TestAsync("connectors v0.6.7: halat, connect local-only, test, choose", async () =>
+{
+    var dir = TempDir("connectors-v067");
+    var connectors = MakeConnectors(dir);
+    var (dispatcher, _, _) = MakeDispatcher(connectors: connectors);
+
+    var catalog = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.catalog", new { }));
+    Assert(catalog.Ok, DataJson(catalog));
+    foreach (var name in new[] { "Claude (Cloud AI)", "ChatGPT",
+                 "Canva", "CapCut", "ElevenLabs", "YouTube",
+                 "Facebook", "Google Drive", "Gemini", "Leonardo",
+                 "Ideogram", "Pexels", "Pixabay", "Suno", "Udio" })
+        Assert(DataJson(catalog).Contains(name), name);
+    Assert(DataJson(catalog).Contains("\"connected\":false"),
+        DataJson(catalog));
+    Assert(DataJson(catalog).Contains("password/OTP kabhi nahi"),
+        DataJson(catalog));
+
+    // Connect tasdeeq remote/chat se mana — sirf app se.
+    var remote = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.connect", new { platform = "claude" }));
+    Assert(!remote.Ok &&
+           remote.Error!.Code == ErrorCodes.LocalOnly,
+        DataJson(remote));
+    var remoteOff = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.disconnect", new { platform = "claude" }));
+    Assert(!remoteOff.Ok &&
+           remoteOff.Error!.Code == ErrorCodes.LocalOnly);
+
+    // App (local) se connect: record catalog se banta hai, koi
+    // secret nahi, account masked.
+    var local = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.connect",
+        new { platform = "claude", accountLabel = "aamir@gmail.com" },
+        origin: "local"), local: true);
+    Assert(local.Ok, DataJson(local));
+    Assert(DataJson(local).Contains("\"connected\":true"),
+        DataJson(local));
+    Assert(!DataJson(local).Contains("aamir@gmail.com"),
+        "account masked hi save ho");
+    var claude = connectors.List("claude").Single();
+    Assert(claude.AllowedTasks.Contains("script") &&
+           claude.AllowedTasks.Contains("title") &&
+           claude.AllowedTasks.Contains("description"));
+    AssertEq("browser-profile", claude.LoginRoute);
+    AssertEq("free", claude.CostTier);
+
+    // Choose: script Claude (connect, free), voice ElevenLabs
+    // connect nahi to needsConnect + paid approval note.
+    var script = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.choose", new { purpose = "script" }));
+    Assert(script.Ok && DataJson(script).Contains("\"claude\"") &&
+           DataJson(script).Contains("\"connected\":true") &&
+           DataJson(script).Contains("\"needsApproval\":false"),
+        DataJson(script));
+    var voice = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.choose", new { purpose = "voice" }));
+    Assert(voice.Ok &&
+           DataJson(voice).Contains("\"elevenlabs\"") &&
+           DataJson(voice).Contains("\"connected\":false") &&
+           DataJson(voice).Contains("\"needsApproval\":true"),
+        DataJson(voice));
+
+    // Test: connect na ho to saaf wajah, connect ho to natija save.
+    var testOff = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.test", new { platform = "canva" }));
+    Assert(testOff.Ok &&
+           DataJson(testOff).Contains("\"connected\":false") &&
+           DataJson(testOff).Contains("connect nahi hai"),
+        DataJson(testOff));
+    var testOn = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.test", new { platform = "claude" }));
+    Assert(testOn.Ok &&
+           DataJson(testOn).Contains("\"connected\":true") &&
+           DataJson(testOn).Contains("lastTestResult"),
+        DataJson(testOn));
+    Assert(connectors.List("claude").Single()
+        .LastTestedAtUtc.Length > 0);
+
+    // Paid connector connect ho to choose approval mangta hai.
+    connectors.MarkConnected("elevenlabs");
+    var paidVoice = ConnectorCatalog.ChooseForPurpose("voice",
+        connectors.List());
+    Assert(paidVoice.Connected && paidVoice.NeedsApproval);
+
+    // Disconnect sirf local; halat saaf, record rehta hai.
+    var off = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.disconnect", new { platform = "claude" },
+        origin: "local"), local: true);
+    Assert(off.Ok, DataJson(off));
+    Assert(!connectors.List("claude").Single().Connected);
+
+    // Pipeline steps mein connector routing nazar aye.
+    var steps = VideoPipelineTemplate.Steps("Downloads", "niche", "");
+    AssertEq(11, steps.Count);
+    Assert(steps.Any(st => st.CommandType == "pipeline.stock" &&
+                            st.Source == "pexels"));
+    Assert(steps.Any(st => st.CommandType == "pipeline.music" &&
+                            st.Source == "suno"));
+    Assert(steps.Any(st => st.CommandType == "pipeline.upload" &&
+                            st.Source == "youtube"));
+    Assert(steps[2].Detail.Contains("description"));
+    AssertEq("chatgpt", steps[3].Source);
+});
 
 // ---------- health monitor: 3 alerts, auto-shutdown, boot repair ----------
 
@@ -2523,7 +2694,7 @@ TestAsync("app.open: launched path reported", async () =>
 Test("ui: all sidebar sections present in order", () =>
 {
     var ids = UiLayout.Sections.Select(s => s.Id).ToArray();
-    AssertEq("home,pairing,otp,health,khyal,ijazat,security,kaam,chats,settings,log",
+    AssertEq("home,pairing,otp,health,khyal,ijazat,connectors,security,kaam,chats,settings,log",
         string.Join(",", ids));
     Assert(UiLayout.Sections.All(s => s.Label.Length > 0));
 });
@@ -2722,7 +2893,7 @@ Test("ui: har page ka hero banner (design har page par)", () =>
         Assert(to.Length == 7 && to[0] == '#', sec.Id + " to");
         Assert(from != to, sec.Id + " gradient");
     }
-    AssertEq(10, UiLayout.PageHeroes.Length);
+    AssertEq(11, UiLayout.PageHeroes.Length);
     Assert(UiLayout.PageHeroHeight >= 88, "hero nazar aane wala");
     Assert(UiLayout.CardAccentWidth >= 4, "card accent patti");
 });
@@ -3508,7 +3679,8 @@ Test("ui v0.5.1: page-switch prebuild tartib mukammal, dohra nahi", () =>
     // pehle se bana hota hai is liye list mein nahi.
     var expected = new[]
     {
-        "pairing", "login", "health", "khyal", "ijazat", "security",
+        "pairing", "login", "health", "khyal", "ijazat", "connectors",
+        "security",
         "kaam", "chats", "settings", "log",
     };
     AssertEq(expected.Length, UiLayout.PrebuildOrder.Length);
@@ -4023,11 +4195,11 @@ Test("render v0.6.0: host mein sirf ek page, atomic switch har page par", () =>
         "tez click par aakhri page jeetay, aadha switch na rahe");
     Assert(show.Contains("_scrollPositions"),
         "cache page ki scroll jagah yaad rahe");
-    // Har page (Home + prebuild walay 10) switch ke liye tayyar:
+    // Har page (Home + prebuild walay 11) switch ke liye tayyar:
     // nav mein hai aur banne ka rasta hai.
     var allIds = new[] { "home" }.Concat(UiLayout.PrebuildOrder)
         .ToArray();
-    AssertEq(11, allIds.Length);
+    AssertEq(12, allIds.Length);
     foreach (var id in allIds)
     {
         Assert(mainForm.Contains($"(\"{id}\","),

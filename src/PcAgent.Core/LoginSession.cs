@@ -55,7 +55,11 @@ public static class OriginGate
         { "settings.", "pairing.", "session.", "login.", "health.settings", "shell.memorySet", "shell.proactiveConfigure", "care.backupConfigure",
           // Permission center: ijazat badalna sirf app ke Ijazat page
           // se; permission.status (halat dekhna) remote ho sakta hai.
-          "permission.set" };
+          "permission.set",
+          // Connectors: connect/disconnect tasdeeq sirf app se
+          // (login user khud browser mein; remote se jhooti halat
+          // nahi ban sakti). Catalog/choose/test remote ho sakte hain.
+          "connector.connect", "connector.disconnect" };
 
     /// <summary>OTP material must never arrive in command params/chat
     /// either (kept from the OTP era as a secret-material refusal).</summary>
