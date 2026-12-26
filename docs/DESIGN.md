@@ -645,6 +645,29 @@ voice+clips CapCut mein set.
 - **Preview**: `docs/mockups/health-v075.png`
   (`docs/make-health-v075-mockup.py`).
 
+## v0.8.0 same-to-same Muse
+
+- User: "har button har feature har chat setting har ek chize
+  same to same apni trha set karo ur design do".
+- **Sidebar**: brand, + New chat, Chats search (live filter,
+  Enter pehli match kholta hai), 12 nav, "Chats" heading +
+  chat rows (`SidebarChatRow`, main pehle phir dictionary,
+  selected cream pill, right-click rename/archive), STOP,
+  profile row. `SidebarFit` search ko budget mein rakhta hai —
+  1080p 100/150/175% par nav kata nahi; tang height/compact
+  par search+rows chhup jate hain, nav hamesha fit.
+- **Chat**: gol composer, bubbles, har message par Copy,
+  user message par Edit (composer mein wapas; purana message
+  history mein rehta hai). Chats card: naam badlo/archive
+  button asal kaam karte hain.
+- **Settings**: Muse-jaisi rows (`SettingRow`: naam+tafseel
+  bayein, control dayein, naram divider) — Connection,
+  Permission, General, Editing Mode, About group cards;
+  page-link button asal page kholte hain, toggle sirf switch.
+- Dead-button audit: har button ka Click handler maujood hai.
+- Preview: `docs/mockups/design-v080/` (12 pages,
+  `docs/make-design-v080-mockups.py`).
+
 ## v0.7.6 live health best design
 
 - User ne v0.7.5 preview ko "ajeeb" kaha (ek laal line, uljha

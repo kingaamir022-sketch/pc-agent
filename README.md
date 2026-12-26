@@ -198,6 +198,26 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.8.0 — same to same Muse design
+
+- **Sidebar bilkul Muse jaisi**: logo+naam, **+ New chat**,
+  **Chats search**, nav list, phir **Chats list tartib se**
+  (main pehle) — har chat row click par wahi chat khulti hai,
+  right-click par naam badlo/archive. Neeche STOP aur profile.
+- **Chat screen Muse jaisi**: gol composer (+ file, likhne ki
+  jagah, gol send), bubbles, har message par **Copy** button,
+  apne message par **Edit** button (composer mein wapas lata
+  hai). Chats card se naam badlo/archive bhi hota hai.
+- **Settings Muse-jaisi rows mein**: har setting ek saaf row —
+  naam+tafseel bayein, control dayein; Pairing/Login/Ijazat/
+  Connectors/Khyal ke button asal page kholte hain, About mein
+  version + Update Check. Koi dead button nahi.
+- Har page isi shell mein, cream satah, gol konay, naram
+  border, terracotta sirf jahan Muse mein hai. 150% scaling
+  par search+nav+profile sab fit, kuch kata nahi.
+- Preview: `docs/mockups/design-v080/`
+  (`docs/make-design-v080-mockups.py`).
+
 ### v0.7.6 — live health best design
 
 - Home par har cheez ka **apna gol card** hai — CPU, RAM, Disk

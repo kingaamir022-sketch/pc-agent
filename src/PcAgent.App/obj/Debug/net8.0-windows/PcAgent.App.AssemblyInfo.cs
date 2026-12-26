@@ -12,11 +12,11 @@ using System.Reflection;
 
 [assembly: System.Reflection.AssemblyCompanyAttribute("Muhammad Aamir")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
-[assembly: System.Reflection.AssemblyFileVersionAttribute("0.7.3.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("0.7.3")]
+[assembly: System.Reflection.AssemblyFileVersionAttribute("0.8.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("0.8.0")]
 [assembly: System.Reflection.AssemblyProductAttribute("PC Agent")]
 [assembly: System.Reflection.AssemblyTitleAttribute("PcAgent")]
-[assembly: System.Reflection.AssemblyVersionAttribute("0.7.3.0")]
+[assembly: System.Reflection.AssemblyVersionAttribute("0.8.0.0")]
 [assembly: System.Runtime.Versioning.TargetPlatformAttribute("Windows7.0")]
 [assembly: System.Runtime.Versioning.SupportedOSPlatformAttribute("Windows7.0")]
 

@@ -59,6 +59,14 @@ public static class UiLayout
     public const int ComposerRadius = 24;
     public const int NewChatHeight = 40;
     public const int ProfileRowHeight = 48;
+    // v0.8.0 same-to-same Muse: sidebar mein search + chats list,
+    // chat message par copy/edit action, settings Muse-jaisi rows.
+    public const int SidebarSearchHeight = 40;
+    public const int SidebarChatRowHeight = 36;
+    public const int SidebarChatsHeadingHeight = 28;
+    public const int MessageActionHeight = 32;
+    public const int SettingsRowHeight = 64;
+    public const int SettingsRowRadius = 12;
     public const int ChatColumnMaxWidth = 820;
     public const int BubbleMaxWidthPercent = 72;
     public const int BubbleRadius = 18;
@@ -199,6 +207,10 @@ public static class UiLayout
         ("composer", 11, ComposerHeight, 2),
         ("new chat", 10.5, NewChatHeight, 1),
         ("profile row", 10.5, ProfileRowHeight, 1),
+        ("sidebar search", 10.5, SidebarSearchHeight, 1),
+        ("sidebar chat row", 10.5, SidebarChatRowHeight, 1),
+        ("message action", 10, MessageActionHeight, 1),
+        ("settings row", 10.5, SettingsRowHeight, 2),
     };
 
     // v0.5.1 video fix: tile ke andar text ki jagah font line-height
@@ -225,45 +237,38 @@ public static class UiLayout
     public readonly record struct SidebarFitLayout(
         int BrandHeight, int NavItemHeight, int NavMargin,
         int BottomHeight, int StopHeight, int ReenableHeight,
-        int HintHeight, bool AllFit);
+        int HintHeight, bool AllFit,
+        int SearchHeight = 0, int NewChatHostHeight = 0);
 
     public static SidebarFitLayout SidebarFit(int clientHeightPx,
         double dpiScale, int itemCount = 12, bool compact = false)
     {
         var scale = Math.Clamp(dpiScale, 0.75, 3.0);
         var budget = clientHeightPx / scale;
-        var brand = BrandHeight;
-        var hint = compact ? 0 : SidebarHintHeight;
-        var stop = StopButtonHeight;
-        var reenable = PrimaryButtonHeight;
-        // Bohat zyada scaling / chhoti height: brand+bottom compact
-        // ho jate hain taake 12 nav items phir bhi bina scroll fit
-        // hon (175% par bhi Activity Log kata nahi).
-        if (budget < 760)
-        {
-            brand = budget < 660 ? 52 : 64;
-            hint = 0;
-            stop = 48;
-            reenable = 44;
-        }
-        // v0.7.0 Muse shell: New chat button nav se upar, profile
-        // row sab se neeche — dono budget mein shamil, warna nav
-        // kata karega. Bottom padding 8+16, margins 8+8.
-        // Bohat tang height (175% scaling) par profile row chhup
-        // jata hai aur New chat chhota — nav kabhi kata nahi.
+        // v0.8.0 Muse sidebar: brand, New chat, Search, nav list,
+        // phir chats list (scroll), neeche STOP + profile. Search
+        // bhi budget mein hai taake 150% par nav kata na kare;
+        // bohat tang height/compact par search chhup jata hai
+        // (chats page par list phir bhi hai), nav kabhi kata nahi.
+        var brand = budget < 660 ? 52 : budget < 760 ? 56 : BrandHeight;
+        var hint = compact || budget < 760 ? 0 : SidebarHintHeight;
+        var stop = budget < 760 ? 48 : StopButtonHeight;
+        var reenable = budget < 760 ? 44 : PrimaryButtonHeight;
         var profile = compact || budget < 660
             ? 0 : ProfileRowHeight + 8;
-        var bottom = budget < 660
-            ? 16 + stop + 6 + reenable + 6 + hint + profile
+        var bottom = budget < 760
+            ? Math.Max(120, 2 + stop + 2 + reenable + 2 + profile + 6)
             : 24 + stop + 8 + reenable + 8 + hint + profile;
-        var newChat = budget < 660 ? 36 : NewChatHeight + 12;
-        var navAvail = budget - brand - bottom - 12 - newChat;
+        var newChat = budget < 660 ? 36 : NewChatHeight + 8;
+        var search = compact || budget < 660
+            ? 0 : SidebarSearchHeight + 4;
+        var navAvail = budget - brand - bottom - 12 - newChat - search;
         var perItem = itemCount > 0 ? navAvail / itemCount : 44;
         var nav = (int)Math.Clamp(Math.Floor(perItem) - 2, 30, 44);
-        var allFit = brand + bottom + 12 + newChat +
+        var allFit = brand + bottom + 12 + newChat + search +
             itemCount * (nav + 2) <= budget + 0.5;
         return new SidebarFitLayout(brand, nav, 1, bottom, stop,
-            reenable, hint, allFit);
+            reenable, hint, allFit, search, newChat);
     }
 
     /// <summary>Har page ka hero: (id, icon, gradient-from, gradient-to).

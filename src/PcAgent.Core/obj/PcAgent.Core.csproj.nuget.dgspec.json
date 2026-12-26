@@ -5,7 +5,7 @@
   },
   "projects": {
     "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj": {
-      "version": "0.7.6",
+      "version": "0.8.0",
       "restore": {
         "projectUniqueName": "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj",
         "projectName": "PcAgent.Core",

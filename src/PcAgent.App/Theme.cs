@@ -555,6 +555,76 @@ internal sealed class NavButton : Button
     }
 }
 
+/// <summary>v0.8.0 Muse sidebar chat row: chat ka naam ek saaf
+/// gol row mein, chuni hui chat halki cream pill, hover halka.
+/// Right-click menu MainForm lagata hai (rename/archive).</summary>
+internal sealed class SidebarChatRow : Button
+{
+    public string ChatId { get; }
+    public bool Selected { get; set; }
+    private bool _hover;
+
+    public SidebarChatRow(string chatId, string name, bool isMain)
+    {
+        ChatId = chatId;
+        Text = isMain ? name + "  (main)" : name;
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Theme.SidebarTop;
+        ForeColor = Theme.Ink;
+        Font = Theme.Font(10.5f);
+        Height = UiLayout.SidebarChatRowHeight;
+        Cursor = Cursors.Hand;
+        Margin = new Padding(0, 1, 0, 1);
+        UseVisualStyleBackColor = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint |
+            ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e)
+    { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var offsetY = Top + (Parent?.Top ?? 0);
+        var sideH = Math.Max(Height,
+            Parent?.Parent?.ClientSize.Height ?? Height);
+        using (var grad = new LinearGradientBrush(
+                   new Rectangle(0, -offsetY, Width, sideH),
+                   Theme.SidebarTop, Theme.SidebarBottom,
+                   LinearGradientMode.Vertical))
+            g.FillRectangle(grad, ClientRectangle);
+        if (Selected || _hover)
+        {
+            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using var path = Theme.Rounded(rect, 10);
+            using var brush = new SolidBrush(Selected
+                ? Theme.SlateBg
+                : Color.FromArgb(70, 237, 233, 223));
+            g.FillPath(brush, path);
+            if (Selected)
+                using (var pen = new Pen(Theme.CardBorder, 1f))
+                    g.DrawPath(pen, path);
+        }
+        var sc = DeviceDpi / 96f;
+        Icons.Draw(g, "chats",
+            new RectangleF(14 * sc, (Height - 16 * sc) / 2f,
+                16 * sc, 16 * sc),
+            Selected ? Theme.Primary : Theme.Muted, 1.8f * sc);
+        TextRenderer.DrawText(g, Text, Font,
+            new Rectangle((int)(40 * sc), 0,
+                Math.Max(10, Width - (int)(48 * sc)), Height),
+            Selected ? Theme.Ink : Color.FromArgb(74, 70, 62),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+    }
+}
+
 /// <summary>
 /// Label that wraps to the available width and sizes its height to fit —
 /// the fix for text/buttons being cut off at the right edge.

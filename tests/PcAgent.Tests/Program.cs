@@ -2943,6 +2943,52 @@ Test("design v0.7.0: same-to-same Muse shell pin", () =>
     Assert(UiLayout.FitsWithoutCutoff(1920, 1.5));
 });
 
+Test("design v0.8.0: same-to-same Muse har button/feature/chat/setting", () =>
+{
+    // Sidebar: search + chats list; chat: copy/edit action;
+    // settings: Muse-jaisi rows. Constants pin.
+    AssertEq(40, UiLayout.SidebarSearchHeight);
+    AssertEq(36, UiLayout.SidebarChatRowHeight);
+    AssertEq(32, UiLayout.MessageActionHeight);
+    AssertEq(64, UiLayout.SettingsRowHeight);
+    // 1080p har scaling par search+nav+profile fit, kata nahi.
+    foreach (var scale in new[] { 1.0, 1.25, 1.5, 1.75 })
+    {
+        var fit = UiLayout.SidebarFit(1080, scale, 12);
+        Assert(fit.AllFit, $"v0.8.0 sidebar fit @{scale}");
+        Assert(fit.NavItemHeight >= 30, $"nav parhna @{scale}");
+    }
+    var fit150 = UiLayout.SidebarFit(1080, 1.5, 12);
+    Assert(fit150.SearchHeight > 0, "150% par search dikhe");
+    Assert(fit150.NewChatHostHeight > 0, "new chat host");
+    // Tang height par search chhup jata hai, nav phir bhi fit.
+    AssertEq(0, UiLayout.SidebarFit(860, 1.5, 11).SearchHeight);
+    Assert(UiLayout.SidebarFit(860, 1.5, 11).AllFit);
+    // Source pin: sidebar search/chats, message copy/edit,
+    // settings rows aur page-link button asal code mein hain.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var root = dir!.FullName;
+    var main = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "MainForm.cs"));
+    foreach (var needle in new[]
+             {
+                 "Chats search karo", "RefreshSidebarChats",
+                 "OpenSidebarChat", "RenameChatDialog",
+                 "Copy ho gaya", "SettingRow(\"Relay URL\"",
+                 "Pairing Kholo", "Update Check Karo",
+                 "Chat Ka Naam Badlo", "Chat Archive Karo",
+             })
+        Assert(main.Contains(needle), "v0.8.0 code: " + needle);
+    var theme = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "Theme.cs"));
+    Assert(theme.Contains("class SidebarChatRow"),
+        "sidebar chat row control");
+});
+
 Test("floating v0.7.1: gol button, panel, halat aur jagah pin", () =>
 {
     // Size: gol button, Muse-jaisi chhoti panel, gol konay.

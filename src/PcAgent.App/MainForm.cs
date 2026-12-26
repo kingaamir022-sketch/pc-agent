@@ -250,6 +250,12 @@ public sealed class MainForm : Form
     // v0.7.0 Muse shell: New chat button + neeche profile row.
     private readonly RoundedButton _newChatButton = new();
     private readonly Label _profileLabel = new();
+    // v0.8.0 Muse sidebar: search + chats list nav ke neeche.
+    private Panel _newChatHost = new();
+    private Panel _searchHost = new();
+    private readonly TextBox _chatSearchBox = new();
+    private readonly Label _sidebarChatsHeading = new();
+    private string _sidebarChatsSignature = "";
     private Panel _profileRow = new();
     private BufferedFlowLayoutPanel _headerChips = new();
     private readonly ToolTip _toolTip = new();
@@ -679,10 +685,11 @@ public sealed class MainForm : Form
         var newChatHost = new BufferedPanel
         {
             Dock = DockStyle.Top,
-            Height = UiLayout.NewChatHeight + 12,
+            Height = UiLayout.NewChatHeight + 8,
             BackColor = Theme.SidebarTop,
-            Padding = new Padding(12, 2, 12, 10),
+            Padding = new Padding(12, 2, 12, 6),
         };
+        _newChatHost = newChatHost;
         _newChatButton.Text = "+  New chat";
         _newChatButton.Variant = "secondary";
         _newChatButton.Radius = 12;
@@ -697,6 +704,8 @@ public sealed class MainForm : Form
                 var chat = _host.Shell.CreateChat("Nayi chat");
                 _selectedChatId = chat.ChatId;
                 _threadSignature = "";
+                _chatSearchBox.Text = "";
+                _sidebarChatsSignature = "";
             }
             catch { /* chat na bane to Chats page phir bhi khule */ }
             ShowSection("chats");
@@ -725,6 +734,49 @@ public sealed class MainForm : Form
             _nav[id] = btn;
             navHost.Controls.Add(btn);
         }
+        // Muse sidebar: nav ke neeche "Chats" heading, phir har
+        // chat ki row (RefreshSidebarChats bharta hai). Search
+        // upar fixed hai, list scroll hoti hai.
+        _sidebarChatsHeading.Text = "Chats";
+        _sidebarChatsHeading.Font = Theme.Font(9.5f, FontStyle.Bold);
+        _sidebarChatsHeading.ForeColor = Theme.Muted;
+        _sidebarChatsHeading.AutoSize = false;
+        _sidebarChatsHeading.Height =
+            UiLayout.SidebarChatsHeadingHeight;
+        _sidebarChatsHeading.Width = UiLayout.SidebarWidth - 24;
+        _sidebarChatsHeading.Padding = new Padding(14, 8, 0, 0);
+        _sidebarChatsHeading.Margin = new Padding(0, 8, 0, 0);
+        _sidebarChatsHeading.BackColor = Theme.SidebarTop;
+        navHost.Controls.Add(_sidebarChatsHeading);
+
+        var searchHost = new BufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = UiLayout.SidebarSearchHeight + 4,
+            BackColor = Theme.SidebarTop,
+            Padding = new Padding(12, 0, 12, 4),
+        };
+        Theme.StyleTextBox(_chatSearchBox, size: 10.5f);
+        _chatSearchBox.PlaceholderText = "Chats search karo";
+        _chatSearchBox.Dock = DockStyle.Fill;
+        _chatSearchBox.AccessibleName = "Chats search karo";
+        _chatSearchBox.TextChanged += (_, _) =>
+        {
+            _sidebarChatsSignature = "";
+            RefreshSidebarChats();
+        };
+        _chatSearchBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            var q = _chatSearchBox.Text.Trim();
+            var first = _host.Shell.ListChats().FirstOrDefault(c =>
+                q.Length == 0 || c.Name.Contains(q,
+                    StringComparison.OrdinalIgnoreCase));
+            if (first is not null) OpenSidebarChat(first.ChatId);
+        };
+        searchHost.Controls.Add(_chatSearchBox);
+        _searchHost = searchHost;
 
         var bottom = new Panel
         {
@@ -815,6 +867,7 @@ public sealed class MainForm : Form
         _sidebarHint = hint;
         sidebar.Controls.Add(navHost);
         sidebar.Controls.Add(bottom);
+        sidebar.Controls.Add(searchHost);
         sidebar.Controls.Add(newChatHost);
         sidebar.Controls.Add(brand);
         return sidebar;
@@ -939,6 +992,163 @@ public sealed class MainForm : Form
             _selectedChatId = line.Split('|')[0].Trim();
             _threadSignature = "";
             RefreshChatThread();
+        }
+    }
+
+    // ---------- v0.8.0 Muse sidebar chats ----------
+
+    private void OpenSidebarChat(string chatId)
+    {
+        _selectedChatId = chatId;
+        _threadSignature = "";
+        _sidebarChatsSignature = "";
+        ShowSection("chats");
+        RefreshUi();
+    }
+
+    /// <summary>Sidebar chats list tartib se (main pehle, phir
+    /// dictionary), search filter ke saath. Sirf tabdeeli par
+    /// dobara banti hai; har row asal chat kholti hai, right-click
+    /// par rename/archive (main chat archive nahi hoti).</summary>
+    private void RefreshSidebarChats()
+    {
+        try
+        {
+            var q = _chatSearchBox.Text.Trim();
+            var chats = _host.Shell.ListChats()
+                .Where(c => q.Length == 0 || c.Name.Contains(q,
+                    StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var signature = q + "|" + (_selectedChatId ?? "") + "|" +
+                string.Join(",", chats.Select(c =>
+                    c.ChatId + ":" + c.Name + ":" + c.IsMain));
+            if (signature == _sidebarChatsSignature) return;
+            _sidebarChatsSignature = signature;
+            var compact = _appliedMode == UiLayout.SidebarMode.IconOnly;
+            _sidebarChatsHeading.Visible = !compact;
+            // Purani rows hatao (nav + heading rehte hain).
+            foreach (var old in _navHost.Controls
+                         .OfType<SidebarChatRow>().ToList())
+            {
+                _navHost.Controls.Remove(old);
+                old.Dispose();
+            }
+            var scale = DeviceDpi / 96.0;
+            var width = Math.Max(60, _sidebar.Width -
+                (int)Math.Round((compact ? 16 : 24) * scale));
+            if (chats.Count == 0)
+            {
+                var none = new Label
+                {
+                    Text = "Koi chat nahi mili",
+                    Font = Theme.Font(9.5f),
+                    ForeColor = Theme.Muted,
+                    AutoSize = false,
+                    Width = width,
+                    Height = (int)Math.Round(
+                        UiLayout.SidebarChatRowHeight * scale),
+                    Padding = new Padding(14, 8, 0, 0),
+                    BackColor = Theme.SidebarTop,
+                    Visible = !compact,
+                    Tag = "sidebar-chat-none",
+                };
+                _navHost.Controls.Add(none);
+                return;
+            }
+            foreach (var none in _navHost.Controls.OfType<Label>()
+                         .Where(l => (l.Tag as string) ==
+                             "sidebar-chat-none").ToList())
+            {
+                _navHost.Controls.Remove(none);
+                none.Dispose();
+            }
+            foreach (var chat in chats)
+            {
+                var row = new SidebarChatRow(chat.ChatId, chat.Name,
+                    chat.IsMain)
+                {
+                    Width = width,
+                    Height = (int)Math.Round(
+                        UiLayout.SidebarChatRowHeight * scale),
+                    Selected = chat.ChatId == CurrentChatId(),
+                    Visible = !compact,
+                };
+                _toolTip.SetToolTip(row, chat.Name);
+                var id = chat.ChatId;
+                row.Click += (_, _) => OpenSidebarChat(id);
+                var menu = new ContextMenuStrip();
+                menu.Items.Add("Chat kholo", null,
+                    (_, _) => OpenSidebarChat(id));
+                menu.Items.Add("Naam badlo", null,
+                    (_, _) => RenameChatDialog(id));
+                if (!chat.IsMain)
+                    menu.Items.Add("Archive karo", null, (_, _) =>
+                    {
+                        try
+                        {
+                            _host.Shell.ArchiveChat(id);
+                            if (_selectedChatId == id)
+                                _selectedChatId = null;
+                            _sidebarChatsSignature = "";
+                            _threadSignature = "";
+                            RefreshUi();
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show(this, ex.Message,
+                                "PC Agent Chat");
+                        }
+                    });
+                row.ContextMenuStrip = menu;
+                _navHost.Controls.Add(row);
+            }
+        }
+        catch { /* sidebar list fail ho to app chalti rahe */ }
+    }
+
+    private void RenameChatDialog(string chatId)
+    {
+        var chat = _host.Shell.ListChats(includeArchived: true)
+            .FirstOrDefault(c => c.ChatId == chatId);
+        if (chat is null) return;
+        using var dlg = new Form
+        {
+            Text = "Chat ka naam badlo",
+            Width = 420, Height = 190,
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false,
+            BackColor = Theme.ContentBg,
+            Font = Theme.Font(10.5f),
+        };
+        var box = new TextBox
+        {
+            Text = chat.Name, Dock = DockStyle.Top,
+            Height = UiLayout.InputHeight,
+            Margin = new Padding(16),
+        };
+        Theme.StyleTextBox(box);
+        var ok = new RoundedButton
+        {
+            Text = "Save Karo", Dock = DockStyle.Bottom,
+            Height = UiLayout.SecondaryButtonHeight,
+            DialogResult = DialogResult.OK,
+        };
+        dlg.Controls.Add(box);
+        dlg.Controls.Add(ok);
+        dlg.AcceptButton = ok;
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        var name = box.Text.Trim();
+        if (name.Length == 0) return;
+        try
+        {
+            _host.Shell.RenameChat(chatId, name);
+            _sidebarChatsSignature = "";
+            RefreshUi();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "PC Agent Chat");
         }
     }
 
@@ -1150,6 +1360,22 @@ public sealed class MainForm : Form
                 Math.Max(Px(80), r.SidebarPx - Px(76)),
                 Px(UiLayout.BrandSubHeight));
             _newChatButton.Text = compact ? "+" : "+  New chat";
+            _newChatHost.Height = Px(fit.NewChatHostHeight > 0
+                ? fit.NewChatHostHeight : 36);
+            _searchHost.Height = Px(Math.Max(1, fit.SearchHeight));
+            _searchHost.Visible = fit.SearchHeight > 0;
+            _sidebarChatsHeading.Visible = !compact;
+            _sidebarChatsHeading.Width =
+                r.SidebarPx - Px(compact ? 16 : 24);
+            _sidebarChatsHeading.Height =
+                Px(UiLayout.SidebarChatsHeadingHeight);
+            foreach (var row in _navHost.Controls
+                         .OfType<SidebarChatRow>())
+            {
+                row.Visible = !compact;
+                row.Width = r.SidebarPx - Px(compact ? 16 : 24);
+                row.Height = Px(UiLayout.SidebarChatRowHeight);
+            }
             _profileRow.Visible = !compact && ClientSize.Height / scale >= 660;
             _navHost.Padding = new Padding(Px(compact ? 8 : 12),
                 Px(12), Px(compact ? 8 : 12), 0);
@@ -1163,7 +1389,9 @@ public sealed class MainForm : Form
                 btn.Invalidate();
             }
             _sidebarBottom.Padding = new Padding(Px(compact ? 8 : 16),
-                Px(8), Px(compact ? 8 : 16), Px(16));
+                Px(ClientSize.Height / scale < 760 ? 2 : 8),
+                Px(compact ? 8 : 16),
+                Px(ClientSize.Height / scale < 760 ? 6 : 16));
             _sidebarBottom.Height = Px(fit.BottomHeight);
             _stopButton.Height = Px(fit.StopHeight);
             _reenableButton.Height = Px(fit.ReenableHeight);
@@ -1212,6 +1440,7 @@ public sealed class MainForm : Form
             _threadSignature = "";
             _careSolvedSignature = "";
             _closedAppsSignature = "\0";
+            _sidebarChatsSignature = "";
             // Content pages ko nayi padding/width par fit karo.
             foreach (var page in _sections.Values)
                 if (page.Parent == _sectionHost) page.PerformLayout();
@@ -1527,6 +1756,55 @@ public sealed class MainForm : Form
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         stack.Controls.Add(grid);
         return grid;
+    }
+
+    /// <summary>v0.8.0 Muse settings row: bayein naam + chhoti
+    /// tafseel, dayein control, neeche naram line. Har row ka
+    /// control asal kaam karta hai, dead row nahi.</summary>
+    private Panel SettingRow(string title, string detail,
+        Control control, int controlWidth = 0)
+    {
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Theme.CardBg,
+            Margin = new Padding(0, 2, 0, 2),
+            MinimumSize = new Size(0, UiLayout.SettingsRowHeight),
+            Padding = new Padding(0, 8, 0, 8),
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
+        row.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Theme.CardBorder);
+            e.Graphics.DrawLine(pen, 0, row.Height - 1,
+                row.Width, row.Height - 1);
+        };
+        var texts = new TableLayoutPanel
+        {
+            ColumnCount = 1, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Theme.CardBg, Margin = new Padding(0),
+            Dock = DockStyle.Fill,
+        };
+        texts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        texts.Controls.Add(new WrapLabel(title, 11f, bold: true)
+            { Margin = new Padding(0) }, 0, 0);
+        texts.Controls.Add(new WrapLabel(detail, 9.5f, muted: true)
+            { Margin = new Padding(0) }, 0, 1);
+        control.Dock = controlWidth > 0
+            ? DockStyle.Right : DockStyle.Fill;
+        if (controlWidth > 0) control.Width = controlWidth;
+        control.Margin = new Padding(16, 4, 0, 4);
+        row.Controls.Add(texts, 0, 0);
+        row.Controls.Add(control, 1, 0);
+        // _formRows mein NAHI: label texts ke andar hai, reflow
+        // use bahar kheench dega. Percent columns khud responsive
+        // hain, tang screen par bhi kata nahi.
+        return row;
     }
 
     /// <summary>Label bayein, control dayein — saaf form row.
@@ -4331,6 +4609,33 @@ public sealed class MainForm : Form
         _chatsList.SelectedIndexChanged -= ChatsSelectionChanged;
         _chatsList.SelectedIndexChanged += ChatsSelectionChanged;
         Row(card, _chatsList);
+        var renameChat = Primary("Chat Ka Naam Badlo",
+            variant: "secondary", icon: "edit");
+        renameChat.Click += (_, _) =>
+        {
+            var id = CurrentChatId();
+            if (id is not null) RenameChatDialog(id);
+        };
+        var archiveChat = Primary("Chat Archive Karo",
+            variant: "secondary", icon: "folder");
+        archiveChat.Click += (_, _) =>
+        {
+            var id = CurrentChatId();
+            if (id is null) return;
+            try
+            {
+                _host.Shell.ArchiveChat(id);
+                if (_selectedChatId == id) _selectedChatId = null;
+                _sidebarChatsSignature = "";
+                _threadSignature = "";
+                RefreshUi();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "PC Agent Chat");
+            }
+        };
+        Row(card, ButtonRow(renameChat, archiveChat));
         Row(card, FieldLabel("Goals (progress):"));
         Theme.StyleList(_goalsList, 110);
         Row(card, _goalsList);
@@ -4359,12 +4664,26 @@ public sealed class MainForm : Form
     private void BuildSettings()
     {
         var (_, stack) = NewSection("settings");
+        // v0.8.0 Muse-jaisi settings: har setting ek saaf row
+        // (naam + tafseel bayein, control dayein), group cards.
         var conn = Card(stack, "Connection",
             "Muse se rabta isi relay se hota hai", "wifi");
         Theme.StyleTextBox(_relayUrlBox);
         _relayUrlBox.Text = _host.Settings.RelayUrl;
         _relayUrlBox.PlaceholderText = "https://...workers.dev";
-        Row(conn, FormRow("Relay URL", _relayUrlBox));
+        Row(conn, SettingRow("Relay URL",
+            "PC Agent ka rabta isi address se hota hai",
+            _relayUrlBox));
+        var goPairing = Primary("Pairing Kholo",
+            variant: "secondary", icon: "pairing");
+        goPairing.Click += (_, _) => ShowSection("pairing");
+        Row(conn, SettingRow("Pairing",
+            "Sirf aap ka Muse is PC se jurega", goPairing, 220));
+        var goLogin = Primary("Login Kholo",
+            variant: "secondary", icon: "login");
+        goLogin.Click += (_, _) => ShowSection("login");
+        Row(conn, SettingRow("Gmail Login",
+            "Kaam login ke baad shuru hota hai", goLogin, 220));
 
         var perm = Card(stack, "Permission",
             "Sensitive kaam par hamesha pehle approval hoga",
@@ -4377,55 +4696,84 @@ public sealed class MainForm : Form
         _permissionMode.SelectedIndex =
             _host.Settings.NormalizedPermissionMode == "normal" ? 1 : 0;
         Theme.StyleCombo(_permissionMode);
-        Row(perm, FormRow("Permission mode", _permissionMode));
+        Row(perm, SettingRow("Permission mode",
+            "Sensitive kaam approval ke baghair nahi hoga",
+            _permissionMode));
+        var goIjazat = Primary("Ijazat Kholo",
+            variant: "secondary", icon: "ijazat");
+        goIjazat.Click += (_, _) => ShowSection("ijazat");
+        Row(perm, SettingRow("Kaam ki ijazat",
+            "Kaun sa kaam agent kar sakti hai — aap ki marzi",
+            goIjazat, 220));
+        var goConnectors = Primary("Connectors Kholo",
+            variant: "secondary", icon: "plug");
+        goConnectors.Click += (_, _) => ShowSection("connectors");
+        Row(perm, SettingRow("Connectors",
+            "Har channel ke apne connectors alag", goConnectors, 220));
 
-        var startup = Card(stack, "Startup",
-            "PC on hote hi agent tayyar milega", "power", Theme.SuccessBg);
-        _startWithWindows.Text = "Windows ke saath khud start ho";
+        var general = Card(stack, "General",
+            "Rozana istemal ki settings", "settings");
+        _startWithWindows.Text = "";
         _startWithWindows.Checked = _host.Settings.StartWithWindows;
-        Row(startup, _startWithWindows);
-
-        // v0.7.1 floating assistant on/off (Facebook chat-head
-        // jaisa gol button). Toggle foran asar karta hai.
-        var floating = Card(stack, "Floating Assistant",
-            "Gol button screen ke konay par hamesha upar — click " +
-            "par chhoti chat panel, drag se jagah badlein, " +
-            "right-click par menu", "chats");
-        _floatingAssistant.Text =
-            "Screen par gol assistant dikhao";
+        _startWithWindows.Width = 64;
+        Row(general, SettingRow("Windows ke saath start",
+            "PC on hote hi agent tayyar milega",
+            _startWithWindows, 64));
+        _floatingAssistant.Text = "";
         _floatingAssistant.Checked =
             _host.Settings.FloatingAssistantEnabled;
+        _floatingAssistant.Width = 64;
         _floatingAssistant.CheckedChanged -=
             FloatingAssistantToggleChanged;
         _floatingAssistant.CheckedChanged +=
             FloatingAssistantToggleChanged;
-        Row(floating, _floatingAssistant);
+        Row(general, SettingRow("Floating Assistant",
+            "Gol button screen ke konay par hamesha upar",
+            _floatingAssistant, 64));
+        var goKhyal = Primary("Khyal Kholo",
+            variant: "secondary", icon: "khyal");
+        goKhyal.Click += (_, _) => ShowSection("khyal");
+        Row(general, SettingRow("PC ka khyal",
+            "Halat, backup aur rozana report", goKhyal, 220));
 
-        // v0.7.5 Editing Mode: on/off, load ki hadd, mehfooz list.
         var editing = Card(stack, "Editing Mode",
-            "Editing ke doran load zyada ho to sirf neeche wali " +
-            "mehfooz background cheezein band hongi. System, " +
-            "browser, document aur chat kabhi band nahi hongay",
+            "Editing ke doran load zyada ho to sirf mehfooz " +
+            "background cheezein band hongi. System, browser, " +
+            "document aur chat kabhi band nahi hongay",
             "health", Theme.SuccessBg);
-        _editingMode.Text =
-            "Editing ke doran be-fazool cheezein band karo";
+        _editingMode.Text = "";
         _editingMode.Checked = _host.Settings.EditingModeEnabled;
-        Row(editing, _editingMode);
+        _editingMode.Width = 64;
+        Row(editing, SettingRow("Be-fazool cheezein band karo",
+            "Editing ke doran load zyada pare to",
+            _editingMode, 64));
         _editingThreshold.Minimum = 50;
         _editingThreshold.Maximum = 98;
         _editingThreshold.Value = (decimal)Math.Clamp(
             _host.Settings.EditingModeThresholdPercent, 50, 98);
-        Row(editing, FormRow("Load ki hadd % (is se zyada ho to)",
-            _editingThreshold));
+        Row(editing, SettingRow("Load ki hadd %",
+            "Is se zyada load ho to band karna shuru hoga",
+            _editingThreshold, 140));
         Theme.StyleTextBox(_editingSafeApps);
         _editingSafeApps.Multiline = true;
         _editingSafeApps.Height = 110;
         _editingSafeApps.ScrollBars = ScrollBars.Vertical;
         _editingSafeApps.Text = string.Join(Environment.NewLine,
             _host.Settings.EditingModeSafeApps);
-        Row(editing, FormRow(
-            "Mehfooz list (har line mein ek process naam)",
+        Row(editing, SettingRow("Mehfooz list",
+            "Har line mein ek process naam — sirf yahi band hongay",
             _editingSafeApps));
+
+        var about = Card(stack, "About",
+            "PC Agent ki maloomat", "info");
+        var checkUpdate = Primary("Update Check Karo",
+            variant: "secondary", icon: "update");
+        checkUpdate.Click += async (_, _) =>
+            await CheckUpdateAsync();
+        Row(about, SettingRow(
+            $"PC Agent v{AppVersion.Current}",
+            "Kharcha: 0 — koi token ya subscription nahi",
+            checkUpdate, 220));
 
         var save = Primary("Settings Save Karo", icon: "save");
         save.Height = 54;
@@ -4815,6 +5163,8 @@ public sealed class MainForm : Form
         // Floating assistant ki halat bhi har refresh par taza
         // (STOP laal nishan / login hint foran badle).
         try { _floating?.RefreshState(); } catch { }
+        // Sidebar chats list hamesha taza (signature guard andar).
+        RefreshSidebarChats();
         SetEnabled(_stopButton, !stopped);
         SetEnabled(_reenableButton, stopped);
         if (_tray is not null)
@@ -5084,6 +5434,59 @@ public sealed class MainForm : Form
             var bubble = new ChatBubble(m.Role, m.Text, time);
             bubble.FitWidth(width);
             _threadHost.Controls.Add(bubble);
+            // Muse jaisay message button: Copy har message par,
+            // Edit sirf apne (user) message par — edit composer
+            // mein wapas lata hai, purana message history mein
+            // rehta hai (jhoota badlao nahi).
+            var actions = new BufferedFlowLayoutPanel
+            {
+                FlowDirection = UiLayout.BubbleOnRight(m.Role)
+                    ? FlowDirection.RightToLeft
+                    : FlowDirection.LeftToRight,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Theme.ContentBg,
+                Width = width,
+                Margin = new Padding(0, 0, 0, 8),
+            };
+            var copy = new RoundedButton
+            {
+                Text = "Copy", Variant = "ghost", Radius = 10,
+                Height = UiLayout.MessageActionHeight, Width = 84,
+                Font = Theme.Font(9.5f, FontStyle.Bold),
+                Margin = new Padding(2, 0, 2, 0),
+            };
+            var textCopy = m.Text;
+            copy.Click += (_, _) =>
+            {
+                try
+                {
+                    Clipboard.SetText(textCopy);
+                    copy.Text = "Copy ho gaya";
+                }
+                catch { copy.Text = "Copy nahi hua"; }
+            };
+            actions.Controls.Add(copy);
+            if (UiLayout.BubbleOnRight(m.Role))
+            {
+                var edit = new RoundedButton
+                {
+                    Text = "Edit", Variant = "ghost", Radius = 10,
+                    Height = UiLayout.MessageActionHeight, Width = 76,
+                    Font = Theme.Font(9.5f, FontStyle.Bold),
+                    Margin = new Padding(2, 0, 2, 0),
+                };
+                edit.Click += (_, _) =>
+                {
+                    _composerBox.Text = textCopy;
+                    _composerBox.Focus();
+                    _composerBox.SelectionStart =
+                        _composerBox.Text.Length;
+                };
+                actions.Controls.Add(edit);
+            }
+            _threadHost.Controls.Add(actions);
         }
         _threadHost.ResumeLayout();
         if (_threadHost.Controls.Count > 0)

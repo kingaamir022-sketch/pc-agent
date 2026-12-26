@@ -339,6 +339,20 @@ internal static class Icons
                 Dot(10, 15.2f, 1.3f);
                 Line(10, 13.4f, 10, 7);
                 break;
+            case "edit": // pencil
+                Lines((4, 16), (5, 12.5f), (13.5f, 4), (16, 6.5f),
+                    (7.5f, 15), (4, 16));
+                Line(12, 5.5f, 14.5f, 8);
+                break;
+            case "search": // magnifier
+                Circle(8.8f, 8.8f, 5.2f);
+                Line(12.8f, 12.8f, 17, 17);
+                break;
+            case "update": // circular arrow
+                Lines((15.5f, 6), (15.5f, 10), (11.5f, 10));
+                Lines((15, 10), (13, 14), (9, 16.5f), (5, 14.5f),
+                    (4.5f, 10), (7, 6), (11, 4.8f), (15.5f, 6));
+                break;
             default:
                 Circle(10, 10, 6);
                 break;
