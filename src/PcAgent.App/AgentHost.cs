@@ -56,6 +56,13 @@ public sealed class AgentHost : IDisposable
     /// proactive/approvals). Brain stays in Muse via relay.</summary>
     public ShellManager Shell { get; }
     private readonly CancellationTokenSource _healthLoopCts = new();
+    /// <summary>v0.7.5 live health history (Home strip + graph).</summary>
+    public LiveHealthHistory LiveHistory { get; } = new();
+    /// <summary>Editing Mode ki aakhri halat saade alfaaz mein
+    /// (Home par saaf dikhti hai: kya band kiya, kyun).</summary>
+    public string EditingModeStatus { get; private set; } =
+        "Editing Mode tayyar hai.";
+    public event Action? LiveHealthChanged;
     private Task? _careTickTask;
     /// <summary>Last login status line for the UI (password kabhi nahi).</summary>
     public string LoginStatusText { get; private set; } =
@@ -333,6 +340,7 @@ public sealed class AgentHost : IDisposable
         }
         try { StateChanged?.Invoke(); } catch { }
         _ = HealthLoopAsync(_healthLoopCts.Token);
+        _ = LiveHealthLoopAsync(_healthLoopCts.Token);
         // Khyal guardian foran pehla tick: check/backup/report jo
         // due hai woh shuru ho jaye (STOP par TickAsync khud rukta hai).
         _careTickTask = CareTickGuardedAsync(_healthLoopCts.Token);
@@ -856,6 +864,161 @@ public sealed class AgentHost : IDisposable
         foreach (var (info, reason) in await Os.FindSuspiciousProcessesAsync(
                      CancellationToken.None))
             Security.SuspiciousProcess(info, reason);
+    }
+
+
+    /// <summary>v0.7.5: har 3 second live sample, Home strip update,
+    /// Editing Mode faisla. STOP par kuch band/on nahi hota (sirf
+    /// halat dikhti hai). Har band/on action log hota hai.</summary>
+    private async Task LiveHealthLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var sample = await Os.LiveHealthAsync(ct);
+                LiveHistory.Add(sample);
+                if (!Stop.IsStopped)
+                    await EditingModeTickAsync(sample, ct);
+                try { LiveHealthChanged?.Invoke(); } catch { }
+            }
+            catch (OperationCanceledException) { return; }
+            catch { /* ek sample fail ho to loop na ruke */ }
+            try
+            {
+                await Task.Delay(
+                    TimeSpan.FromSeconds(LiveHealth.SampleSeconds),
+                    ct);
+            }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    private async Task EditingModeTickAsync(
+        LiveHealthSample sample, CancellationToken ct)
+    {
+        var threshold = Settings.EditingModeThresholdPercent;
+        var plan = EditingMode.Decide(
+            Settings.EditingModeEnabled, sample,
+            LiveHistory.ConsecutiveHigh(threshold), threshold,
+            sample.EditingRunning &&
+                sample.PeakLoadPercent >= threshold
+                ? await Os.RunningAppsAsync(ct)
+                : new List<RunningAppInfo>(),
+            Settings.EditingModeSafeApps,
+            Settings.EditingModeClosedApps.Count);
+        if (plan.Close.Count > 0)
+        {
+            var closedNames = new List<string>();
+            foreach (var app in plan.Close)
+            {
+                if (Settings.EditingModeClosedApps.Any(a =>
+                        string.Equals(a.Name, app.Name,
+                            StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                try
+                {
+                    await Os.CloseAppAsync(app.Pid, ct);
+                    Settings.EditingModeClosedApps.Add(
+                        new EditingClosedApp
+                        {
+                            Name = app.Name,
+                            ExePath = app.ExePath,
+                            ClosedAtUtc =
+                                DateTimeOffset.UtcNow.ToString("o"),
+                            Reason = plan.ReasonUrdu,
+                        });
+                    closedNames.Add(app.Name);
+                    ActivityLog.Append(
+                        Guid.NewGuid().ToString("N"),
+                        "editing.close", true, null, 0,
+                        category: "editing_mode", origin: "local",
+                        label: app.Name + " band kiya (load zyada)");
+                }
+                catch (Exception ex)
+                {
+                    ActivityLog.Append(
+                        Guid.NewGuid().ToString("N"),
+                        "editing.close", false, "os_error", 0,
+                        category: "editing_mode", origin: "local",
+                        label: app.Name + " band nahi hua: " +
+                            ex.Message);
+                }
+            }
+            if (closedNames.Count > 0)
+            {
+                SaveSettings();
+                EditingModeStatus = plan.ReasonUrdu + " Band: " +
+                    string.Join(", ", closedNames) +
+                    ". Load normal ya editing khatam honay par " +
+                    "wapas on kar dunga.";
+            }
+        }
+        else if (plan.RestartClosed &&
+                 Settings.EditingModeClosedApps.Count > 0)
+        {
+            await RestartClosedAppsAsync(plan.ReasonUrdu, ct);
+        }
+        else if (Settings.EditingModeClosedApps.Count > 0)
+        {
+            EditingModeStatus = "Band ki hui cheezein: " +
+                string.Join(", ",
+                    Settings.EditingModeClosedApps.Select(a =>
+                        a.Name)) +
+                " — load normal ya editing khatam honay par " +
+                "wapas on hongi.";
+        }
+        else if (sample.EditingRunning)
+        {
+            EditingModeStatus =
+                $"Editing chal rahi hai ({sample.EditingApp}), " +
+                $"load {sample.PeakLoadPercent:0}% — " +
+                LiveHealth.LoadLevelUrdu(LiveHealth.LoadLevel(
+                    sample.PeakLoadPercent, threshold)) + ".";
+        }
+        else
+        {
+            EditingModeStatus = Settings.EditingModeEnabled
+                ? "Editing Mode tayyar hai. Editing ke doran load " +
+                  $"{threshold:0}% se zyada ho to be-fazool " +
+                  "background cheezein band kar dunga."
+                : "Editing Mode band hai (Settings se on karein).";
+        }
+    }
+
+    /// <summary>Band ki hui cheezein wapas on karo (zarurat par /
+    /// kaam khatam par / Home button se).</summary>
+    public async Task<string> RestartClosedAppsAsync(
+        string reason, CancellationToken ct = default)
+    {
+        var names = new List<string>();
+        foreach (var app in Settings.EditingModeClosedApps.ToList())
+        {
+            try
+            {
+                await Os.StartAppAsync(app.ExePath, ct);
+                names.Add(app.Name);
+                Settings.EditingModeClosedApps.Remove(app);
+                ActivityLog.Append(Guid.NewGuid().ToString("N"),
+                    "editing.restart", true, null, 0,
+                    category: "editing_mode", origin: "local",
+                    label: app.Name + " wapas on kiya");
+            }
+            catch (Exception ex)
+            {
+                ActivityLog.Append(Guid.NewGuid().ToString("N"),
+                    "editing.restart", false, "os_error", 0,
+                    category: "editing_mode", origin: "local",
+                    label: app.Name + " wapas on nahi hua: " +
+                        ex.Message);
+            }
+        }
+        SaveSettings();
+        EditingModeStatus = names.Count > 0
+            ? reason + " Wapas on: " + string.Join(", ", names) + "."
+            : reason;
+        try { LiveHealthChanged?.Invoke(); } catch { }
+        return EditingModeStatus;
     }
 
     public void Dispose()

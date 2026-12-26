@@ -164,6 +164,9 @@ public sealed class CommandDispatcher
                     return Task.FromResult<string?>(result.ZipPath);
                 },
                 ShutdownAsync = ct => opt.Os.PowerAsync("shutdown", ct),
+                ScheduleWakeAsync = (plan, ct) =>
+                    opt.Os.ScheduleWakeAsync(plan, ct),
+                HibernateAsync = ct => opt.Os.HibernateAsync(ct),
             },
         });
     }

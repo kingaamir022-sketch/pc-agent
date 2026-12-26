@@ -102,4 +102,24 @@ public interface IOsLayer
     /// (nayi/badli files; destination se kuch delete nahi hota).</summary>
     Task<(bool Ok, string Detail, int Files, long Bytes)> RunCareBackupAsync(
         CareBackupConfig config, CancellationToken ct);
+    /// <summary>v0.7.5 live health sample (Task Manager Performance
+    /// jaisa): CPU/RAM/disk free/GPU/temperature jo mile, editing
+    /// app chal raha hai ya nahi. Na mile to field null.</summary>
+    Task<LiveHealthSample> LiveHealthAsync(CancellationToken ct);
+    /// <summary>Chalte processes naam/path/window title ke saath
+    /// (Editing Mode planner ke liye).</summary>
+    Task<List<RunningAppInfo>> RunningAppsAsync(CancellationToken ct);
+    /// <summary>Ek mehfooz background process band karo (planner
+    /// pehle hi check kar chuka hota hai).</summary>
+    Task CloseAppAsync(int pid, CancellationToken ct);
+    /// <summary>Band ki hui cheez wapas on karo (exe path se).</summary>
+    Task StartAppAsync(string exePath, CancellationToken ct);
+    /// <summary>v0.7.6 wake schedule: Windows wake timer lagao
+    /// (hibernate/sleep se jagata hai). Full shutdown se BIOS
+    /// RTC/Wake-on-AC chahiye — na lage to saaf note.</summary>
+    Task<WakeScheduleResult> ScheduleWakeAsync(
+        WakePlan plan, CancellationToken ct);
+    /// <summary>Hibernate karo (wake timer ke liye). False =
+    /// available nahi, phir shutdown hoga.</summary>
+    Task<bool> HibernateAsync(CancellationToken ct);
 }

@@ -69,6 +69,22 @@ public static class UiLayout
     public const int InputHeight = 44;
     public const int CardHeaderIconTile = 40;
     public const int StatusTileHeight = 96;
+    // v0.7.6 live health best design: har cheez (CPU/RAM/Disk/GPU/
+    // Temperature) ka apna gol card — bara number, chhota graph,
+    // naram rang sirf halat par. Ek laal line + uljha graph khatam.
+    public const int LiveMetricCardHeight = 176;
+    public const int LiveMetricCardRadius = 16;
+    public const int LiveMetricGap = 12;
+    public const int LiveMetricValuePt = 24;
+    public const int ClosedAppRowHeight = 64;
+
+    /// <summary>Live metric cards kitne column mein: bari screen
+    /// par paanchon ek row, darmiyani par 3+2, tang par 2, bohat
+    /// tang par 1 — kata/overlap kabhi nahi.</summary>
+    public static int LiveMetricColumns(int stackLogical) =>
+        stackLogical >= 940 ? 5
+        : stackLogical >= 640 ? 3
+        : stackLogical >= 420 ? 2 : 1;
     public const int StatusTileColumns = 4;
     public const int NumberInputWidth = 140;
     public const int SaveButtonWidth = 260;

@@ -217,6 +217,42 @@ public sealed class AgentSettings
     /// complete/export before a non-emergency health shutdown.</summary>
     [JsonPropertyName("healthVideoCompletionWaitMinutes")]
     public int HealthVideoCompletionWaitMinutes { get; set; } = 30;
+    /// <summary>v0.7.6 wake schedule: battery/garmi ki wajah se
+    /// mehfooz band honay se pehle on honay ka schedule lag jaye.
+    /// Wake timer hibernate/sleep se jagata hai; full shutdown se
+    /// sirf BIOS RTC/Wake-on-AC jagata hai — jahan ijazat na ho
+    /// wahan saaf note, jhoota dawa nahi.</summary>
+    [JsonPropertyName("healthWakeScheduleEnabled")]
+    public bool HealthWakeScheduleEnabled { get; set; } = true;
+    /// <summary>Garam honay par band hua to kitne minute baad
+    /// thanda samajh kar on honay ka schedule (15..240).</summary>
+    [JsonPropertyName("healthHeatCooldownMinutes")]
+    public int HealthHeatCooldownMinutes { get; set; } = 30;
+    /// <summary>Battery par band hua to kitne minute baad wake
+    /// check schedule (charger lag jaye to BIOS Wake-on-AC se
+    /// foran on; warna is waqt wake koshish) (10..240).</summary>
+    [JsonPropertyName("healthBatteryWakeCheckMinutes")]
+    public int HealthBatteryWakeCheckMinutes { get; set; } = 30;
+
+    // ---- v0.7.5 live health + Editing Mode (sirf app se badalta hai) ----
+    /// <summary>Editing ke doran load zyada ho to mehfooz background
+    /// updaters/helpers band, load normal/editing khatam par wapas
+    /// on. Default ON (user order 2026-12-26).</summary>
+    [JsonPropertyName("editingModeEnabled")]
+    public bool EditingModeEnabled { get; set; } = true;
+    /// <summary>Kitne % load par band karna shuru ho (50..98).</summary>
+    [JsonPropertyName("editingModeThresholdPercent")]
+    public double EditingModeThresholdPercent { get; set; } = 85;
+    /// <summary>User ki editable mehfooz list (process naam).
+    /// NeverClose wali cheez is mein ho bhi to band nahi hoti.</summary>
+    [JsonPropertyName("editingModeSafeApps")]
+    public List<string> EditingModeSafeApps { get; set; } =
+        EditingMode.DefaultSafeApps.ToList();
+    /// <summary>Band ki hui cheezein jo wapas on karni hain —
+    /// app band/crash ho jaye to bhi yaad rahe.</summary>
+    [JsonPropertyName("editingModeClosedApps")]
+    public List<EditingClosedApp> EditingModeClosedApps { get; set; } =
+        new();
 
     public string NormalizedPermissionMode =>
         string.Equals(PermissionMode, "normal", StringComparison.OrdinalIgnoreCase) ? "normal" : "ask";
@@ -307,6 +343,20 @@ public sealed class AgentSettings
             Math.Clamp(HealthBatteryCriticalPercent, 1, 30);
         HealthVideoCompletionWaitMinutes =
             Math.Clamp(HealthVideoCompletionWaitMinutes, 0, 240);
+        HealthHeatCooldownMinutes =
+            Math.Clamp(HealthHeatCooldownMinutes, 15, 240);
+        HealthBatteryWakeCheckMinutes =
+            Math.Clamp(HealthBatteryWakeCheckMinutes, 10, 240);
+        if (!double.IsFinite(EditingModeThresholdPercent))
+            EditingModeThresholdPercent = 85;
+        EditingModeThresholdPercent =
+            Math.Clamp(EditingModeThresholdPercent, 50, 98);
+        EditingModeSafeApps =
+            EditingMode.CleanSafeApps(EditingModeSafeApps);
+        EditingModeClosedApps = (EditingModeClosedApps ?? new())
+            .Where(a => a is not null &&
+                !string.IsNullOrWhiteSpace(a.Name))
+            .Take(50).ToList();
     }
 
     public static AgentSettings Load(string path)

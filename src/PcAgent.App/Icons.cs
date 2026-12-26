@@ -303,6 +303,42 @@ internal static class Icons
                 Line(10, 15, 10, 17.5f);
                 Line(7, 17.5f, 13, 17.5f);
                 break;
+            case "cpu": // chip + pins (v0.7.6 live cards)
+                RoundRect(5.5f, 5.5f, 9, 9, 1.6f);
+                Rect(8.2f, 8.2f, 3.6f, 3.6f);
+                Line(8, 2.8f, 8, 5.5f); Line(12, 2.8f, 12, 5.5f);
+                Line(8, 14.5f, 8, 17.2f); Line(12, 14.5f, 12, 17.2f);
+                Line(2.8f, 8, 5.5f, 8); Line(2.8f, 12, 5.5f, 12);
+                Line(14.5f, 8, 17.2f, 8); Line(14.5f, 12, 17.2f, 12);
+                break;
+            case "ram": // memory stick + chips
+                RoundRect(2.8f, 6.5f, 14.4f, 7, 1.4f);
+                Line(6.2f, 6.5f, 6.2f, 13.5f);
+                Line(10, 6.5f, 10, 13.5f);
+                Line(13.8f, 6.5f, 13.8f, 13.5f);
+                Line(5, 16.2f, 5, 13.5f); Line(10, 16.2f, 10, 13.5f);
+                Line(15, 16.2f, 15, 13.5f);
+                break;
+            case "disk": // drive circle + hub
+                Circle(10, 10, 6.8f);
+                Circle(10, 10, 2.2f);
+                Dot(10, 10, 0.8f);
+                Line(14.8f, 5.2f, 12.2f, 7.8f);
+                break;
+            case "gpu": // card + fan
+                RoundRect(2.8f, 5.8f, 14.4f, 8.4f, 1.6f);
+                Circle(8.2f, 10, 2.7f);
+                Dot(8.2f, 10, 0.8f);
+                Line(13.6f, 8.4f, 15.4f, 8.4f);
+                Line(13.6f, 11.6f, 15.4f, 11.6f);
+                Line(5, 16.6f, 5, 14.2f); Line(9, 16.6f, 9, 14.2f);
+                break;
+            case "temp": // thermometer
+                RoundRect(8.2f, 2.8f, 3.6f, 10.4f, 1.8f);
+                Circle(10, 15.2f, 2.9f);
+                Dot(10, 15.2f, 1.3f);
+                Line(10, 13.4f, 10, 7);
+                break;
             default:
                 Circle(10, 10, 6);
                 break;

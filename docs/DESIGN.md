@@ -624,3 +624,54 @@ voice+clips CapCut mein set.
   duration voice ke barabar verify.
 - **Preview**: `docs/mockups/voice-v074.png`
   (`docs/make-voice-v074-mockup.py`).
+
+## v0.7.5 live health + Editing Mode
+
+- **Home live strip**: hero ke baad "PC ki live halat" card —
+  CPU/RAM/disk khali/GPU/temperature har 3 second, CPU/RAM/GPU
+  sparkline graph, load level par rang (normal hara, dhyan
+  peela, zyada laal). Sensor na mile to "—/maloom nahi".
+- **Editing Mode halat** usi card mein saade alfaaz mein (kya
+  band kiya, kyun, kab wapas on hoga) + "Band ki hui cheezein
+  wapas on karo" button.
+- **Settings**: Editing Mode card — on/off toggle, load ki
+  hadd % (50–98), mehfooz list (har line ek process naam;
+  NeverClose entries save par saaf ho jati hain).
+- **Core `LiveHealth.cs`**: sample/history/sparkline/load
+  level + `EditingMode` planner (mehfooz list, NeverClose,
+  khuli window rok, lagaataar load, editing khatam/load
+  normal par restart). Windows layer: Win32 CPU/RAM/disk,
+  PDH GPU, WMI temperature 60s cache.
+- **Preview**: `docs/mockups/health-v075.png`
+  (`docs/make-health-v075-mockup.py`).
+
+## v0.7.6 live health best design
+
+- User ne v0.7.5 preview ko "ajeeb" kaha (ek laal line, uljha
+  graph) — Home live health dobara best design mein: **har
+  cheez ka apna gol card** (CPU/RAM/Disk khali/GPU/Temperature),
+  icon tile + naam + halat dot, **bara number**, tafseel, aur
+  har card mein **apna chhota graph** (naram bhara + saaf line).
+- Rang sirf usi card ki halat par (`LiveHealth.MetricState`:
+  normal hara, dhyan peela, zyada laal, maloom nahi gray);
+  number hamesha ink. Disk khali kam / temperature zyada apne
+  hisaab se warn/bad.
+- Cards ki tartib responsive (`UiLayout.LiveMetricColumns`):
+  bari screen paanchon ek row, darmiyani 3+2, tang 2, bohat
+  tang 1 — 150% scaling par kuch kata/overlap nahi.
+- Editing Mode band ki hui cheezein text blob ki jagah **saaf
+  rows** (`ClosedAppRow`): pause icon, naam, wajah, "band hai"
+  chip; sirf tabdeeli par dobara banti hain.
+- Preview: `docs/mockups/health-v076.png`
+  (`docs/make-health-v076-mockup.py`).
+
+- **Wake schedule (v0.7.6, user order)**: battery khatam +
+  charger nahi, ya CPU had se zyada garam = sirf tab zyada
+  khatra, mehfooz band. Band honay se **pehle** wake schedule:
+  battery par wake-check timer + charger lagte hi on ke liye
+  BIOS Wake-on-AC note; garmi par cooldown (default 30 minute)
+  ke baad wake timer. Wake set ho to **hibernate** (timer isi
+  se jagata hai), warna shutdown + saaf BIOS RTC note —
+  jhoota dawa nahi. Checkpoint pehle, resume wahin step se,
+  done steps repeat nahi. Wake halat health doc/status/boot
+  payload mein save.

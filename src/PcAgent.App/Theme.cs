@@ -930,6 +930,247 @@ internal sealed class StatusTile : Panel
     }
 }
 
+
+/// <summary>v0.7.6 live metric card (Home): har cheez ka apna gol
+/// card — upar icon tile + naam + halat dot, darmiyan bara number,
+/// neeche tafseel aur apna chhota graph (naram bhara hua). Rang
+/// sirf halat par: normal hara, dhyan peela, zyada laal, maloom
+/// nahi gray. Ek laal line + uljha graph (v0.7.5) khatam.</summary>
+internal sealed class LiveMetricCard : Panel
+{
+    public string IconKind { get; set; } = "health";
+    public string MetricLabel { get; set; } = "";
+    public string Value { get; set; } = "—";
+    public string Detail { get; set; } = "";
+    /// <summary>ok | warn | bad | unknown</summary>
+    public string State { get; set; } = "unknown";
+    private List<double> _points = new();
+
+    public LiveMetricCard()
+    {
+        Height = UiLayout.LiveMetricCardHeight;
+        BackColor = Theme.CardBg;
+        Margin = new Padding(0, 0, UiLayout.LiveMetricGap,
+            UiLayout.LiveMetricGap);
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.UserPaint | ControlStyles.ResizeRedraw |
+            ControlStyles.Opaque, true);
+    }
+
+    public void Set(string value, string detail, string state,
+        IEnumerable<double> points)
+    {
+        var next = points.ToList();
+        if (value == Value && detail == Detail &&
+            state == State && next.SequenceEqual(_points)) return;
+        Value = value; Detail = detail; State = state;
+        _points = next;
+        Invalidate();
+    }
+
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+            Math.Max(Height,
+                Theme.Px(this, UiLayout.LiveMetricCardHeight)));
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Erase(g, this);
+        var sc = DeviceDpi / 96f;
+        int Px(double v) => (int)Math.Round(v * sc);
+        var (tileBg, ink) = State switch
+        {
+            "ok" => (Theme.SuccessBg, Theme.Success),
+            "warn" => (Theme.AmberBg, Theme.Amber),
+            "bad" => (Theme.DangerBg, Theme.Danger),
+            _ => (Theme.SlateBg, Theme.Muted),
+        };
+        // Gol card, naram border, halka saaya.
+        var shadow = new Rectangle(0, Px(3), Width - Px(2),
+            Height - Px(5));
+        using (var sp = Theme.Rounded(shadow,
+                   UiLayout.LiveMetricCardRadius))
+        using (var sb = new SolidBrush(
+                   Color.FromArgb(14, 31, 30, 27)))
+            g.FillPath(sb, sp);
+        var rect = new Rectangle(0, 0, Width - Px(2),
+            Height - Px(6));
+        using (var path = Theme.Rounded(rect,
+                   UiLayout.LiveMetricCardRadius))
+        {
+            using (var brush = new SolidBrush(Theme.CardBg))
+                g.FillPath(brush, path);
+            using var pen = new Pen(Theme.CardBorder);
+            g.DrawPath(pen, path);
+        }
+        var pad = Px(16);
+        // Upar: icon tile + naam + halat dot.
+        var tile = new Rectangle(pad, Px(14), Px(34), Px(34));
+        using (var tp = Theme.Rounded(tile, Px(10)))
+        using (var tb = new SolidBrush(tileBg)) g.FillPath(tb, tp);
+        Icons.Draw(g, IconKind,
+            new RectangleF(pad + Px(7), Px(21), Px(20), Px(20)),
+            ink, 1.8f * sc);
+        TextRenderer.DrawText(g,
+            MetricLabel.ToUpperInvariant(),
+            Theme.Font(8.5f, FontStyle.Bold),
+            new Rectangle(pad + Px(44), Px(14),
+                Math.Max(Px(30), Width - pad - Px(66)), Px(34)),
+            Theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        using (var dot = new SolidBrush(ink))
+            g.FillEllipse(dot, Width - pad - Px(10), Px(26),
+                Px(9), Px(9));
+        // Bara number (ink — rang sirf dot/graph par).
+        TextRenderer.DrawText(g, Value,
+            Theme.Font(UiLayout.LiveMetricValuePt, FontStyle.Bold),
+            new Rectangle(pad, Px(52),
+                Math.Max(Px(40), Width - pad * 2),
+                UiLayout.MinTextHeightPx(
+                    UiLayout.LiveMetricValuePt, sc)),
+            Theme.Ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        // Tafseel ek line, muted.
+        if (Detail.Length > 0)
+            TextRenderer.DrawText(g, Detail, Theme.Font(9f),
+                new Rectangle(pad, Px(52) +
+                    UiLayout.MinTextHeightPx(
+                        UiLayout.LiveMetricValuePt, sc),
+                    Math.Max(Px(40), Width - pad * 2),
+                    UiLayout.MinTextHeightPx(9, sc)),
+                Theme.Muted,
+                TextFormatFlags.Left |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis);
+        // Neeche apna chhota graph: naram bhara + saaf line.
+        var graph = new Rectangle(pad, Height - Px(44),
+            Math.Max(Px(30), Width - pad * 2), Px(30));
+        if (_points.Count >= 2)
+        {
+            var pts = _points.Select((v, i) => new PointF(
+                graph.X + graph.Width * i /
+                    (float)(_points.Count - 1),
+                graph.Bottom - (float)(Math.Clamp(v, 0, 1) *
+                    graph.Height))).ToArray();
+            using (var fill = new GraphicsPath())
+            {
+                fill.AddLines(pts);
+                fill.AddLine(pts[^1].X, graph.Bottom,
+                    pts[0].X, graph.Bottom);
+                fill.CloseFigure();
+                using var fb = new SolidBrush(
+                    Color.FromArgb(36, ink));
+                g.FillPath(fb, fill);
+            }
+            using var linePen = new Pen(ink, 2f * sc)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round,
+            };
+            g.DrawLines(linePen, pts);
+            using var endDot = new SolidBrush(ink);
+            g.FillEllipse(endDot, pts[^1].X - Px(3),
+                pts[^1].Y - Px(3), Px(6), Px(6));
+        }
+        else
+        {
+            // Graph ke liye data aa raha hai: halki dotted line.
+            using var pen = new Pen(Theme.CardBorder, 1.6f * sc)
+            { DashStyle = DashStyle.Dot };
+            g.DrawLine(pen, graph.X, graph.Bottom - Px(4),
+                graph.Right, graph.Bottom - Px(4));
+        }
+    }
+}
+
+/// <summary>v0.7.6 Editing Mode band ki hui cheez ki saaf row:
+/// naram satah, pause icon tile, naam + wajah, dayein "band hai"
+/// chip. Text blob ki jagah khoobsurat rows.</summary>
+internal sealed class ClosedAppRow : Panel
+{
+    public string AppName { get; set; } = "";
+    public string Reason { get; set; } = "";
+
+    public ClosedAppRow()
+    {
+        Height = UiLayout.ClosedAppRowHeight;
+        BackColor = Theme.CardBg;
+        Margin = new Padding(0, 0, 0, 8);
+        Dock = DockStyle.Top;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.UserPaint | ControlStyles.ResizeRedraw |
+            ControlStyles.Opaque, true);
+    }
+
+    public override Size GetPreferredSize(Size proposedSize) =>
+        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+            Math.Max(Height,
+                Theme.Px(this, UiLayout.ClosedAppRowHeight)));
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Erase(g, this);
+        var sc = DeviceDpi / 96f;
+        int Px(double v) => (int)Math.Round(v * sc);
+        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (var path = Theme.Rounded(rect, 14))
+        {
+            using (var brush = new SolidBrush(Theme.SlateBg))
+                g.FillPath(brush, path);
+            using var pen = new Pen(Theme.CardBorder);
+            g.DrawPath(pen, path);
+        }
+        var tile = new Rectangle(Px(12), (Height - Px(34)) / 2,
+            Px(34), Px(34));
+        using (var tp = Theme.Rounded(tile, Px(10)))
+        using (var tb = new SolidBrush(Theme.AmberBg))
+            g.FillPath(tb, tp);
+        Icons.Draw(g, "pause",
+            new RectangleF(Px(19), (Height - Px(20)) / 2f,
+                Px(20), Px(20)), Theme.Amber, 1.8f * sc);
+        var chipText = "band hai";
+        var chipFont = Theme.Font(8.5f, FontStyle.Bold);
+        var chipW = TextRenderer.MeasureText(chipText, chipFont)
+            .Width + Px(26);
+        var chip = new Rectangle(Width - Px(12) - chipW,
+            (Height - Px(26)) / 2, chipW, Px(26));
+        using (var cp = Theme.Rounded(chip, Px(13)))
+        using (var cb = new SolidBrush(Theme.AmberBg))
+            g.FillPath(cb, cp);
+        TextRenderer.DrawText(g, chipText, chipFont, chip,
+            Theme.Amber,
+            TextFormatFlags.HorizontalCenter |
+            TextFormatFlags.VerticalCenter);
+        var textX = Px(58);
+        var textW = Math.Max(Px(40), chip.X - textX - Px(10));
+        TextRenderer.DrawText(g, AppName,
+            Theme.Font(11f, FontStyle.Bold),
+            new Rectangle(textX, Px(6), textW,
+                UiLayout.MinTextHeightPx(11, sc)), Theme.Ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+        if (Reason.Length > 0)
+            TextRenderer.DrawText(g, Reason, Theme.Font(9f),
+                new Rectangle(textX, Px(6) +
+                    UiLayout.MinTextHeightPx(11, sc), textW,
+                    UiLayout.MinTextHeightPx(9, sc)), Theme.Muted,
+                TextFormatFlags.Left |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis);
+    }
+}
+
 /// <summary>Drawn toggle switch (checkbox ki jagah), CheckBox API same.</summary>
 internal sealed class ToggleSwitch : CheckBox
 {

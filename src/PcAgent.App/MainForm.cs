@@ -38,6 +38,30 @@ public sealed class MainForm : Form
     private readonly ToggleSwitch _startWithWindows = new();
     // v0.7.1 floating assistant: gol button + chhoti chat panel.
     private readonly ToggleSwitch _floatingAssistant = new();
+    // v0.7.6 live health best design (Home): har cheez ka apna
+    // gol card + band ki hui cheezon ki saaf rows.
+    private readonly LiveMetricCard _liveCpu = new()
+    { IconKind = "cpu", MetricLabel = "CPU" };
+    private readonly LiveMetricCard _liveRam = new()
+    { IconKind = "ram", MetricLabel = "RAM" };
+    private readonly LiveMetricCard _liveDisk = new()
+    { IconKind = "disk", MetricLabel = "Disk khali" };
+    private readonly LiveMetricCard _liveGpu = new()
+    { IconKind = "gpu", MetricLabel = "GPU" };
+    private readonly LiveMetricCard _liveTemp = new()
+    { IconKind = "temp", MetricLabel = "Temperature" };
+    private readonly WrapLabel _editingModeLabel = new("", 11f);
+    private readonly FlowLayoutPanel _closedAppsHost = new()
+    {
+        FlowDirection = FlowDirection.TopDown,
+        WrapContents = false, AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        BackColor = Theme.CardBg, Dock = DockStyle.Top,
+    };
+    private string _closedAppsSignature = "\0";
+    private readonly ToggleSwitch _editingMode = new();
+    private readonly NumericUpDown _editingThreshold = new();
+    private readonly TextBox _editingSafeApps = new();
     private FloatingAssistantForm? _floating;
     private readonly ComboBox _permissionMode = new();
     private readonly TextBox _relayUrlBox = new();
@@ -372,6 +396,8 @@ public sealed class MainForm : Form
             }
         };
 
+        _host.LiveHealthChanged += () =>
+            SafeBeginInvoke(RefreshLiveHealth);
         _refreshTimer = new System.Windows.Forms.Timer { Interval = 3000 };
         _refreshTimer.Tick += (_, _) =>
             _host.StartupGuard.TryRun(() =>
@@ -1167,6 +1193,8 @@ public sealed class MainForm : Form
                         r.TileColumns),
                     "quick" => UiLayout.ColumnsFor(items.Length,
                         r.QuickColumns),
+                    "live" => UiLayout.LiveMetricColumns(
+                        (int)Math.Round(r.StackPx / scale)),
                     _ => UiLayout.ColumnsFor(items.Length,
                         r.ButtonColumns),
                 };
@@ -1183,6 +1211,7 @@ public sealed class MainForm : Form
             _taskCardsSignature = "";
             _threadSignature = "";
             _careSolvedSignature = "";
+            _closedAppsSignature = "\0";
             // Content pages ko nayi padding/width par fit karo.
             foreach (var page in _sections.Values)
                 if (page.Parent == _sectionHost) page.PerformLayout();
@@ -1875,6 +1904,46 @@ public sealed class MainForm : Form
         goLogin.Click += (_, _) => ShowSection("login");
         Row(banner, goLogin);
 
+        // v0.7.6 live health best design: har cheez ka apna gol
+        // card (bara number + apna chhota graph), rang sirf usi
+        // card ki halat par. Editing Mode band ki list saaf rows.
+        var live = Card(stack, "PC ki live halat",
+            "Har 3 second taaza — editing ke doran load zyada ho " +
+            "to be-fazool background cheezein band, phir wapas on",
+            "health", Theme.SuccessBg);
+        var liveGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top, ColumnCount = 5, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Theme.CardBg,
+        };
+        for (var c = 0; c < 5; c++)
+            liveGrid.ColumnStyles.Add(
+                new ColumnStyle(SizeType.Percent, 20f));
+        var liveCards = new Control[]
+            { _liveCpu, _liveRam, _liveDisk, _liveGpu, _liveTemp };
+        foreach (var card in liveCards)
+        {
+            card.Dock = DockStyle.Fill;
+            liveGrid.Controls.Add(card);
+        }
+        _responsiveGrids.Add((liveGrid, liveCards, 5, "live"));
+        Row(live, liveGrid);
+        Row(live, _editingModeLabel);
+        Row(live, _closedAppsHost);
+        var restartClosed = Primary(
+            "Band ki hui cheezein wapas on karo",
+            variant: "secondary", icon: "refresh");
+        restartClosed.Click += async (_, _) =>
+        {
+            _editingModeLabel.Text = await _host
+                .RestartClosedAppsAsync(
+                    "Aap ne kaha, is liye wapas on kar diya.");
+            RefreshLiveHealth();
+        };
+        Row(live, restartClosed);
+        RefreshLiveHealth();
+
         // v0.7.3 maujooda channel Home par saaf: avatar, naam,
         // counts, aur yahin se channel badalna.
         var homeChannel = Card(stack, "Maujooda channel",
@@ -1992,6 +2061,109 @@ public sealed class MainForm : Form
         checkUpdate.Click += async (_, _) => await CheckUpdateAsync();
         Row(steps, checkUpdate);
     }
+
+
+    /// <summary>v0.7.6 Home live cards taaza karo (har sample
+    /// par): har card apna number/graph/halal rang. Band ki hui
+    /// cheezein saaf rows mein, sirf tabdeeli par dobara banti
+    /// hain (refresh par screen hilti nahi).</summary>
+    private void RefreshLiveHealth()
+    {
+        if (!_sections.ContainsKey("home")) return;
+        var samples = _host.LiveHistory.Snapshot();
+        var sample = samples.LastOrDefault();
+        var threshold =
+            _host.Settings.EditingModeThresholdPercent;
+        List<double> Points(Func<LiveHealthSample, double?> pick,
+            double max = 100) =>
+            samples.Where(s => pick(s).HasValue)
+                .Select(s => Math.Clamp(pick(s)!.Value / max, 0, 1))
+                .ToList();
+        string Pct(double? v) => v is { } x ? $"{x:0}%" : "—";
+        if (sample is null)
+        {
+            foreach (var card in new[]
+                     { _liveCpu, _liveRam, _liveDisk, _liveGpu,
+                       _liveTemp })
+                card.Set("—", "Live halat aa rahi hai...",
+                    "unknown", Array.Empty<double>());
+        }
+        else
+        {
+            _liveCpu.Set(Pct(sample.CpuPercent),
+                sample.EditingRunning
+                    ? "Editing chal rahi hai" : "Processor load",
+                LiveHealth.MetricState("cpu",
+                    sample.CpuPercent, threshold),
+                Points(s => s.CpuPercent));
+            var ramDetail = sample.RamUsedBytes is { } used &&
+                    sample.RamTotalBytes is { } total
+                ? $"{used / 1073741824.0:0.0} / " +
+                  $"{total / 1073741824.0:0.0} GB istemal"
+                : "Memory istemal";
+            _liveRam.Set(Pct(sample.RamUsedPercent), ramDetail,
+                LiveHealth.MetricState("ram",
+                    sample.RamUsedPercent, threshold),
+                Points(s => s.RamUsedPercent));
+            _liveDisk.Set(Pct(sample.DiskFreePercent),
+                "Drive mein khali jagah",
+                LiveHealth.MetricState("disk",
+                    sample.DiskFreePercent, threshold),
+                Points(s => s.DiskFreePercent));
+            _liveGpu.Set(Pct(sample.GpuPercent),
+                sample.GpuPercent.HasValue
+                    ? "Graphics load" : "Sensor maloom nahi",
+                LiveHealth.MetricState("gpu",
+                    sample.GpuPercent, threshold),
+                Points(s => s.GpuPercent));
+            _liveTemp.Set(
+                sample.CpuTempC is { } temp ? $"{temp:0}°C" : "—",
+                sample.CpuTempC.HasValue
+                    ? "Processor garmi" : "Sensor maloom nahi",
+                LiveHealth.MetricState("temp",
+                    sample.CpuTempC, threshold),
+                Points(s => s.CpuTempC, max: 110));
+        }
+        _editingModeLabel.Text = _host.EditingModeStatus;
+        RefreshClosedAppRows();
+    }
+
+    /// <summary>Band ki hui cheezein khoobsurat rows mein; naam/
+    /// wajah badle tab hi dobara banein.</summary>
+    private void RefreshClosedAppRows()
+    {
+        var closed = _host.Settings.EditingModeClosedApps;
+        var width = DynamicWidth(_closedAppsHost);
+        var signature = width + "|" + string.Join("|",
+            closed.Select(a => a.Name + ":" + a.Reason));
+        if (signature == _closedAppsSignature) return;
+        _closedAppsSignature = signature;
+        _closedAppsHost.SuspendLayout();
+        try
+        {
+            foreach (var old in _closedAppsHost.Controls
+                         .Cast<Control>().ToArray())
+            {
+                _closedAppsHost.Controls.Remove(old);
+                old.Dispose();
+            }
+            foreach (var app in closed)
+            {
+                var row = new ClosedAppRow
+                {
+                    AppName = app.Name,
+                    Reason = app.Reason.Length > 0
+                        ? app.Reason
+                        : "Load zyada tha, is liye band ki",
+                    Width = width,
+                };
+                _closedAppsHost.Controls.Add(row);
+            }
+            _closedAppsHost.Visible = closed.Count > 0;
+        }
+        finally { _closedAppsHost.ResumeLayout(true); }
+    }
+
 
     private async Task QuickActionAsync(string id)
     {
@@ -2381,6 +2553,14 @@ public sealed class MainForm : Form
             "Sirf bohat bade khatray par 3 alerts ke baad auto-shutdown";
         _healthAutoShutdown.Checked = _host.Settings.HealthAutoShutdownEnabled;
         Row(opts, _healthAutoShutdown);
+        Row(opts, new WrapLabel(
+            "Battery khatam ya PC had se zyada garam ho to band " +
+            "honay se pehle on honay ka wake schedule lag jayega: " +
+            "charger lagne par (BIOS Wake-on-AC ho to) foran on, " +
+            "garmi par thanda honay ke baad on. Wake timer " +
+            "hibernate se jagata hai; full shutdown se BIOS RTC " +
+            "chahiye — na ho to app saaf bata degi. Kaam wahin " +
+            "se start hoga jahan ruka tha.", 10.5f, muted: true));
         _healthInterval.Minimum = 1;
         _healthInterval.Maximum = 60;
         _healthInterval.Value = Math.Clamp(
@@ -4221,6 +4401,32 @@ public sealed class MainForm : Form
             FloatingAssistantToggleChanged;
         Row(floating, _floatingAssistant);
 
+        // v0.7.5 Editing Mode: on/off, load ki hadd, mehfooz list.
+        var editing = Card(stack, "Editing Mode",
+            "Editing ke doran load zyada ho to sirf neeche wali " +
+            "mehfooz background cheezein band hongi. System, " +
+            "browser, document aur chat kabhi band nahi hongay",
+            "health", Theme.SuccessBg);
+        _editingMode.Text =
+            "Editing ke doran be-fazool cheezein band karo";
+        _editingMode.Checked = _host.Settings.EditingModeEnabled;
+        Row(editing, _editingMode);
+        _editingThreshold.Minimum = 50;
+        _editingThreshold.Maximum = 98;
+        _editingThreshold.Value = (decimal)Math.Clamp(
+            _host.Settings.EditingModeThresholdPercent, 50, 98);
+        Row(editing, FormRow("Load ki hadd % (is se zyada ho to)",
+            _editingThreshold));
+        Theme.StyleTextBox(_editingSafeApps);
+        _editingSafeApps.Multiline = true;
+        _editingSafeApps.Height = 110;
+        _editingSafeApps.ScrollBars = ScrollBars.Vertical;
+        _editingSafeApps.Text = string.Join(Environment.NewLine,
+            _host.Settings.EditingModeSafeApps);
+        Row(editing, FormRow(
+            "Mehfooz list (har line mein ek process naam)",
+            _editingSafeApps));
+
         var save = Primary("Settings Save Karo", icon: "save");
         save.Height = 54;
         save.Click += (_, _) => SaveSettings();
@@ -4304,6 +4510,17 @@ public sealed class MainForm : Form
                 _permissionMode.SelectedIndex == 1
                     ? "normal" : "ask";
             _host.Settings.RelayUrl = _relayUrlBox.Text.Trim();
+            _host.Settings.EditingModeEnabled =
+                _editingMode.Checked;
+            _host.Settings.EditingModeThresholdPercent =
+                (double)_editingThreshold.Value;
+            _host.Settings.EditingModeSafeApps =
+                EditingMode.CleanSafeApps(_editingSafeApps.Text
+                    .Split(new[] { '\r', '\n', ',' },
+                        StringSplitOptions.RemoveEmptyEntries));
+            _editingSafeApps.Text = string.Join(
+                Environment.NewLine,
+                _host.Settings.EditingModeSafeApps);
         }
         if (_sections.ContainsKey("health"))
         {

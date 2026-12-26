@@ -887,6 +887,7 @@ public sealed class WindowsOsLayer : IOsLayer
             "$bsod = @(Get-WinEvent -FilterHashtable @{LogName='System';Id=@(1001,41);StartTime=$since} -MaxEvents 10).Count; " +
             "[pscustomobject]@{ temp=$temp; cpu=$cpu; ram=$ram; freePct=$freePct; freeBytes=$freeBytes; " +
             "smartFail=$smartFail; battery=$(if($batt){$batt.EstimatedChargeRemaining}else{$null}); " +
+            "charging=$(if($batt){$batt.BatteryStatus -in 2,6,7,8,9}else{$null}); " +
             "firewall=[bool]$fw; defender=[bool]($mp -and $mp.AntivirusEnabled); " +
             "realtime=[bool]($mp -and $mp.RealTimeProtectionEnabled); " +
             "malware=[bool]($threats); criticalEvents=$crit; bsod=$bsod } | ConvertTo-Json -Compress";
@@ -918,6 +919,7 @@ public sealed class WindowsOsLayer : IOsLayer
                 DiskFreeBytes: GetLong("freeBytes"),
                 DiskSmartFailurePredicted: GetBool("smartFail"),
                 BatteryPercent: GetDouble("battery"),
+                BatteryCharging: GetBool("charging"),
                 FirewallEnabled: GetBool("firewall"),
                 DefenderEnabled: GetBool("defender"),
                 DefenderRealTimeProtection: GetBool("realtime"),
@@ -1541,5 +1543,313 @@ public sealed class WindowsOsLayer : IOsLayer
                 "Pehli ghaltiyan: " + string.Join("; ", errors) + ". " +
                 string.Join(" ", notes), files, bytes);
         return (true, string.Join(" ", notes), files, bytes);
+    }
+
+    // ---------------- v0.7.6 wake schedule ----------------
+    // Wake timer (Task Scheduler WakeToRun) hibernate/sleep se
+    // jagata hai. Full shutdown (S5) se sirf BIOS RTC alarm /
+    // Wake-on-AC jagata hai, jo Windows se set nahi hota — wahan
+    // saaf note, jhoota dawa nahi.
+
+    public async Task<WakeScheduleResult> ScheduleWakeAsync(
+        WakePlan plan, CancellationToken ct)
+    {
+        var local = plan.WakeAtUtc.ToLocalTime();
+        var when = local.ToString("yyyy-MM-ddTHH:mm:ss");
+        var exe = (Environment.ProcessPath ?? "").Replace("'", "''");
+        var script =
+            "$ErrorActionPreference='Stop'; " +
+            "try { " +
+            $"$at = [datetime]'{when}'; " +
+            "$action = New-ScheduledTaskAction -Execute '" + exe + "'; " +
+            "$trigger = New-ScheduledTaskTrigger -Once -At $at; " +
+            "$settings = New-ScheduledTaskSettingsSet -WakeToRun " +
+            "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries " +
+            "-StartWhenAvailable; " +
+            "Register-ScheduledTask -TaskName 'PCAgentWake' " +
+            "-Action $action -Trigger $trigger -Settings $settings " +
+            "-Force | Out-Null; " +
+            "$hib = (powercfg /a) -join ' '; " +
+            "$hibOk = $hib -match 'Hibernate' -and " +
+            "$hib -notmatch 'Hibernate has not been enabled'; " +
+            "[pscustomobject]@{ ok=$true; hibernate=[bool]$hibOk } " +
+            "| ConvertTo-Json -Compress " +
+            "} catch { [pscustomobject]@{ ok=$false; " +
+            "error=$_.Exception.Message } | ConvertTo-Json -Compress }";
+        try
+        {
+            var json = await RunFixedPowerShellJsonAsync(
+                script, 60000, ct);
+            if (json is { } j &&
+                j.TryGetProperty("ok", out var ok) &&
+                ok.ValueKind == JsonValueKind.True)
+            {
+                var hib = j.TryGetProperty("hibernate", out var h) &&
+                    h.ValueKind == JsonValueKind.True;
+                return new WakeScheduleResult(true, "wake_timer",
+                    plan.NoteUrdu + " Wake schedule lag gaya: " +
+                    local.ToString("dd MMM, hh:mm tt") +
+                    (hib
+                        ? " (hibernate se khud on hoga)."
+                        : " — lekin hibernate available nahi, is " +
+                          "liye full shutdown se on honay ke liye " +
+                          "BIOS mein RTC alarm / Wake-on-AC on " +
+                          "karna hoga."));
+            }
+            var err = json is { } e &&
+                e.TryGetProperty("error", out var ev)
+                ? ev.ToString() : "jawab nahi mila";
+            return new WakeScheduleResult(false, "bios_note",
+                "Wake schedule Windows se nahi lag saka (" + err +
+                "). BIOS mein RTC alarm / Wake-on-AC on karein, " +
+                "warna PC khud on karna hoga. Kaam checkpoint " +
+                "mehfooz hai, on honay par wahin se start hoga.");
+        }
+        catch (Exception ex)
+        {
+            return new WakeScheduleResult(false, "bios_note",
+                "Wake schedule nahi lag saka: " + ex.Message +
+                " BIOS mein RTC alarm / Wake-on-AC on karein, " +
+                "warna PC khud on karna hoga.");
+        }
+    }
+
+    public Task<bool> HibernateAsync(CancellationToken ct)
+    {
+        // SetSuspendState(hibernate=true, force=false,
+        // disableWakeEvent=false): wake timer jagayega.
+        try
+        {
+            return Task.FromResult(
+                SetSuspendState(true, false, false));
+        }
+        catch { return Task.FromResult(false); }
+    }
+
+    // ---------------- v0.7.5 live health + Editing Mode ----------------
+    // Har 3 second ka halka sample: PowerShell nahi, seedha Win32.
+    // CPU pichle sample se delta, RAM GlobalMemoryStatusEx, disk
+    // free DriveInfo, GPU PDH counter (mile to), temperature kabhi
+    // kabhi WMI se cache (har sample par bhaari nahi).
+
+    private long _lastIdle, _lastKernel, _lastUser;
+    private bool _cpuPrimed;
+    private double? _cachedTempC;
+    private DateTimeOffset _tempAt = DateTimeOffset.MinValue;
+    private double? _cachedGpu;
+    private DateTimeOffset _gpuAt = DateTimeOffset.MinValue;
+
+    public async Task<LiveHealthSample> LiveHealthAsync(
+        CancellationToken ct)
+    {
+        double? cpu = null;
+        if (GetSystemTimes(out long idle, out long kernel,
+                out long user))
+        {
+            if (_cpuPrimed)
+            {
+                long total = (kernel - _lastKernel) +
+                    (user - _lastUser);
+                long idleDelta = idle - _lastIdle;
+                if (total > 0)
+                    cpu = Math.Round(Math.Clamp(
+                        100.0 * (total - idleDelta) / total, 0, 100), 1);
+            }
+            _lastIdle = idle; _lastKernel = kernel; _lastUser = user;
+            _cpuPrimed = true;
+        }
+        double? ramPct = null; long? ramUsed = null, ramTotal = null;
+        var mem = new MemoryStatusEx
+        { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+        if (GlobalMemoryStatusEx(ref mem) && mem.ullTotalPhys > 0)
+        {
+            ramTotal = (long)mem.ullTotalPhys;
+            ramUsed = (long)(mem.ullTotalPhys - mem.ullAvailPhys);
+            ramPct = Math.Round(100.0 * ramUsed.Value /
+                ramTotal.Value, 1);
+        }
+        double? diskFreePct = null;
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!drive.IsReady || drive.TotalSize <= 0) continue;
+                var pct = 100.0 * drive.AvailableFreeSpace /
+                    drive.TotalSize;
+                if (diskFreePct is null || pct < diskFreePct)
+                    diskFreePct = Math.Round(pct, 1);
+            }
+            catch { }
+        }
+        var editing = "";
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (EditingMode.IsEditingApp(proc.ProcessName))
+                { editing = proc.ProcessName; break; }
+            }
+            catch { }
+            finally { proc.Dispose(); }
+        }
+        // GPU har sample par PDH se (halka), temperature 60s cache.
+        if (DateTimeOffset.UtcNow - _gpuAt >
+            TimeSpan.FromSeconds(6))
+        {
+            _gpuAt = DateTimeOffset.UtcNow;
+            _cachedGpu = TryGpuPercent();
+        }
+        if (DateTimeOffset.UtcNow - _tempAt >
+            TimeSpan.FromSeconds(60))
+        {
+            _tempAt = DateTimeOffset.UtcNow;
+            try
+            {
+                var json = await RunFixedPowerShellJsonAsync(
+                    "$tz = Get-CimInstance -Namespace root/wmi " +
+                    "MSAcpi_ThermalZoneTemperature " +
+                    "-ErrorAction SilentlyContinue | " +
+                    "Select-Object -First 1; " +
+                    "[pscustomobject]@{ temp = if ($tz) { " +
+                    "[math]::Round(($tz.CurrentTemperature / 10) " +
+                    "- 273.15, 1) } else { $null } } | " +
+                    "ConvertTo-Json -Compress", 20000, ct);
+                _cachedTempC = json is { } j &&
+                    j.TryGetProperty("temp", out var v) &&
+                    v.ValueKind == JsonValueKind.Number
+                    ? v.GetDouble() : null;
+            }
+            catch { _cachedTempC = null; }
+        }
+        return new LiveHealthSample(DateTimeOffset.UtcNow,
+            CpuPercent: cpu, RamUsedPercent: ramPct,
+            RamUsedBytes: ramUsed, RamTotalBytes: ramTotal,
+            DiskFreePercent: diskFreePct, GpuPercent: _cachedGpu,
+            CpuTempC: _cachedTempC,
+            EditingRunning: editing.Length > 0,
+            EditingApp: editing);
+    }
+
+    // PDH GPU Engine utilization (Task Manager wala counter).
+    // Na mile to null — jhoota number kabhi nahi.
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhOpenQuery(string? dataSource,
+        IntPtr userData, out IntPtr query);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhAddEnglishCounter(IntPtr query,
+        string fullCounterPath, IntPtr userData, out IntPtr counter);
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCollectQueryData(IntPtr query);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhGetFormattedCounterArray(
+        IntPtr counter, uint format, ref uint bufferSize,
+        out uint itemCount, IntPtr itemBuffer);
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCloseQuery(IntPtr query);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PdhCounterValueItem
+    {
+        public IntPtr Name;
+        public uint CStatus;
+        public double DoubleValue;
+    }
+
+    private static double? TryGpuPercent()
+    {
+        IntPtr query = IntPtr.Zero;
+        try
+        {
+            if (PdhOpenQuery(null, IntPtr.Zero, out query) != 0)
+                return null;
+            if (PdhAddEnglishCounter(query,
+                    @"\GPU Engine(*)\Utilization Percentage",
+                    IntPtr.Zero, out var counter) != 0)
+                return null;
+            if (PdhCollectQueryData(query) != 0) return null;
+            uint size = 0;
+            // Pehle size maloom karo, phir asal data.
+            PdhGetFormattedCounterArray(counter, 0x00000200,
+                ref size, out _, IntPtr.Zero);
+            if (size == 0) return null;
+            var buffer = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                if (PdhGetFormattedCounterArray(counter, 0x00000200,
+                        ref size, out var count, buffer) != 0)
+                    return null;
+                double total = 0;
+                var itemSize = Marshal.SizeOf<PdhCounterValueItem>();
+                for (var i = 0; i < count; i++)
+                {
+                    var item = Marshal.PtrToStructure<
+                        PdhCounterValueItem>(buffer + i * itemSize);
+                    if (item.CStatus == 0 &&
+                        double.IsFinite(item.DoubleValue))
+                        total += item.DoubleValue;
+                }
+                return Math.Round(Math.Clamp(total, 0, 100), 1);
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        catch { return null; }
+        finally
+        {
+            if (query != IntPtr.Zero) PdhCloseQuery(query);
+        }
+    }
+
+    public Task<List<RunningAppInfo>> RunningAppsAsync(
+        CancellationToken ct)
+    {
+        var list = new List<RunningAppInfo>();
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                string path = "", title = "";
+                try { path = proc.MainModule?.FileName ?? ""; }
+                catch { }
+                try { title = proc.MainWindowTitle ?? ""; }
+                catch { }
+                list.Add(new RunningAppInfo(proc.Id,
+                    proc.ProcessName, path, title,
+                    proc.WorkingSet64));
+            }
+            catch { }
+            finally { proc.Dispose(); }
+        }
+        return Task.FromResult(list);
+    }
+
+    public Task CloseAppAsync(int pid, CancellationToken ct)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            // Khuli window wala kaam planner pehle hi rok chuka
+            // hai; yahan bhi dobara check (doosri hifazat).
+            if (!string.IsNullOrWhiteSpace(proc.MainWindowTitle))
+                throw new AgentException(ErrorCodes.OsError,
+                    "Khuli window wala app band nahi kiya gaya.");
+            proc.Kill(entireProcessTree: false);
+        }
+        catch (ArgumentException) { /* pehle hi band hai */ }
+        return Task.CompletedTask;
+    }
+
+    public Task StartAppAsync(string exePath, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(exePath) ||
+            !File.Exists(exePath))
+            throw new AgentException(ErrorCodes.NotFound,
+                "Wapas on karne wali file nahi mili: " + exePath);
+        Process.Start(new ProcessStartInfo(exePath)
+        {
+            UseShellExecute = true,
+            WorkingDirectory =
+                Path.GetDirectoryName(exePath) ?? "",
+        });
+        return Task.CompletedTask;
     }
 }

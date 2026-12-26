@@ -177,6 +177,44 @@ usi folder ke andar). Galat channel folder mein save rok hai.
 - Terms wahi: AnyVoiceLab free plan par commercial use mana,
   monetization ke liye Premium lazmi.
 
+### v0.7.5 — live health + Editing Mode
+
+- **Home par "PC ki live halat"**: CPU, RAM (GB ke saath),
+  disk khali, GPU aur temperature — har 3 second taaza,
+  graph (sparkline) ke saath. Load zyada ho to rang hara se
+  peela/laal ho jata hai. Jo sensor na mile woh "— / maloom
+  nahi" dikhta hai, jhoota number kabhi nahi.
+- **Editing Mode** (Settings se on/off, load ki hadd aur
+  mehfooz list badli ja sakti hai): CapCut/editing ke doran
+  load hadd (default 85%) se lagaataar zyada ho to sirf
+  mehfooz list walay background updaters/helpers band hotay
+  hain. **System, browser, document/kaam wala khula app,
+  chat/call, editing app aur PC Agent khud kabhi band nahi
+  hotay** — list mein likh bhi dein to nahi. Khuli window
+  wala app bhi band nahi hota.
+- Band ki hui har cheez yaad rehti hai; load normal ho ya
+  editing khatam ho to **wapas on** ho jati hai. Home par
+  saaf dikhta hai kya band kiya aur kyun, "wapas on karo"
+  button bhi hai, aur har action Activity Log mein likha
+  jata hai. STOP par kuch band/on nahi hota.
+
+### v0.7.6 — live health best design
+
+- Home par har cheez ka **apna gol card** hai — CPU, RAM, Disk
+  khali, GPU, Temperature: bara number, tafseel aur apna
+  chhota graph. Rang sirf usi card ki halat par badalta hai
+  (hara/peela/laal), poori screen laal nahi hoti.
+- Editing Mode mein band ki hui cheezein **saaf rows** mein
+  dikhti hain — naam, wajah aur "band hai" nishan ke saath.
+
+- **Wake schedule**: battery khatam (charger nahi) ya PC had
+  se zyada garam ho to band honay se pehle on honay ka
+  schedule lag jayega — charger lagne par on (BIOS Wake-on-AC
+  ho to), garmi par thanda honay ke baad on. Wake timer
+  hibernate se jagata hai; full shutdown se BIOS RTC chahiye,
+  na ho to app saaf bata degi. Kaam wahin se start hoga
+  jahan ruka tha.
+
 App ke **Connectors** page par har platform ka card hai: Canva,
 CapCut, ChatGPT, Claude (Cloud AI), ElevenLabs, Facebook, Gemini,
 Google Drive, Ideogram, Leonardo, Pexels, Pixabay, Suno, Udio,

@@ -66,6 +66,7 @@ public sealed record HealthSignalSnapshot(
     bool? DiskSmartFailurePredicted = null,
     double? BatteryPercent = null,
     bool? BatteryCritical = null,
+    bool? BatteryCharging = null,
     bool? FirewallEnabled = null,
     bool? DefenderEnabled = null,
     bool? DefenderRealTimeProtection = null,
@@ -138,12 +139,18 @@ public static class HealthEvaluator
                 Add("disk_free_low", HealthSeverities.Warning, false,
                     $"Disk mein jagah kam reh gayi hai ({freePct:0.0}% free).");
         }
-        if (s.BatteryCritical == true ||
-            (s.BatteryPercent is { } batt &&
-             batt <= settings.HealthBatteryCriticalPercent))
-            Add("battery_critical", HealthSeverities.Serious, false,
-                "Battery khatam honay wali hai. Charger lagayein warna PC " +
-                "achanak band ho kar data kharab kar sakta hai.");
+        if ((s.BatteryCritical == true ||
+             (s.BatteryPercent is { } batt &&
+              batt <= settings.HealthBatteryCriticalPercent)) &&
+            s.BatteryCharging != true)
+            // v0.7.6: battery khatam + charger nahi = zyada khatra
+            // (achanak band, data kharab) — sirf tab mehfooz band +
+            // wake schedule. Charger laga ho to khatra nahi.
+            Add("battery_critical", HealthSeverities.Critical, true,
+                "Battery khatam honay wali hai aur charger nahi laga. " +
+                "PC achanak band ho kar data kharab kar sakta hai — " +
+                "kaam checkpoint karke mehfooz band hoga, charger " +
+                "lagne/wake schedule par dobara on hoga.");
         else if (s.BatteryPercent is { } battWarn && battWarn <= 15)
             Add("battery_low", HealthSeverities.Warning, false,
                 $"Battery kam hai ({battWarn:0}%).");
@@ -264,6 +271,45 @@ public interface IHealthAlertEmailSender
         CancellationToken ct = default);
 }
 
+/// <summary>v0.7.6 wake schedule plan: band honay se pehle on
+/// honay ka waqt. Battery = charger lagte hi on (BIOS Wake-on-AC
+/// ijazat de to) + wake-check timer; garmi = thanda honay ke
+/// hisaab se cooldown ke baad wake timer. Wake timer Windows
+/// hibernate/sleep se jagata hai; full shutdown (S5) se sirf
+/// BIOS RTC alarm jagata hai — jahan ijazat na ho saaf note.</summary>
+public sealed record WakePlan(
+    string Kind, DateTimeOffset WakeAtUtc, string NoteUrdu);
+
+public sealed record WakeScheduleResult(
+    bool Set, string Mode, string NoteUrdu);
+
+public static class WakePlanner
+{
+    public static WakePlan? Plan(
+        IReadOnlyList<HealthFinding> findings,
+        AgentSettings settings, DateTimeOffset now)
+    {
+        if (!settings.HealthWakeScheduleEnabled) return null;
+        if (findings.Any(f => f.Code == "battery_critical"))
+            return new WakePlan("battery",
+                now + TimeSpan.FromMinutes(Math.Clamp(
+                    settings.HealthBatteryWakeCheckMinutes, 10, 240)),
+                "Battery ki wajah se band ho raha hai. Charger " +
+                "lagte hi on honay ke liye BIOS Wake-on-AC chahiye; " +
+                "saath wake-check schedule bhi laga diya jayega. " +
+                "Kaam wahin se start hoga jahan ruka tha.");
+        if (findings.Any(f => f.Code == "cpu_overheat_critical"))
+            return new WakePlan("heat",
+                now + TimeSpan.FromMinutes(Math.Clamp(
+                    settings.HealthHeatCooldownMinutes, 15, 240)),
+                "Garam honay ki wajah se band ho raha hai. Thanda " +
+                "honay ke hisaab se wake schedule laga diya jayega; " +
+                "on honay par pehle health check hoga, phir kaam " +
+                "wahin se start hoga jahan ruka tha.");
+        return null;
+    }
+}
+
 /// <summary>Side effects of the safe-shutdown sequence (mockable).</summary>
 public sealed class HealthShutdownActions
 {
@@ -282,6 +328,14 @@ public sealed class HealthShutdownActions
     public Func<string, Task<string?>>? ExportEvidenceAsync { get; init; }
     /// <summary>The actual OS shutdown (mocked in tests).</summary>
     public Func<CancellationToken, Task>? ShutdownAsync { get; init; }
+    /// <summary>v0.7.6: band honay se pehle wake schedule lagao
+    /// (Windows wake timer). Nateeja saaf: set hua ya BIOS note.</summary>
+    public Func<WakePlan, CancellationToken,
+        Task<WakeScheduleResult>>? ScheduleWakeAsync { get; init; }
+    /// <summary>Hibernate (wake timer isi se jagata hai). True =
+    /// hibernate hukum qabool; false = available nahi, shutdown.</summary>
+    public Func<CancellationToken, Task<bool>>? HibernateAsync
+    { get; init; }
 }
 
 /// <summary>Persisted boot/shutdown state (DPAPI-protected on Windows).</summary>
@@ -300,6 +354,11 @@ public sealed class HealthStateDocument
     [JsonPropertyName("repairLog")] public List<string> RepairLog { get; set; } = new();
     [JsonPropertyName("pendingRepairApprovals")] public List<string> PendingRepairApprovals { get; set; } = new();
     [JsonPropertyName("lastRepairResult")] public string LastRepairResult { get; set; } = "";
+    [JsonPropertyName("wakeKind")] public string WakeKind { get; set; } = "";
+    [JsonPropertyName("wakeAtUtc")] public string? WakeAtUtc { get; set; }
+    [JsonPropertyName("wakeSet")] public bool WakeSet { get; set; }
+    [JsonPropertyName("wakeMode")] public string WakeMode { get; set; } = "";
+    [JsonPropertyName("wakeNote")] public string WakeNote { get; set; } = "";
 }
 
 public sealed class HealthMonitorOptions
@@ -763,6 +822,32 @@ public sealed class HealthMonitor
                 catch { /* evidence must not block a safety shutdown */ }
             }
 
+            // v0.7.6 wake schedule BAND honay se pehle: battery =
+            // charger/Wake-on-AC + wake-check, garmi = cooldown ke
+            // baad wake. Schedule na lage to saaf BIOS note save.
+            var wakePlan = WakePlanner.Plan(_findings, Settings, Now);
+            WakeScheduleResult? wake = null;
+            if (wakePlan is not null &&
+                actions.ScheduleWakeAsync is not null)
+            {
+                try
+                {
+                    wake = await actions.ScheduleWakeAsync(
+                        wakePlan, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    wake = new WakeScheduleResult(false, "bios_note",
+                        "Wake schedule nahi lag saka: " + ex.Message +
+                        " BIOS mein RTC alarm / Wake-on-AC on karein, " +
+                        "warna PC khud on karna hoga.");
+                }
+                Log(wake.Set ? "health_wake_scheduled"
+                        : "health_wake_not_set",
+                    wake.Set ? "info" : "high",
+                    wake.NoteUrdu);
+            }
+
             // Persist boot state BEFORE shutdown: reason + paused tasks +
             // completed reports, so boot can show/resume exactly.
             var completedReports = paused
@@ -781,6 +866,12 @@ public sealed class HealthMonitor
                 doc.BootHealthCheckedAtUtc = null;
                 doc.BootHealthSafe = null;
                 doc.BootAlertText = "";
+                doc.WakeKind = wakePlan?.Kind ?? "";
+                doc.WakeAtUtc = wakePlan?.WakeAtUtc.ToString("o");
+                doc.WakeSet = wake?.Set ?? false;
+                doc.WakeMode = wake?.Mode ?? "";
+                doc.WakeNote = wake?.NoteUrdu ??
+                    wakePlan?.NoteUrdu ?? "";
             });
             Log("health_auto_shutdown", "high",
                 $"PC auto-shutdown: {reason}. Severity {TopSeverity}. " +
@@ -789,7 +880,30 @@ public sealed class HealthMonitor
             _state = "shutdown_done";
             StateChanged?.Invoke();
 
-            if (actions.ShutdownAsync is not null)
+            // Wake timer hibernate se jagata hai: wake set ho aur
+            // hibernate available ho to hibernate, warna shutdown
+            // (phir sirf BIOS RTC/Wake-on-AC jagayega — note save
+            // hai, jhoota dawa nahi).
+            var hibernated = false;
+            if (wake is { Set: true } &&
+                actions.HibernateAsync is not null)
+            {
+                try
+                {
+                    hibernated = await actions.HibernateAsync(ct)
+                        .ConfigureAwait(false);
+                }
+                catch { hibernated = false; }
+                Log(hibernated ? "health_hibernate_for_wake"
+                        : "health_hibernate_unavailable",
+                    "info",
+                    hibernated
+                        ? "Wake schedule ke liye hibernate kiya gaya."
+                        : "Hibernate available nahi; shutdown hoga, " +
+                          "on honay ke liye BIOS RTC/Wake-on-AC " +
+                          "chahiye hoga.");
+            }
+            if (!hibernated && actions.ShutdownAsync is not null)
                 await actions.ShutdownAsync(ct).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -899,6 +1013,11 @@ public sealed class HealthMonitor
             lastShutdownAtUtc = doc.LastShutdownAtUtc,
             lastShutdownAtPkt = doc.LastShutdownAtUtc is null ? null
                 : PktTime.FormatSafe(doc.LastShutdownAtUtc),
+            wakeKind = doc.WakeKind,
+            wakeAtUtc = doc.WakeAtUtc,
+            wakeSet = doc.WakeSet,
+            wakeMode = doc.WakeMode,
+            wakeNote = doc.WakeNote,
             pausedTaskIdsAtShutdown = doc.PausedTaskIdsAtShutdown,
             completedReportTaskIdsAtShutdown =
                 doc.CompletedReportTaskIdsAtShutdown,
@@ -1272,6 +1391,11 @@ public sealed class HealthMonitor
             lastRepairResult = _lastRepairResult,
             lastShutdownReason = doc.LastShutdownReason,
             lastShutdownAtUtc = doc.LastShutdownAtUtc,
+            wakeKind = doc.WakeKind,
+            wakeAtUtc = doc.WakeAtUtc,
+            wakeSet = doc.WakeSet,
+            wakeMode = doc.WakeMode,
+            wakeNote = doc.WakeNote,
             bootHealthSafe = doc.BootHealthSafe,
             responseOptions = ResponseOptions,
             note = "Auto-shutdown sirf bohat bade khatray par hoga (active " +

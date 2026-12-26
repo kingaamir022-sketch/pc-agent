@@ -5483,6 +5483,196 @@ TestAsync("voice v0.7.4: direct page, script hisse, voice.mp3 save, clips bina v
 });
 
 
+Test("live health v0.7.5: strip hisaab, Editing Mode mehfooz band/on", () =>
+{
+    // Load level + sparkline.
+    AssertEq("normal", LiveHealth.LoadLevel(40, 85));
+    AssertEq("dhyan", LiveHealth.LoadLevel(70, 85));
+    AssertEq("zyada", LiveHealth.LoadLevel(90, 85));
+    var spark = LiveHealth.Sparkline(
+        new double?[] { 0, 50, null, 100, 140 });
+    AssertEq(4, spark.Count);
+    Assert(spark[0] == 0 && spark[1] == 0.5 && spark[3] == 1);
+
+    // History + lagaataar load.
+    var history = new LiveHealthHistory();
+    LiveHealthSample Sample(double cpu, bool editing = true) =>
+        new(DateTimeOffset.UtcNow, CpuPercent: cpu,
+            RamUsedPercent: 50, EditingRunning: editing,
+            EditingApp: editing ? "CapCut" : "");
+    history.Add(Sample(90));
+    AssertEq(1, history.ConsecutiveHigh(85));
+    history.Add(Sample(92));
+    AssertEq(2, history.ConsecutiveHigh(85));
+    history.Add(Sample(30));
+    AssertEq(0, history.ConsecutiveHigh(85));
+
+    // Mehfooz list: default updaters, NeverClose kabhi nahi —
+    // user list mein likh de tab bhi nahi.
+    var safe = EditingMode.CleanSafeApps(new[]
+        { "GoogleUpdate.exe", "chrome", "explorer", "winword",
+          "CapCut", "GoogleUpdate", "", "AdobeARM" });
+    AssertEq(2, safe.Count);
+    Assert(safe.Contains("AdobeARM") &&
+           safe.Contains("GoogleUpdate"));
+    RunningAppInfo App(string name, string title = "") =>
+        new(1234, name, "C:\\Apps\\" + name + ".exe", title, 1000);
+    Assert(EditingMode.CanClose(App("GoogleUpdate"), safe));
+    Assert(!EditingMode.CanClose(App("chrome"), safe),
+        "browser kabhi band nahi");
+    Assert(!EditingMode.CanClose(App("explorer"), safe));
+    Assert(!EditingMode.CanClose(
+        App("GoogleUpdate", "Mera document"), safe),
+        "khuli window = user ka kaam, band nahi");
+    Assert(!EditingMode.CanClose(App("CapCut"), safe));
+
+    // Faisla: editing + lagaataar zyada load = sirf mehfooz band.
+    var running = new List<RunningAppInfo>
+    {
+        App("GoogleUpdate"), App("chrome"), App("CapCut"),
+        App("AdobeARM", "Adobe window"), App("svchost"),
+    };
+    var plan = EditingMode.Decide(true, Sample(95), 2, 85,
+        running, safe, 0);
+    AssertEq(1, plan.Close.Count);
+    AssertEq("GoogleUpdate", plan.Close[0].Name);
+    Assert(!plan.RestartClosed);
+    Assert(plan.ReasonUrdu.Contains("band kar di"));
+    // Ek jhatka load par kuch band nahi.
+    AssertEq(0, EditingMode.Decide(true, Sample(95), 1, 85,
+        running, safe, 0).Close.Count);
+    // Editing na ho to band nahi, band ki hui wapas on.
+    var after = EditingMode.Decide(true, Sample(95, false), 2,
+        85, running, safe, 1);
+    AssertEq(0, after.Close.Count);
+    Assert(after.RestartClosed);
+    // Load normal ho jaye to wapas on.
+    Assert(EditingMode.Decide(true, Sample(40), 0, 85,
+        running, safe, 1).RestartClosed);
+    // Mode band ho to kuch band nahi, band ki hui wapas on.
+    var off = EditingMode.Decide(false, Sample(95), 2, 85,
+        running, safe, 1);
+    AssertEq(0, off.Close.Count);
+    Assert(off.RestartClosed);
+
+    // Settings: default ON, hadd clamp, list saaf, band yaad.
+    var settings = new AgentSettings();
+    Assert(settings.EditingModeEnabled);
+    settings.EditingModeThresholdPercent = 200;
+    settings.EditingModeSafeApps = new() { "chrome", "jusched" };
+    settings.EditingModeClosedApps = new()
+    {
+        new EditingClosedApp { Name = "GoogleUpdate",
+            ExePath = "C:\\GoogleUpdate.exe" },
+    };
+    settings.Normalize();
+    AssertEq(98.0, settings.EditingModeThresholdPercent);
+    AssertEq(1, settings.EditingModeSafeApps.Count);
+    AssertEq("jusched", settings.EditingModeSafeApps[0]);
+    AssertEq(1, settings.EditingModeClosedApps.Count);
+});
+
+
+Test("live health design v0.7.6: gol cards, har metric apna rang", () =>
+{
+    // Har metric ki apni halat — poori strip laal nahi hoti.
+    AssertEq("ok", LiveHealth.MetricState("cpu", 40, 85));
+    AssertEq("warn", LiveHealth.MetricState("cpu", 70, 85));
+    AssertEq("bad", LiveHealth.MetricState("cpu", 92, 85));
+    AssertEq("warn", LiveHealth.MetricState("ram", 78, 85));
+    AssertEq("bad", LiveHealth.MetricState("disk", 5, 85));
+    AssertEq("warn", LiveHealth.MetricState("disk", 15, 85));
+    AssertEq("ok", LiveHealth.MetricState("disk", 22, 85));
+    AssertEq("ok", LiveHealth.MetricState("temp", 71, 85));
+    AssertEq("warn", LiveHealth.MetricState("temp", 84, 85));
+    AssertEq("bad", LiveHealth.MetricState("temp", 95, 85));
+    AssertEq("unknown", LiveHealth.MetricState("gpu", null, 85));
+    // Cards ki tartib: bari 5, darmiyani 3+2, tang 2, bohat tang 1.
+    AssertEq(5, UiLayout.LiveMetricColumns(1100));
+    AssertEq(5, UiLayout.LiveMetricColumns(940));
+    AssertEq(3, UiLayout.LiveMetricColumns(800));
+    AssertEq(2, UiLayout.LiveMetricColumns(500));
+    AssertEq(1, UiLayout.LiveMetricColumns(360));
+    // 1920x1080 150% par stack ~1020 logical: paanchon ek row,
+    // har card itna chaura ke bara number + graph saaf aye.
+    var r = UiLayout.ResponsiveFor(1920, 1.5);
+    var stackLogical = (int)Math.Round(r.StackPx / 1.5);
+    AssertEq(5, UiLayout.LiveMetricColumns(stackLogical));
+    var cardW = (stackLogical - UiLayout.CardPadding * 2 -
+        UiLayout.LiveMetricGap * 4) / 5;
+    Assert(cardW >= 160, $"card width {cardW}");
+    // Card height: icon row + bara number + tafseel + graph,
+    // 150% par bhi kuch kata nahi.
+    Assert(UiLayout.LiveMetricCardHeight >=
+        14 + 34 + UiLayout.MinTextHeightPx(
+            UiLayout.LiveMetricValuePt, 1.0) +
+        UiLayout.MinTextHeightPx(9, 1.0) + 44,
+        "card height sab hisso ke liye kaafi");
+    Assert(UiLayout.ClosedAppRowHeight >=
+        UiLayout.MinTextHeightPx(11, 1.0) +
+        UiLayout.MinTextHeightPx(9, 1.0) + 12,
+        "band row height naam+wajah ke liye kaafi");
+});
+
+TestAsync("wake v0.7.6: battery/garmi band se pehle wake schedule, kaam wahin se", async () =>
+{
+    var settings = new AgentSettings();
+    var now = new DateTimeOffset(2026, 12, 26, 10, 0, 0,
+        TimeSpan.Zero);
+    // Battery khatam + charger nahi = zyada khatra; charger laga
+    // ho to band wala khatra nahi.
+    var batt = HealthEvaluator.Evaluate(
+        new HealthSignalSnapshot(BatteryPercent: 4,
+            BatteryCharging: false), settings);
+    Assert(batt.Any(f => f.Code == "battery_critical" &&
+        f.ShutdownEligible));
+    var charging = HealthEvaluator.Evaluate(
+        new HealthSignalSnapshot(BatteryPercent: 4,
+            BatteryCharging: true), settings);
+    Assert(!charging.Any(f => f.Code == "battery_critical"));
+    // Battery kam lekin critical nahi: sirf warning, band nahi.
+    var low = HealthEvaluator.Evaluate(
+        new HealthSignalSnapshot(BatteryPercent: 12,
+            BatteryCharging: false), settings);
+    Assert(low.All(f => !f.ShutdownEligible));
+    // Wake plan: battery wake-check, garmi cooldown, baaki null.
+    var bp = WakePlanner.Plan(batt, settings, now);
+    Assert(bp is { Kind: "battery" });
+    AssertEq(now.AddMinutes(30), bp!.WakeAtUtc);
+    Assert(bp.NoteUrdu.Contains("Wake-on-AC"));
+    var heat = HealthEvaluator.Evaluate(
+        new HealthSignalSnapshot(CpuTempC: 105), settings);
+    var hp = WakePlanner.Plan(heat, settings, now);
+    Assert(hp is { Kind: "heat" });
+    AssertEq(now.AddMinutes(30), hp!.WakeAtUtc);
+    Assert(WakePlanner.Plan(low, settings, now) is null);
+    settings.HealthWakeScheduleEnabled = false;
+    Assert(WakePlanner.Plan(batt, settings, now) is null);
+    settings.HealthWakeScheduleEnabled = true;
+    // Poora flow: garmi -> 3 alert -> countdown -> checkpoint ->
+    // wake schedule -> hibernate (shutdown nahi), doc mein note.
+    var h = new HealthHarness(TempDir("health-wake-heat"));
+    h.HibernateOk = true;
+    h.Snapshot = new HealthSignalSnapshot(CpuTempC: 105);
+    await h.Monitor.CheckOnceAsync();
+    h.AdvanceMinutes(5); await h.Monitor.TickAsync();
+    h.AdvanceMinutes(5); await h.Monitor.TickAsync();
+    h.AdvanceMinutes(2); await h.Monitor.TickAsync();
+    AssertEq(1, h.WakePlans.Count);
+    AssertEq("heat", h.WakePlans[0].Kind);
+    AssertEq(1, h.Hibernates);
+    AssertEq(0, h.Shutdowns);
+    Assert(h.Order.IndexOf("checkpoint") <
+           h.Order.IndexOf("wake_schedule"),
+        string.Join(",", h.Order));
+    Assert(h.Order.IndexOf("wake_schedule") <
+           h.Order.IndexOf("hibernate"),
+        string.Join(",", h.Order));
+    var doc = h.StateStore.Load();
+    Assert(doc.WakeSet && doc.WakeKind == "heat" &&
+           doc.WakeAtUtc is not null, doc.WakeNote);
+});
+
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)
 {
@@ -5623,6 +5813,35 @@ sealed class FakeOs : IOsLayer
         BackupRuns++;
         return Done("care.backup", (true, "fake backup", 3, 2048L));
     }
+    public Task<LiveHealthSample> LiveHealthAsync(
+        CancellationToken ct) =>
+        Done("health.live", new LiveHealthSample(
+            DateTimeOffset.UtcNow, CpuPercent: 42,
+            RamUsedPercent: 55, DiskFreePercent: 40,
+            GpuPercent: 20, CpuTempC: 61,
+            EditingRunning: true, EditingApp: "CapCut"));
+    public Task<List<RunningAppInfo>> RunningAppsAsync(
+        CancellationToken ct) =>
+        Done("apps.running", new List<RunningAppInfo>
+        {
+            new(111, "CapCut", "C:\\CapCut.exe", "CapCut", 1000),
+            new(222, "GoogleUpdate", "C:\\GoogleUpdate.exe", "",
+                1000),
+        });
+    public Task CloseAppAsync(int pid, CancellationToken ct) =>
+        Done("app.close");
+    public Task StartAppAsync(string exePath,
+        CancellationToken ct) => Done("app.start");
+    public WakePlan? LastWakePlan { get; private set; }
+    public Task<WakeScheduleResult> ScheduleWakeAsync(
+        WakePlan plan, CancellationToken ct)
+    {
+        LastWakePlan = plan;
+        return Done("wake.schedule", new WakeScheduleResult(
+            true, "wake_timer", "fake wake timer set"));
+    }
+    public Task<bool> HibernateAsync(CancellationToken ct) =>
+        Done("power.hibernate", true);
     public Func<string, HealthRepairActionResult>? RepairHandler { get; set; }
     public List<string> RepairCalls { get; } = new();
     public Task<HealthRepairActionResult> RunHealthRepairAsync(
@@ -5657,6 +5876,9 @@ sealed class HealthHarness
     public List<HealthAlert> Alerts = new();
     public FakeEmailSender Email = new();
     public int Shutdowns, Isolations, GracefulCloses, EvidenceExports;
+    public List<WakePlan> WakePlans = new();
+    public bool HibernateOk;
+    public int Hibernates;
     public List<string> Order = new();
     public TaskCheckpointManager Tasks = null!;
     public ProtectedJsonStore<HealthStateDocument> StateStore = null!;
@@ -5735,6 +5957,19 @@ sealed class HealthHarness
                     Order.Add("shutdown");
                     Shutdowns++;
                     return Task.CompletedTask;
+                },
+                ScheduleWakeAsync = (plan, _) =>
+                {
+                    Order.Add("wake_schedule");
+                    WakePlans.Add(plan);
+                    return Task.FromResult(new WakeScheduleResult(
+                        true, "wake_timer", "fake wake set"));
+                },
+                HibernateAsync = _ =>
+                {
+                    Order.Add("hibernate");
+                    Hibernates++;
+                    return Task.FromResult(HibernateOk);
                 },
             },
         });
