@@ -63,6 +63,12 @@ internal sealed class FloatingAssistantForm : Form
     private readonly RoundedButton _sendButton = new();
     private readonly RoundedButton _stopButton = new();
     private readonly RoundedButton _openAppButton = new();
+    // v0.7.3 maujooda channel panel par saaf + yahin se badlo.
+    private readonly ChannelAvatar _channelAvatar = new();
+    private readonly Label _channelLabel = new();
+    private readonly ComboBox _channelCombo = new();
+    private bool _syncingChannel;
+    private string _channelSignature = "";
 
     public FloatingAssistantForm(
         AgentHost host,
@@ -236,6 +242,51 @@ internal sealed class FloatingAssistantForm : Form
             RefreshState();
         };
 
+        _channelAvatar.BackColor = Theme.ContentBg;
+        _channelAvatar.Margin = Padding.Empty;
+        _channelLabel.Text = "Channel:";
+        _channelLabel.Font = Theme.Font(10.5f, FontStyle.Bold);
+        _channelLabel.ForeColor = Theme.Ink;
+        _channelLabel.BackColor = Theme.ContentBg;
+        _channelLabel.AutoSize = false;
+        Theme.StyleCombo(_channelCombo);
+        _channelCombo.Margin = Padding.Empty;
+        _channelCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_syncingChannel) return;
+            var channels = _host.Connectors.ListChannels();
+            var idx = _channelCombo.SelectedIndex;
+            if (idx < 0 || idx >= channels.Count) return;
+            var target = channels[idx];
+            var active = _host.Connectors.ActiveChannel();
+            if (active is not null && active.ChannelId ==
+                    target.ChannelId) return;
+            var busyElsewhere = _host.Tasks.List().Count(t =>
+                t.Status is TaskStatuses.Active or
+                    TaskStatuses.Paused &&
+                t.ChannelId.Length > 0 &&
+                t.ChannelId != target.ChannelId);
+            if (active is not null && busyElsewhere > 0 &&
+                MessageBox.Show(this,
+                    "Dhyan dein: maujooda channel \"" +
+                    active.Name + "\" hai aur wahan " +
+                    busyElsewhere + " kaam chal/ruka hua hai. " +
+                    "Channel \"" + target.Name +
+                    "\" par badlein? Naya kaam sirf isi " +
+                    "channel ke connectors se hoga.",
+                    "PC Agent — Channel badlein?",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                _channelSignature = "";
+                RefreshState();
+                return;
+            }
+            _host.Connectors.SelectChannel(target.ChannelId);
+            _channelSignature = "";
+            RefreshState();
+        };
+
         _openAppButton.Text = "App kholo";
         _openAppButton.Variant = "secondary";
         _openAppButton.Margin = Padding.Empty;
@@ -251,6 +302,9 @@ internal sealed class FloatingAssistantForm : Form
         _panel.Controls.Add(_composer);
         _panel.Controls.Add(_stopButton);
         _panel.Controls.Add(_openAppButton);
+        _panel.Controls.Add(_channelAvatar);
+        _panel.Controls.Add(_channelLabel);
+        _panel.Controls.Add(_channelCombo);
 
         // Panel header drag se panel bhi hilta hai (jagah yaad
         // gol button ki rehti hai, panel usi ke paas khulta hai).
@@ -309,10 +363,20 @@ internal sealed class FloatingAssistantForm : Form
         _hint.Bounds = new Rectangle(pad, bottom - hintHeight,
             w - pad * 2, hintHeight);
         bottom -= hintHeight + Px(6);
-        _thread.Bounds = new Rectangle(pad, headerH,
-            w - pad * 2, Math.Max(Px(
+        // Channel row: avatar + "Channel:" + badalne wala
+        // dropdown — maujooda channel hamesha saaf dikhe.
+        var channelRowH = Px(52);
+        _channelAvatar.Bounds = new Rectangle(pad, headerH,
+            Px(44), Px(44));
+        _channelLabel.Bounds = new Rectangle(pad + Px(52),
+            headerH + Px(8), Px(72), Px(30));
+        _channelCombo.Bounds = new Rectangle(pad + Px(128),
+            headerH + Px(4),
+            Math.Max(Px(120), w - pad * 2 - Px(128)), Px(40));
+        _thread.Bounds = new Rectangle(pad,
+            headerH + channelRowH, w - pad * 2, Math.Max(Px(
                 FloatingAssistant.PanelMinThreadHeight),
-                bottom - headerH));
+                bottom - headerH - channelRowH));
         RefreshThread();
     }
 
@@ -372,9 +436,42 @@ internal sealed class FloatingAssistantForm : Form
                 "PC Agent — login nahi hai. Click: panel kholo",
             _ => "PC Agent — click: kaam likho, drag: jagah badlo",
         });
+        RefreshChannelRow();
         if (changed && _panelOpen) LayoutPanel();
         else if (_panelOpen) RefreshThread();
         if (!_panelOpen) Invalidate();
+    }
+
+    /// <summary>v0.7.3 panel par maujooda channel: avatar +
+    /// dropdown dictionary tartib mein, sirf tabdeeli par.</summary>
+    private void RefreshChannelRow()
+    {
+        var channels = _host.Connectors.ListChannels();
+        var active = _host.Connectors.ActiveChannel();
+        var signature = string.Join(",", channels.Select(
+            c => c.ChannelId + ":" + c.Name)) + "|" +
+            (active?.ChannelId ?? "");
+        if (signature == _channelSignature) return;
+        _channelSignature = signature;
+        _channelAvatar.SetChannel(active?.Name ?? "Channel");
+        _syncingChannel = true;
+        try
+        {
+            _channelCombo.Items.Clear();
+            _channelCombo.Items.AddRange(
+                channels.Select(c => c.Name).ToArray());
+            _channelCombo.SelectedIndex = active is null ? -1
+                : channels.FindIndex(c =>
+                    c.ChannelId == active.ChannelId);
+            _channelCombo.Enabled = channels.Count > 0;
+            if (channels.Count == 0)
+                _channelCombo.Text = "Pehle channel banayen";
+        }
+        finally { _syncingChannel = false; }
+        _toolTip.SetToolTip(_channelCombo, active is null
+            ? "Connectors page par channel banayen"
+            : "Maujooda channel: " + active.Name +
+              " — badalna ho to yahin se chunein");
     }
 
     private void RefreshThread()

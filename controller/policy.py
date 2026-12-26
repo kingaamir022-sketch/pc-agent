@@ -527,7 +527,11 @@ _LOCAL_ONLY_PREFIXES = ("settings.", "pairing.", "session.", "otp.",
                         "permission.set",
                         # Connector connect/disconnect tasdeeq sirf
                         # app se; catalog/choose/test remote ok
-                        "connector.connect", "connector.disconnect")
+                        "connector.connect", "connector.disconnect",
+                        # Channel add/edit/delete/select sirf app
+                        # se (naam user likhta hai); list remote ok
+                        "channel.create", "channel.rename",
+                        "channel.delete", "channel.select")
 _DESTRUCTIVE_SHELL = [re.compile(p, re.IGNORECASE) for p in (
     r"Remove-Item[^\n]*-Recurse",
     r"\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r",
@@ -575,6 +579,7 @@ def check_voice(command_type: str | None, params: dict | None) -> PolicyDecision
         return _refusal("voice_security_refused", ctype)
     if ctype.startswith("security.") or ctype.startswith(_LOCAL_ONLY_PREFIXES) \
             or ctype.startswith("connector.") \
+            or ctype.startswith("channel.") \
             or ctype in ("workspace.archive", "task.cancel") \
             or _is_sensitive(ctype, params):
         return _refusal("voice_security_refused", ctype)
@@ -788,6 +793,8 @@ _PERMISSION_NONE = {
     "connector.list", "connector.get", "connector.remove",
     "connector.catalog", "connector.connect",
     "connector.disconnect", "connector.test", "connector.choose",
+    "channel.list", "channel.create", "channel.rename",
+    "channel.delete", "channel.select", "channel.calendar",
     "care.backupConfigure",
 }
 def _permission_text_category(text):

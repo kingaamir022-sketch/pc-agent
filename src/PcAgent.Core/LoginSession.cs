@@ -59,7 +59,12 @@ public static class OriginGate
           // Connectors: connect/disconnect tasdeeq sirf app se
           // (login user khud browser mein; remote se jhooti halat
           // nahi ban sakti). Catalog/choose/test remote ho sakte hain.
-          "connector.connect", "connector.disconnect" };
+          "connector.connect", "connector.disconnect",
+          // Channel add/edit/delete/select bhi sirf app se:
+          // channel naam user khud likhta/chunta hai, remote se
+          // galat channel nahi ban sakta. channel.list remote.
+          "channel.create", "channel.rename", "channel.delete",
+          "channel.select" };
 
     /// <summary>OTP material must never arrive in command params/chat
     /// either (kept from the OTP era as a secret-material refusal).</summary>
@@ -155,7 +160,8 @@ public static class OriginGate
             return "voice_security:permission.set";
         // Connector changes/use (credits, external accounts) and workspace
         // archive are settings/spending work: chat + login only, never voice.
-        if (type.StartsWith("connector.", StringComparison.OrdinalIgnoreCase))
+        if (type.StartsWith("connector.", StringComparison.OrdinalIgnoreCase) ||
+            type.StartsWith("channel.", StringComparison.OrdinalIgnoreCase))
             return "voice_connector";
         if (type is CommandTypes.ShellApprovalApprove or
             CommandTypes.ShellApprovalDeny)

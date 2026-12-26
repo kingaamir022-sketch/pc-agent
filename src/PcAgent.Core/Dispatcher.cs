@@ -673,6 +673,11 @@ public sealed class CommandDispatcher
                         pendingApproval = t.PendingApproval,
                     }).ToList(),
                     activeWorkspaceId = _opt.Workspaces.ActiveWorkspaceId,
+                    channels = _opt.Connectors.ListChannels().Select(
+                        c => ChannelPayload(c)).ToList(),
+                    activeChannelId = _opt.Connectors.ActiveChannelId,
+                    activeChannelName =
+                        _opt.Connectors.ActiveChannel()?.Name ?? "",
                     queuedReports = _opt.Tasks.List()
                         .Where(t => t.ReportQueued)
                         .Select(t => new
@@ -1330,6 +1335,9 @@ public sealed class CommandDispatcher
             // ---------- connector registry ----------
             case CommandTypes.ConnectorRegister:
             {
+                // Channel lazmi (naam/id ya app mein chuna hua).
+                var regChannel = ResolveChannel(p,
+                    "connector register");
                 var connector = _opt.Connectors.Register(
                     ReqString(p, "label"), ReqString(p, "platform"),
                     OptString(p, "accountLabel") ?? "",
@@ -1338,7 +1346,7 @@ public sealed class CommandDispatcher
                     OptString(p, "creditCostNotes") ?? "",
                     OptStringArray(p, "policyFlags"),
                     OptBool(p, "policyAttestation") ?? false,
-                    OptString(p, "costTier"));
+                    OptString(p, "costTier"), regChannel);
                 var workspaceId = OptString(p, "workspaceId");
                 if (!string.IsNullOrWhiteSpace(workspaceId))
                     _opt.Workspaces.SetConnectorAllowed(workspaceId,
@@ -1346,13 +1354,123 @@ public sealed class CommandDispatcher
                 return connector;
             }
             case CommandTypes.ConnectorList:
-                return _opt.Connectors.List(OptString(p, "platform"));
-            case CommandTypes.ConnectorCatalog:
-                // Har catalog connector + halat (connect hai/nahi),
-                // maqsad, connect tareeqa, free/paid saaf.
+            {
+                var listChannelKey = ChannelParam(p);
+                var listChannel = listChannelKey is null
+                    ? null : _opt.Connectors.RequireChannel(
+                        listChannelKey, "connector list");
+                return _opt.Connectors.List(OptString(p, "platform"),
+                    listChannel?.ChannelId);
+            }
+            // ---------- channels (v0.7.2) ----------
+            case CommandTypes.ChannelList:
+            {
+                // v0.7.3: search (naam ka hissa) + har channel
+                // card ka khulasa (avatar/counts/aakhri kaam).
+                var search = OptString(p, "search") ?? "";
                 return new
                 {
-                    connectors = _opt.Connectors.CatalogStatus(),
+                    channels = _opt.Connectors
+                        .SearchChannels(search)
+                        .Select(c => ChannelPayload(c)).ToList(),
+                    search,
+                    activeChannelId = _opt.Connectors.ActiveChannelId,
+                    activeChannelName =
+                        _opt.Connectors.ActiveChannel()?.Name ?? "",
+                    note = "Har channel ke apne connectors hain. " +
+                           "Kaam se pehle channel chunna lazmi hai; " +
+                           "doosre channel se kuch nahi liya jayega.",
+                };
+            }
+            case CommandTypes.ChannelCreate:
+                // Local-only (OriginGate): naam user app mein likhta hai.
+                return ChannelPayload(_opt.Connectors.CreateChannel(
+                    ReqString(p, "name")));
+            case CommandTypes.ChannelRename:
+                return ChannelPayload(_opt.Connectors.RenameChannel(
+                    ReqString(p, "channelId"), ReqString(p, "name")));
+            case CommandTypes.ChannelDelete:
+            {
+                var (deleted, removed) =
+                    _opt.Connectors.DeleteChannel(
+                        ReqString(p, "channelId"));
+                return new { deleted, connectorsRemoved = removed };
+            }
+            case CommandTypes.ChannelSelect:
+                return ChannelPayload(_opt.Connectors.SelectChannel(
+                    ReqString(p, "channelId")));
+            case CommandTypes.ChannelCalendar:
+            {
+                // v0.7.3 calendar: kis channel ki kis tarikh ko
+                // konsi video upload, kitni tayyar/baqi; aur ek
+                // production din mein sab channels ki videos.
+                var today = ChannelSchedule.TodayPkt(
+                    DateTimeOffset.UtcNow);
+                DateOnly? from = ChannelSchedule.TryParseDate(
+                    OptString(p, "from"), out var f) ? f : null;
+                DateOnly? to = ChannelSchedule.TryParseDate(
+                    OptString(p, "to"), out var t2) ? t2 : null;
+                var productionText = OptString(p, "productionDate");
+                // Default production din: pehli production
+                // (aaj+5) agar woh aane wali hai, warna aaj.
+                var firstProduction = ChannelSchedule.ProductionDate(
+                    ChannelSchedule.FirstUploadDate(today));
+                var productionDay = ChannelSchedule.TryParseDate(
+                    productionText, out var pd)
+                    ? pd
+                    : firstProduction > today
+                        ? firstProduction : today;
+                var days = ChannelCalendar.Build(
+                    _opt.Tasks.List(), from, to);
+                return new
+                {
+                    todayPkt = ChannelSchedule.DateFolderName(today),
+                    firstUploadDate = ChannelSchedule
+                        .DateFolderName(
+                            ChannelSchedule.FirstUploadDate(today)),
+                    productionBeforeUploadDays = ChannelSchedule
+                        .ProductionBeforeUploadDays,
+                    days,
+                    readyTotal = days.Sum(d => d.ReadyCount),
+                    remainingTotal = days.Sum(d => d.RemainingCount),
+                    productionPlan = new
+                    {
+                        productionDate = ChannelSchedule
+                            .DateFolderName(productionDay),
+                        uploadDate = ChannelSchedule.DateFolderName(
+                            productionDay.AddDays(ChannelSchedule
+                                .ProductionBeforeUploadDays)),
+                        entries = ChannelCalendar.ProductionPlan(
+                            _opt.Tasks.List(), productionDay),
+                    },
+                    note = "Uploading aaj se 15 din baad start; " +
+                           "video upload se 10 din pehle banna " +
+                           "start. Folder tartib: Channel Naam/" +
+                           "tarikh — video + material usi mein, " +
+                           "Drive/PC dono par. Ek production din " +
+                           "mein sab channels ki us din wali " +
+                           "videos, har ek apni folder mein.",
+                };
+            }
+            case CommandTypes.ConnectorCatalog:
+            {
+                // Is channel ke catalog connectors + halat. Channel
+                // na chuna ho to pehle channel banane/chunne ko kaho
+                // (halat kisi doosre channel ki nahi dikhti).
+                var catKey = ChannelParam(p);
+                var catChannel = catKey is not null
+                    ? _opt.Connectors.RequireChannel(catKey,
+                        "connector catalog")
+                    : _opt.Connectors.ActiveChannel();
+                return new
+                {
+                    channelId = catChannel?.ChannelId ?? "",
+                    channelName = catChannel?.Name ?? "",
+                    channels = _opt.Connectors.ListChannels()
+                        .Select(c => ChannelPayload(c)).ToList(),
+                    connectors = catChannel is null
+                        ? new List<ConnectorStatus>()
+                        : _opt.Connectors.CatalogStatus(catChannel),
                     pipelinePlan = ConnectorCatalog.PipelinePlan.Select(
                         plan => new
                         {
@@ -1361,48 +1479,67 @@ public sealed class CommandDispatcher
                                 ConnectorPurposes.Label(plan.Purpose),
                             platforms = plan.Platforms,
                         }).ToList(),
-                    note = "Login hamesha aap khud browser/app mein " +
+                    note = (catChannel is null
+                        ? "Pehle Connectors page par channel ka " +
+                          "naam likh kar channel banayen/chunein — " +
+                          "har channel ke connectors alag hain. "
+                        : "Channel \"" + catChannel.Name +
+                          "\" ke connectors. ") +
+                           "Login hamesha aap khud browser/app mein " +
                            "karenge — agent password/OTP kabhi nahi " +
                            "dalti. Paid/credits par kharch se pehle " +
                            "approval lazmi hai. Kharcha: 0 default.",
                 };
+            }
             case CommandTypes.ConnectorConnect:
                 // Local-only (OriginGate): user ne browser mein khud
-                // login karke app mein tasdeeq ki.
+                // login karke app mein tasdeeq ki — isi channel ke
+                // neeche, doosre channel ki halat nahi badalti.
                 return _opt.Connectors.MarkConnected(
                     ReqString(p, "platform"),
+                    ResolveChannel(p, "connector connect"),
                     OptString(p, "accountLabel") ?? "");
             case CommandTypes.ConnectorDisconnect:
                 return new
                 {
                     disconnected = _opt.Connectors.MarkDisconnected(
-                        ReqString(p, "platform")),
+                        ReqString(p, "platform"),
+                        ResolveChannel(p, "connector disconnect")),
                 };
             case CommandTypes.ConnectorTest:
             {
                 // Halat check ka natija likho. Asal check app/browser
                 // mein hota hai; yahan sirf waqt + saade alfaaz.
                 var platform = ReqString(p, "platform");
-                var record = _opt.Connectors.List(platform)
-                    .FirstOrDefault();
+                var testChannel = ResolveChannel(p, "connector test");
+                var record = _opt.Connectors.List(platform,
+                        testChannel.ChannelId).FirstOrDefault();
                 if (record is null || !record.Connected)
                     return new
                     {
                         platform,
+                        channelId = testChannel.ChannelId,
+                        channelName = testChannel.Name,
                         connected = false,
                         ok = false,
-                        note = "Yeh connector abhi connect nahi hai. " +
-                               "Connectors page se Connect dabayen, " +
+                        note = "Channel \"" + testChannel.Name +
+                               "\" mein yeh connector abhi connect " +
+                               "nahi hai. Connectors page par yahi " +
+                               "channel chun kar Connect dabayen, " +
                                "browser mein khud login karein, phir " +
-                               "tasdeeq dabayen.",
+                               "tasdeeq dabayen. Doosre channel ka " +
+                               "connector nahi liya jayega.",
                     };
                 var tested = _opt.Connectors.MarkTested(platform,
+                    testChannel,
                     OptBool(p, "ok") ?? true,
                     OptString(p, "note") ??
                     "Connect halat maujood hai.");
                 return new
                 {
                     platform,
+                    channelId = testChannel.ChannelId,
+                    channelName = testChannel.Name,
                     connected = true,
                     ok = OptBool(p, "ok") ?? true,
                     lastTestedAtUtc = tested.LastTestedAtUtc,
@@ -1418,27 +1555,53 @@ public sealed class CommandDispatcher
                 if (!ConnectorPurposes.All.Contains(purpose))
                     throw Invalid("Maqsad in mein se ho: " +
                         string.Join(", ", ConnectorPurposes.All));
+                // Channel lazmi; task bound ho to usi task ka
+                // channel, param se mismatch ho to rok.
+                var chooseChannel = ResolveChannel(p,
+                    "connector choose");
                 return ConnectorCatalog.ChooseForPurpose(purpose,
-                    _opt.Connectors.List());
+                    _opt.Connectors.List(
+                        channelId: chooseChannel.ChannelId),
+                    chooseChannel);
             }
             case CommandTypes.ConnectorGet:
                 return _opt.Connectors.Get(ReqString(p, "connectorId"))
                     ?? throw new AgentException(ErrorCodes.NotFound,
                         "Connector nahi mila.");
             case CommandTypes.ConnectorRemove:
-                return new { removed = _opt.Connectors.Remove(ReqString(p, "connectorId")) };
+            {
+                var removeId = ReqString(p, "connectorId");
+                if (ChannelParam(p) is not null)
+                {
+                    var removeChannel = ResolveChannel(p,
+                        "connector remove");
+                    var existing = _opt.Connectors.Get(removeId);
+                    if (existing is not null)
+                        ChannelRules.EnsureSameChannel(
+                            removeChannel, existing);
+                }
+                return new { removed = _opt.Connectors.Remove(removeId) };
+            }
             case CommandTypes.ConnectorUse:
             {
                 // Gate/record only: the actual platform work happens through
                 // browser/app commands. Cost approval + rotation gates ran
                 // earlier; workspace permission + allowed-task checks here.
+                // Channel lazmi aur connector sirf isi channel ka:
+                // doosre channel ka connector manga jaye to saaf rok.
+                var useChannel = ResolveChannel(p, "connector use");
                 var requestedId = OptString(p, "connectorId");
                 var connector = (string.IsNullOrWhiteSpace(requestedId)
-                    ? ZeroCostPolicy.SelectDefault(_opt.Connectors.List(),
+                    ? ZeroCostPolicy.SelectDefault(
+                        _opt.Connectors.List(
+                            channelId: useChannel.ChannelId),
                         OptString(p, "taskKind") ?? "")
                     : _opt.Connectors.Get(requestedId))
                     ?? throw new AgentException(ErrorCodes.NotFound,
-                        "Connector nahi mila.");
+                        "Channel \"" + useChannel.Name + "\" mein " +
+                        "connector nahi mila. Pehle isi channel ke " +
+                        "neeche connect karein.");
+                ChannelRules.EnsureSameChannel(useChannel, connector);
                 var workspaceId = ResolveWorkspaceId(p);
                 var workspace = string.IsNullOrWhiteSpace(workspaceId)
                     ? null : _opt.Workspaces.Get(workspaceId);
@@ -1462,6 +1625,8 @@ public sealed class CommandDispatcher
                 return new
                 {
                     authorized = true,
+                    channelId = useChannel.ChannelId,
+                    channelName = useChannel.Name,
                     connectorId = connector.ConnectorId,
                     platform = connector.Platform,
                     label = connector.Label,
@@ -1489,18 +1654,75 @@ public sealed class CommandDispatcher
                 var workspace = _opt.Workspaces.Get(workspaceId)
                     ?? throw new AgentException(ErrorCodes.NotFound,
                         "Workspace nahi mila: " + workspaceId);
+                // Channel lazmi: pipeline sirf isi channel ke
+                // connectors se chalegi (naam/id ya app mein chuna).
+                var pipeChannel = ResolveChannel(p, "video pipeline",
+                    warnIfDifferentFromActive: true);
                 var saveDestination = OptString(p, "saveDestination") ?? "";
                 if (saveDestination.Trim().Length > 0 &&
                     SaveDestinations.Normalize(saveDestination).Length == 0)
                     throw Invalid("saveDestination in mein se ho: " +
                         string.Join(", ", SaveDestinations.All));
+                // v0.7.3 schedule: upload tarikh di ho to wahi
+                // (pehli upload aaj+15 se pehle mana), na di ho
+                // to is channel ki agli khali tarikh auto.
+                // Production upload se 10 din pehle start.
+                var todayPkt = ChannelSchedule.TodayPkt(
+                    DateTimeOffset.UtcNow);
+                var uploadDateText = OptString(p, "uploadDate");
+                var uploadDate = string.IsNullOrWhiteSpace(
+                        uploadDateText)
+                    ? ChannelSchedule.NextUploadDate(todayPkt,
+                        _opt.Tasks.List()
+                            .Where(t => string.Equals(t.ChannelId,
+                                pipeChannel.ChannelId,
+                                StringComparison.OrdinalIgnoreCase) &&
+                                ChannelSchedule.TryParseDate(
+                                    t.UploadDate, out _))
+                            .Select(t =>
+                            {
+                                ChannelSchedule.TryParseDate(
+                                    t.UploadDate, out var d);
+                                return d;
+                            }))
+                    : ChannelSchedule.RequireUploadDate(
+                        uploadDateText, todayPkt);
+                var productionDate =
+                    ChannelSchedule.ProductionDate(uploadDate);
                 var steps = VideoPipelineTemplate.Steps(
                     OptString(p, "materialSource") ?? "",
                     OptString(p, "competitorOrNiche") ?? "",
                     OptString(p, "clipSource") ?? "",
-                    saveDestination);
+                    saveDestination, pipeChannel.Name,
+                    ChannelSchedule.DateFolderName(uploadDate),
+                    pipeChannel.VoicePlatform,
+                    pipeChannel.VoiceName);
+                // Folder tartib auto banao + verify (PC):
+                // Channel Naam/tarikh/clips — video + material
+                // (script/title/caption/thumbnail) tarikh
+                // folder mein, clips us ke andar.
+                var channelFolder = ChannelSchedule
+                    .ChannelFolderPath(
+                        _opt.Workspaces.FolderPath(workspace),
+                        pipeChannel.Name);
+                var dateFolder = ChannelSchedule.DateFolderPath(
+                    _opt.Workspaces.FolderPath(workspace),
+                    pipeChannel.Name, uploadDate);
+                var clipsFolder = Path.Combine(dateFolder, "clips");
+                Directory.CreateDirectory(clipsFolder);
+                if (!Directory.Exists(channelFolder) ||
+                    !Directory.Exists(dateFolder) ||
+                    !Directory.Exists(clipsFolder))
+                    throw new AgentException(ErrorCodes.OsError,
+                        "Channel/tarikh folder nahi ban saka: " +
+                        dateFolder);
+                var pipeTitle = OptString(p, "title") ??
+                    "Video pipeline";
+                if (!pipeTitle.Contains(pipeChannel.Name,
+                        StringComparison.OrdinalIgnoreCase))
+                    pipeTitle += " — " + pipeChannel.Name;
                 var task = _opt.Tasks.Create(
-                    OptString(p, "title") ?? "Video pipeline",
+                    pipeTitle,
                     OptString(p, "goalSummary") ??
                         "Checkpointed video pipeline (original content).",
                     CommandOrigins.Name(CommandOrigins.Parse(cmd.Origin)),
@@ -1513,11 +1735,50 @@ public sealed class CommandDispatcher
                     {
                         new() { Kind = "output",
                                 Path = _opt.Workspaces.FolderPath(workspace) },
-                    });
+                        new() { Kind = "output", Path = channelFolder },
+                        new() { Kind = "output", Path = dateFolder },
+                        new() { Kind = "output", Path = clipsFolder },
+                    },
+                    channelId: pipeChannel.ChannelId,
+                    channelName: pipeChannel.Name,
+                    uploadDate: ChannelSchedule.DateFolderName(
+                        uploadDate));
                 AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
                 return new
                 {
                     task = TaskPayload(task),
+                    channelId = pipeChannel.ChannelId,
+                    channelName = pipeChannel.Name,
+                    channelFolder,
+                    channelFolderName =
+                        ChannelRules.FolderName(pipeChannel.Name),
+                    driveChannelFolderName =
+                        ChannelRules.FolderName(pipeChannel.Name),
+                    // v0.7.3: folder naam+count verify dono jagah.
+                    channelFolderCheck = new
+                    {
+                        pc = ChannelRules.VerifyLocalFolder(
+                            channelFolder, pipeChannel.Name),
+                        googleDrive = ChannelRules.VerifyDriveFolder(
+                            ChannelRules.FolderName(pipeChannel.Name),
+                            pipeChannel.Name),
+                    },
+                    // v0.7.3 schedule + folder tartib.
+                    uploadDate = ChannelSchedule.DateFolderName(
+                        uploadDate),
+                    productionDate = ChannelSchedule.DateFolderName(
+                        productionDate),
+                    firstUploadDate = ChannelSchedule.DateFolderName(
+                        ChannelSchedule.FirstUploadDate(todayPkt)),
+                    dateFolder,
+                    dateFolderName = ChannelSchedule.DateFolderName(
+                        uploadDate),
+                    driveDateFolderPath = ChannelSchedule
+                        .DriveDateFolderPath(pipeChannel.Name,
+                            uploadDate),
+                    materialPaths = ChannelSchedule.MaterialPaths(
+                        dateFolder),
+                    clipsFolder,
                     policyChecklistRequired =
                         VideoPipelineTemplate.PolicyChecklistItems,
                     workspaceFolder = _opt.Workspaces.FolderPath(workspace),
@@ -1535,9 +1796,12 @@ public sealed class CommandDispatcher
                     {
                         "Tartib: title search -> title analyze tools -> cloud AI final title (title-ok) -> script analyze tools -> cloud AI final script (script-ok) -> cloud prompts -> clips prompts clip generator ko + thumbnail prompt ChatGPT ko -> clips folder save -> CapCut editing animation/effect sab -> save jagah select -> wahan bhejo.",
                         "Thumbnail sirf ChatGPT se; final title/script/prompts sirf cloud AI (Claude) se.",
-                        "Voice ElevenLabs, music Suno/Udio ya free, stock Pexels/Pixabay, edit CapCut.",
+                        "Voice channel ki select ki hui: AnyVoiceLab free long-form (terms: free plan commercial use mana, monetization ke liye Premium/ElevenLabs paid) ya ElevenLabs paid option. Music Suno/Udio ya free, stock Pexels/Pixabay, edit CapCut.",
                         "Paid/credits par kharcha pehle dikha kar approval (paid-approval gate); gate voice se approve nahi hota.",
-                        "Jo connector connect nahi, pehle Connectors page se connect karein (login user khud).",
+                        "Channel \"" + pipeChannel.Name + "\" ke connectors hi use honge — doosre channel se kuch nahi liya jayega; mismatch par rok.",
+                        "Folder tartib: Channel Naam/tarikh — video + script/title/caption/thumbnail/clips sab usi tarikh folder mein, Drive ho ya PC; galat channel/tarikh folder mein save rok hai.",
+                        "Schedule: uploading aaj se 15 din baad start, video upload tarikh se 10 din pehle banna start. Is video ki upload " + ChannelSchedule.DateFolderName(uploadDate) + ", production " + ChannelSchedule.DateFolderName(productionDate) + " se.",
+                        "Jo connector connect nahi, pehle Connectors page par yahi channel chun kar connect karein (login user khud).",
                         "Script policy checklist lazmi (reused/repetitious, AI disclosure, copyright, advertiser-friendly).",
                         "ElevenLabs account rotation/limit evasion mana hai.",
                         "Har step ka connector, halat, source + cost + output path checkpoint mein likhein; resume wahin se hoga.",
@@ -1602,6 +1866,104 @@ public sealed class CommandDispatcher
         catch { /* checkpoint bookkeeping must not mask the real result */ }
     }
 
+    /// <summary>Command mein diya channel (channel / channelName /
+    /// channelId — jo bhi aye).</summary>
+    private static string? ChannelParam(JsonElement p)
+    {
+        foreach (var key in new[] { "channel", "channelName",
+                     "channelId" })
+        {
+            var value = OptString(p, key);
+            if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Kaam ka channel pakka karo (v0.7.2): task bound ho to usi
+    /// task ka channel lazmi hai (param doosra channel de to
+    /// mismatch rok); warna param ka naam/id; warna app mein
+    /// chuna active channel; kuch na ho to channel_required rok.
+    /// </summary>
+    private ChannelRecord ResolveChannel(JsonElement p, string kaam,
+        bool warnIfDifferentFromActive = false)
+    {
+        var taskId = OptString(p, "taskId");
+        var task = string.IsNullOrWhiteSpace(taskId)
+            ? null : _opt.Tasks.Get(taskId);
+        var param = ChannelParam(p);
+        if (task is not null && task.ChannelId.Length > 0)
+        {
+            var taskChannel = _opt.Connectors.GetChannel(task.ChannelId)
+                ?? throw new AgentException(ErrorCodes.ChannelRequired,
+                    "Is kaam ka channel \"" + task.ChannelName +
+                    "\" ab nahi mila (delete ho gaya?). Connectors " +
+                    "page par channel dobara banayen/chunein — " +
+                    "doosre channel se kuch nahi liya jayega.");
+            if (param is not null)
+            {
+                var paramChannel = _opt.Connectors.RequireChannel(
+                    param, kaam);
+                if (!string.Equals(paramChannel.ChannelId,
+                        taskChannel.ChannelId,
+                        StringComparison.OrdinalIgnoreCase))
+                    throw new AgentException(
+                        ErrorCodes.ChannelMismatch,
+                        "Rok diya: yeh kaam channel \"" +
+                        taskChannel.Name + "\" ke liye hai, lekin " +
+                        "\"" + paramChannel.Name + "\" diya gaya. " +
+                        "Doosre channel se kuch nahi liya jayega.");
+            }
+            return taskChannel;
+        }
+        var resolved = _opt.Connectors.RequireChannel(param, kaam);
+        // v0.7.3 warning: kaam shuru honay wala hai aur kaam ka
+        // channel app mein chune channel se alag hai to pehle
+        // saaf warning — tasdeeq (confirmChannel) ke baghair
+        // galat channel par kaam shuru nahi hoga.
+        if (warnIfDifferentFromActive && param is not null &&
+            !(OptBool(p, "confirmChannel") ?? false))
+        {
+            var active = _opt.Connectors.ActiveChannel();
+            if (active is not null && !string.Equals(
+                    active.ChannelId, resolved.ChannelId,
+                    StringComparison.OrdinalIgnoreCase))
+                throw ChannelRules.ConfirmRequired(
+                    active.Name, resolved.Name);
+        }
+        return resolved;
+    }
+
+    private object ChannelPayload(ChannelRecord c)
+    {
+        // v0.7.3 khulasa: avatar + counts + aakhri kaam.
+        var s = ChannelSummaries.Build(
+            new[] { c }, _opt.Connectors.List(), _opt.Tasks.List(),
+            _opt.Connectors.ActiveChannelId).Single();
+        return new
+        {
+            channelId = c.ChannelId,
+            name = c.Name,
+            active = s.Active,
+            avatarInitial = s.AvatarInitial,
+            avatarColorHex = s.AvatarColorHex,
+            connectorsConnected = s.ConnectorsConnected,
+            connectorsTotal = s.ConnectorsTotal,
+            videoCount = s.VideoCount,
+            completedVideoCount = s.CompletedVideoCount,
+            lastWorkAtUtc = s.LastWorkAtUtc,
+            lastWorkLabel = s.LastWorkLabel,
+            countsLine = s.CountsLine,
+            voicePlatform = c.VoicePlatform,
+            voiceName = c.VoiceName,
+            channelFolderName = s.FolderName,
+            driveChannelFolderName = s.DriveFolderName,
+            clipsFolderName = ChannelRules.ClipsFolderName(c.Name),
+            createdAtUtc = c.CreatedAtUtc,
+            updatedAtUtc = c.UpdatedAtUtc,
+        };
+    }
+
     private string ResolveWorkspaceId(JsonElement p)
     {
         var workspaceId = OptString(p, "workspaceId");
@@ -1643,6 +2005,9 @@ public sealed class CommandDispatcher
     {
         taskId = t.TaskId,
         workspaceId = t.WorkspaceId,
+        channelId = t.ChannelId,
+        channelName = t.ChannelName,
+        uploadDate = t.UploadDate,
         title = t.Title,
         status = t.Status,
         currentStepIndex = t.CurrentStepIndex,
@@ -1657,6 +2022,9 @@ public sealed class CommandDispatcher
     {
         taskId = t.TaskId,
         workspaceId = t.WorkspaceId,
+        channelId = t.ChannelId,
+        channelName = t.ChannelName,
+        uploadDate = t.UploadDate,
         title = t.Title,
         goalSummary = t.GoalSummary,
         origin = t.Origin,

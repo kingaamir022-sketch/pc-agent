@@ -466,10 +466,51 @@ New command types (same envelope/origin/OTP gates as section 4):
   destination sirf upar wali list se. `saveDestination` pehle
   select ho to destination gate approved rehta hai. Reply mein
   `workflow` tartib, `gates[]`, `saveDestinations[]` ate hain.
+- Channels (v0.7.2): har channel ke apne connectors. `channel.list`
+  (dictionary tartib, active channel), `channel.create {name}` /
+  `channel.rename {channelId, name}` / `channel.delete {channelId}` /
+  `channel.select {channelId}` LOCAL-ONLY (naam user app mein likhta/
+  chunta hai); voice par `channel.*`/`connector.*` refused. Har
+  connector record par `channelId`+`channelName`; connect/test/
+  catalog/choose/use/register/pipeline se pehle channel lazmi
+  (`channel`/`channelName`/`channelId` param ya app mein chuna
+  active channel; task bound ho to usi task ka channel) — na ho to
+  `channel_required`, doosre channel ka connector ho to
+  `channel_mismatch` saaf rok. `connector.catalog/choose/test/use`
+  aur `pipeline.create` channel naam reply mein dete hain.
+  Pipeline task par `channelId`/`channelName`; PC par workspace
+  mein channel naam ka folder + `clips` auto-create+verify, reply
+  mein `channelFolder`/`clipsFolder`/`driveChannelFolderName`.
+  Destination `google-drive`/`pc-folder` ho to wahan channel naam
+  ka folder auto bana kar verify aur `outputPath` usi folder ka
+  lazmi hai — galat channel folder mein save checkpoint completion
+  par `channel_mismatch` rok (clipsSave par bhi).
+- Channels best + schedule (v0.7.3): `channel.list {search?}`
+  har channel ka khulasa deta hai (avatarInitial/avatarColorHex,
+  connectorsConnected/Total, videoCount/completedVideoCount,
+  lastWorkAtUtc/lastWorkLabel, countsLine, folder naam).
+  `channel.calendar {from?, to?, productionDate?}` tarikh ke
+  hisaab se days[] (entries dictionary tartib, ready/remaining
+  counts) + productionPlan (ek production din sab channels ki
+  videos) deta hai; voice par refused. `pipeline.create`
+  `uploadDate?` (yyyy-MM-dd; na dein to channel ki agli khali
+  tarikh — pehli upload aaj PKT+15, production upload−10) aur
+  `confirmChannel?` leta hai: kaam ka channel active channel
+  se alag ho aur tasdeeq na ho to `channel_confirm_required`
+  warning, kaam shuru nahi hota. Reply mein uploadDate,
+  productionDate, dateFolder, driveDateFolderPath,
+  materialPaths (script/title/caption/thumbnail/clipsFolder),
+  channelFolderCheck (PC/Drive naam+count verify). Folder
+  tartib `Channel Naam/tarikh/` dono jagah; galat tarikh folder
+  mein save bhi `channel_mismatch` rok hai.
 - Controller CLI equivalents: `task-create`, `task-checkpoint`,
   `task-list`, `task-resume`, `task-complete`, `task-pause`, `task-cancel`,
   `workspace-create/list/switch/archive`, `connector-add/list/use/catalog/choose/test`,
-  `pipeline-create` (all with `--origin`, `--approved`, `--task`).
+  `channel-list [--search]`, `channel-calendar
+  [--production-date]`, `pipeline-create [--upload-date]
+  [--confirm-channel]` (channel wale commands par
+  `--channel "Channel Naam"`; all with `--origin`, `--approved`,
+  `--task`).
 
 ## 10. Health monitor, boot repair, Muse-like shell (2026-12-24)
 

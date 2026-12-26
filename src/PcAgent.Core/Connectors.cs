@@ -9,7 +9,8 @@ namespace PcAgent.Core;
 /// liye connect ho, woh kaam wahi se hota hai:
 ///   script/title/description prompts = Claude (cloud AI),
 ///   thumbnail = ChatGPT (Canva design ke liye doosra rasta),
-///   voice = ElevenLabs, music = Suno/Udio,
+///   voice = AnyVoiceLab (free) / ElevenLabs (paid option),
+///   music = Suno/Udio,
 ///   stock = Pexels/Pixabay, edit = CapCut,
 ///   upload = YouTube/Facebook, save = Google Drive.
 ///
@@ -85,6 +86,16 @@ public static class ConnectorCatalog
     /// <summary>Dictionary tartib mein (v0.6.1 rule: har list).</summary>
     public static readonly ConnectorCatalogEntry[] All =
     {
+        E(ConnectorPlatforms.AnyVoiceLab, "AnyVoiceLab",
+            new[] { ConnectorPurposes.Voice },
+            ConnectorLoginRoutes.BrowserProfile, ZeroCostPolicy.Free,
+            "Free long-form TTS: 50,000 characters, login nahi. " +
+            "DHYAN terms (check 2026-12-26): Free plan par " +
+            "commercial use mana hai — YouTube monetization/" +
+            "ads/business ke liye site ka Premium lazmi hai.",
+            "https://anyvoicelab.com/long-form-text-to-speech-converter/",
+            "Lambi script ki voice banana (har channel ki apni " +
+            "voice select)."),
         E(ConnectorPlatforms.Canva, "Canva",
             new[] { ConnectorPurposes.Thumbnail, ConnectorPurposes.Design,
                     ConnectorPurposes.Image },
@@ -219,7 +230,8 @@ public static class ConnectorCatalog
         (ConnectorPurposes.Stock,
             new[] { ConnectorPlatforms.Pexels, ConnectorPlatforms.Pixabay }),
         (ConnectorPurposes.Voice,
-            new[] { ConnectorPlatforms.ElevenLabs }),
+            new[] { ConnectorPlatforms.AnyVoiceLab,
+                    ConnectorPlatforms.ElevenLabs }),
         (ConnectorPurposes.Music,
             new[] { ConnectorPlatforms.Suno, ConnectorPlatforms.Udio,
                     ConnectorPlatforms.Pixabay }),
@@ -238,15 +250,20 @@ public static class ConnectorCatalog
             .Platforms ?? Array.Empty<string>();
 
     /// <summary>
-    /// Maqsad ke liye connector chunna: pehle connect shuda free,
-    /// phir connect shuda paid (approval gate alag), warna catalog
-    /// ka pehla naam + needsConnect (user pehle connect karega).
+    /// Maqsad ke liye connector chunna — SIRF is channel ke
+    /// connectors mein se (v0.7.2: doosre channel ka connector
+    /// galti se kabhi nahi). Pehle connect shuda free, phir
+    /// connect shuda paid (approval gate alag), warna catalog
+    /// ka pehla naam + needsConnect (user pehle isi channel mein
+    /// connect karega).
     /// </summary>
     public static ConnectorChoice ChooseForPurpose(string purpose,
-        IEnumerable<ConnectorRecord> registered)
+        IEnumerable<ConnectorRecord> registered, ChannelRecord channel)
     {
         var platforms = PlatformsForPurpose(purpose);
-        var records = registered.ToList();
+        var records = registered.Where(r => string.Equals(
+            r.ChannelId, channel.ChannelId,
+            StringComparison.OrdinalIgnoreCase)).ToList();
         foreach (var pass in new[] { 0, 1 })
         {
             foreach (var platform in platforms)
@@ -260,10 +277,13 @@ public static class ConnectorCatalog
                 return new ConnectorChoice(purpose, platform,
                     record.ConnectorId, Connected: true,
                     NeedsApproval: paid,
-                    Note: paid
+                    Note: "Channel \"" + channel.Name + "\" ka " +
+                          "connector hai. " + (paid
                         ? "Yeh paid/credits wala hai — kharch se pehle " +
                           "approval lazmi hai."
-                        : "Kharcha: 0 (free).");
+                        : "Kharcha: 0 (free)."),
+                    ChannelId: channel.ChannelId,
+                    ChannelName: channel.Name);
             }
         }
         var first = platforms.FirstOrDefault() ?? "";
@@ -274,14 +294,20 @@ public static class ConnectorCatalog
                            ZeroCostPolicy.CostsMoney(entry.CostTier),
             Note: first.Length == 0
                 ? "Is maqsad ka koi connector catalog mein nahi hai."
-                : "Pehle " + (entry?.Name ?? first) +
-                  " connect karein (Connectors page se, login aap khud).");
+                : "Channel \"" + channel.Name + "\" mein pehle " +
+                  (entry?.Name ?? first) + " connect karein " +
+                  "(Connectors page par yahi channel chun kar, " +
+                  "login aap khud). Doosre channel ka connector " +
+                  "nahi liya jayega.",
+            ChannelId: channel.ChannelId,
+            ChannelName: channel.Name);
     }
 }
 
 public sealed record ConnectorChoice(
     string Purpose, string Platform, string? ConnectorId,
-    bool Connected, bool NeedsApproval, string Note);
+    bool Connected, bool NeedsApproval, string Note,
+    string ChannelId = "", string ChannelName = "");
 
 /// <summary>Catalog + registry mili hui halat (app card / command).</summary>
 public sealed record ConnectorStatus(
@@ -289,4 +315,5 @@ public sealed record ConnectorStatus(
     string[] PurposeLabels, string ConnectMethod, string CostTier,
     string CostNote, string ConnectUrl, string PurposeNote,
     bool Connected, string? ConnectorId, string AccountLabelMasked,
-    string LastTestedAtUtc, string LastTestResult);
+    string LastTestedAtUtc, string LastTestResult,
+    string ChannelId = "", string ChannelName = "");

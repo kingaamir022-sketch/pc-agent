@@ -74,6 +74,38 @@ public sealed class MainForm : Form
     // Connectors page (v0.6.7): har catalog card ki halat label
     private readonly Dictionary<string, WrapLabel> _connectorStatus =
         new();
+    // v0.7.2 channel-wise connectors: channel naam likh kar banao,
+    // chuno, edit/delete — har channel ke connectors alag.
+    private readonly ComboBox _channelCombo = new();
+    private readonly TextBox _channelNameBox = new();
+    private readonly WrapLabel _channelStateLabel = new("", 11f,
+        bold: true);
+    // v0.7.3: channel search + har channel ka card (avatar,
+    // counts, aakhri kaam) + Home par maujooda channel.
+    private readonly TextBox _channelSearchBox = new();
+    private readonly TableLayoutPanel _channelCardsHost = new()
+    {
+        ColumnCount = 1, Dock = DockStyle.Top, AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        BackColor = Theme.CardBg,
+    };
+    private string _channelCardsSignature = "";
+    private List<ChannelRecord> _visibleChannels = new();
+    private readonly ChannelAvatar _homeChannelAvatar = new();
+    private readonly WrapLabel _homeChannelLabel = new("", 13f,
+        bold: true);
+    private readonly WrapLabel _homeChannelCounts = new("", 10.5f,
+        muted: true);
+    private readonly ComboBox _homeChannelCombo = new();
+    private readonly WrapLabel _calendarLabel = new("", 11f);
+    // v0.7.3 har channel ki apni voice select.
+    private readonly ComboBox _channelVoiceCombo = new();
+    private readonly TextBox _channelVoiceNameBox = new();
+    private readonly WrapLabel _channelVoiceLabel = new("", 11f,
+        bold: true);
+    private readonly Dictionary<string, TextBox> _connectorAccount =
+        new();
+    private bool _syncingChannels;
     private readonly WrapLabel _connectorPageStatus = new("", 11f,
         bold: true);
     private readonly WrapLabel _healthLabel = new("", 11f);
@@ -1837,6 +1869,55 @@ public sealed class MainForm : Form
         goLogin.Click += (_, _) => ShowSection("login");
         Row(banner, goLogin);
 
+        // v0.7.3 maujooda channel Home par saaf: avatar, naam,
+        // counts, aur yahin se channel badalna.
+        var homeChannel = Card(stack, "Maujooda channel",
+            "Kaam isi channel ke connectors se hoga — galat " +
+            "channel ho to yahin se badlein", "plug",
+            Theme.PrimaryBg);
+        var homeChannelRow = new TableLayoutPanel
+        {
+            ColumnCount = 2, Dock = DockStyle.Top, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Theme.CardBg,
+        };
+        homeChannelRow.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Absolute, 68f));
+        homeChannelRow.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 100f));
+        _homeChannelAvatar.Size = new Size(56, 56);
+        _homeChannelAvatar.Dock = DockStyle.Top;
+        var homeChannelTexts = new TableLayoutPanel
+        {
+            ColumnCount = 1, Dock = DockStyle.Fill, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Theme.CardBg,
+        };
+        homeChannelTexts.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 100f));
+        Row(homeChannelTexts, _homeChannelLabel);
+        Row(homeChannelTexts, _homeChannelCounts);
+        homeChannelRow.Controls.Add(_homeChannelAvatar, 0, 0);
+        homeChannelRow.Controls.Add(homeChannelTexts, 1, 0);
+        Row(homeChannel, homeChannelRow);
+        Theme.StyleCombo(_homeChannelCombo);
+        _homeChannelCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_syncingChannels) return;
+            var channels = _host.Connectors.ListChannels();
+            var idx = _homeChannelCombo.SelectedIndex;
+            if (idx < 0 || idx >= channels.Count) return;
+            SwitchChannelWithWarning(channels[idx],
+                msg => _quickStatus.Text = msg);
+            RefreshUi();
+        };
+        Row(homeChannel, FormRow("Channel badlein",
+            _homeChannelCombo));
+        var goConnectors = Primary("Connectors Page Kholo",
+            variant: "secondary", icon: "plug");
+        goConnectors.Click += (_, _) => ShowSection("connectors");
+        Row(homeChannel, goConnectors);
+
         // PC ka khyal: kul score + rozana report ki jhalak Home par.
         var careCard = Card(stack, "PC ka khyal",
             "Har cheez ki halat, backup aur rozana report ek jagah",
@@ -3091,10 +3172,15 @@ public sealed class MainForm : Form
     {
         var (_, stack) = NewSection("connectors");
 
-        var intro = Card(stack, "Video ke connectors",
-            "Jo cheez jis kaam ke liye connect ho, woh kaam wahi se",
+        var intro = Card(stack, "Video ke connectors — channel ke hisaab se",
+            "Har channel ke apne connectors, naam ke saath",
             "plug");
         Row(intro, new WrapLabel(
+            "Pehle channel ka naam likh kar channel banayen, phir " +
+            "usi channel ke neeche sab connectors connect karein — " +
+            "har channel ka Claude/ChatGPT/Canva/YouTube alag, " +
+            "taake galti se kisi doosre channel se kuch na liya " +
+            "jaye. Kaam se pehle channel chunna lazmi hai. " +
             "Script, title aur description cloud AI (Claude) se; " +
             "thumbnail ChatGPT se; design Canva se; voice ElevenLabs; " +
             "music Suno/Udio; stock Pexels/Pixabay; edit CapCut; " +
@@ -3105,6 +3191,162 @@ public sealed class MainForm : Form
             "paid/credits par kharch se pehle approval lazmi hai.",
             11f));
         Row(intro, _connectorPageStatus);
+
+        // Channel card: naam likho, banao/chuno/edit/delete.
+        var channelCard = Card(stack, "Channel",
+            "Channel ka naam likhna lazmi hai", "plug",
+            Theme.PrimaryBg);
+        Row(channelCard, _channelStateLabel);
+        Theme.StyleTextBox(_channelSearchBox);
+        _channelSearchBox.PlaceholderText =
+            "Channel search karein (naam ka hissa likhein)";
+        _channelSearchBox.TextChanged += (_, _) =>
+            RefreshConnectorsUi();
+        Row(channelCard, FormRow("Channel search",
+            _channelSearchBox));
+        _channelCardsHost.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 100f));
+        Row(channelCard, _channelCardsHost);
+        Theme.StyleCombo(_channelCombo);
+        _channelCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_syncingChannels) return;
+            var idx = _channelCombo.SelectedIndex;
+            if (idx < 0 || idx >= _visibleChannels.Count) return;
+            SwitchChannelWithWarning(_visibleChannels[idx],
+                msg => _connectorPageStatus.Text = msg);
+            RefreshUi();
+        };
+        Row(channelCard, FormRow("Channel chunein", _channelCombo));
+        Theme.StyleTextBox(_channelNameBox);
+        _channelNameBox.PlaceholderText =
+            "Channel ka naam likhein (maslan: Mera Channel)";
+        Row(channelCard, FormRow("Channel ka naam", _channelNameBox));
+        var addChannel = Primary("Naya Channel Banao", icon: "check");
+        addChannel.Click += (_, _) =>
+        {
+            try
+            {
+                var created = _host.Connectors.CreateChannel(
+                    _channelNameBox.Text);
+                _host.Connectors.SelectChannel(created.ChannelId);
+                _channelNameBox.Text = "";
+                _connectorPageStatus.Text = "Channel \"" +
+                    created.Name + "\" ban gaya aur chun liya " +
+                    "gaya. Ab neeche isi channel ke connectors " +
+                    "connect karein (login aap khud).";
+            }
+            catch (AgentException ex)
+            {
+                _connectorPageStatus.Text = ex.Message;
+            }
+            RefreshUi();
+        };
+        var renameChannel = Primary("Naam Badlo",
+            variant: "secondary", icon: "check");
+        renameChannel.Click += (_, _) =>
+        {
+            var channel = SelectedChannel();
+            if (channel is null)
+            {
+                _connectorPageStatus.Text =
+                    "Pehle channel chunein, phir naam badlein.";
+                return;
+            }
+            try
+            {
+                var renamed = _host.Connectors.RenameChannel(
+                    channel.ChannelId, _channelNameBox.Text);
+                _channelNameBox.Text = "";
+                _connectorPageStatus.Text = "Channel ka naam " +
+                    "badal kar \"" + renamed.Name + "\" kar diya.";
+            }
+            catch (AgentException ex)
+            {
+                _connectorPageStatus.Text = ex.Message;
+            }
+            RefreshUi();
+        };
+        Row(channelCard, ButtonRow(addChannel, renameChannel));
+        var deleteChannel = Primary("Channel Delete Karo",
+            variant: "danger", icon: "trash");
+        deleteChannel.Click += (_, _) =>
+        {
+            var channel = SelectedChannel();
+            if (channel is null)
+            {
+                _connectorPageStatus.Text =
+                    "Pehle channel chunein, phir delete karein.";
+                return;
+            }
+            if (MessageBox.Show(this,
+                    "Channel \"" + channel.Name + "\" delete kar " +
+                    "dein? Is channel ke connectors ki halat bhi " +
+                    "saaf ho jayegi (asal accounts se logout aap " +
+                    "khud kar sakte hain). Doosre channels ko " +
+                    "kuch nahi hoga.",
+                    "PC Agent Connectors",
+                    MessageBoxButtons.YesNo) != DialogResult.Yes)
+                return;
+            var (deleted, removed) =
+                _host.Connectors.DeleteChannel(channel.ChannelId);
+            _connectorPageStatus.Text = deleted
+                ? "Channel \"" + channel.Name + "\" delete ho " +
+                  "gaya (" + removed + " connector halat saaf)."
+                : "Channel nahi mila.";
+            RefreshUi();
+        };
+        Row(channelCard, ButtonRow(deleteChannel));
+        // Channel ki voice: AnyVoiceLab free / ElevenLabs paid.
+        Row(channelCard, _channelVoiceLabel);
+        Theme.StyleCombo(_channelVoiceCombo);
+        _channelVoiceCombo.Items.AddRange(new object[]
+            { "AnyVoiceLab (free)", "ElevenLabs (paid option)" });
+        Row(channelCard, FormRow("Channel ki voice",
+            _channelVoiceCombo));
+        Theme.StyleTextBox(_channelVoiceNameBox);
+        _channelVoiceNameBox.PlaceholderText =
+            "Voice ka naam likhein (jo site par select ki)";
+        Row(channelCard, FormRow("Voice ka naam",
+            _channelVoiceNameBox));
+        var saveVoice = Primary("Voice Save Karo",
+            variant: "secondary", icon: "check");
+        saveVoice.Click += (_, _) =>
+        {
+            var channel = SelectedChannel();
+            if (channel is null)
+            {
+                _connectorPageStatus.Text =
+                    "Pehle channel banayen/chunein, phir us ki " +
+                    "voice select hogi.";
+                return;
+            }
+            var platform = _channelVoiceCombo.SelectedIndex == 1
+                ? ConnectorPlatforms.ElevenLabs
+                : ConnectorPlatforms.AnyVoiceLab;
+            var saved = _host.Connectors.SetChannelVoice(
+                channel.ChannelId, platform,
+                _channelVoiceNameBox.Text);
+            _connectorPageStatus.Text = "Channel \"" +
+                saved.Name + "\" ki voice save ho gayi: " +
+                (platform == ConnectorPlatforms.ElevenLabs
+                    ? "ElevenLabs (paid option)"
+                    : "AnyVoiceLab (free)") +
+                (saved.VoiceName.Length > 0
+                    ? " — \"" + saved.VoiceName + "\"" : "") +
+                ". Dhyan: AnyVoiceLab free plan par commercial " +
+                "use mana hai; monetization ke liye Premium " +
+                "ya ElevenLabs paid.";
+            RefreshUi();
+        };
+        Row(channelCard, ButtonRow(saveVoice));
+
+        // v0.7.3 calendar/schedule: kis channel ki kis tarikh
+        // ko konsi video upload, kitni tayyar/baqi.
+        var calendarCard = Card(stack, "Upload calendar",
+            "Uploading aaj se 15 din baad; video upload se 10 " +
+            "din pehle banna start", "clock", Theme.SuccessBg);
+        Row(calendarCard, _calendarLabel);
 
         foreach (var entry in ConnectorCatalog.All)
         {
@@ -3129,18 +3371,49 @@ public sealed class MainForm : Form
             var status = new WrapLabel("", 11f, bold: true);
             _connectorStatus[entry.Platform] = status;
             Row(card, status);
+            var accountBox = new TextBox
+            {
+                PlaceholderText = "Account label (maslan is " +
+                    "channel ka Gmail — masked save hoga)",
+            };
+            Theme.StyleTextBox(accountBox);
+            _connectorAccount[entry.Platform] = accountBox;
+            Row(card, FormRow("Account label", accountBox));
 
             var connect = Primary("Connect Karo", icon: "plug");
             connect.Click += async (_, _) =>
+            {
+                if (SelectedChannel() is null)
+                {
+                    _connectorPageStatus.Text =
+                        "Pehle upar channel ka naam likh kar " +
+                        "channel banayen/chunein — bina channel " +
+                        "connect nahi hoga.";
+                    RefreshUi();
+                    return;
+                }
                 await OpenConnectorAsync(captured);
+            };
             var confirm = Primary("Login Ho Gaya — Tasdeeq Karo",
                 variant: "secondary", icon: "check");
             confirm.Click += (_, _) =>
             {
-                _host.Connectors.MarkConnected(captured.Platform);
-                _connectorPageStatus.Text = captured.Name +
-                    " connect tasdeeq ho gayi. Ab is ka kaam yahin " +
-                    "se hoga.";
+                var channel = SelectedChannel();
+                if (channel is null)
+                {
+                    _connectorPageStatus.Text =
+                        "Pehle channel banayen/chunein — tasdeeq " +
+                        "usi channel ke neeche hogi.";
+                    RefreshUi();
+                    return;
+                }
+                _host.Connectors.MarkConnected(captured.Platform,
+                    channel,
+                    _connectorAccount[captured.Platform].Text);
+                _connectorPageStatus.Text = "Channel \"" +
+                    channel.Name + "\" mein " + captured.Name +
+                    " connect tasdeeq ho gayi. Ab is channel ka " +
+                    "kaam yahin se hoga.";
                 RefreshUi();
             };
             var test = Primary("Test Karo", variant: "secondary",
@@ -3151,8 +3424,18 @@ public sealed class MainForm : Form
                 variant: "ghost", icon: "trash");
             disconnect.Click += (_, _) =>
             {
-                _host.Connectors.MarkDisconnected(captured.Platform);
-                _connectorPageStatus.Text = captured.Name +
+                var channel = SelectedChannel();
+                if (channel is null)
+                {
+                    _connectorPageStatus.Text =
+                        "Pehle channel chunein.";
+                    RefreshUi();
+                    return;
+                }
+                _host.Connectors.MarkDisconnected(captured.Platform,
+                    channel);
+                _connectorPageStatus.Text = "Channel \"" +
+                    channel.Name + "\" mein " + captured.Name +
                     " ki halat saaf kar di. Account se logout " +
                     "browser mein aap khud kar sakte hain.";
                 RefreshUi();
@@ -3197,33 +3480,337 @@ public sealed class MainForm : Form
     /// user khud dekh sakta hai ke login zinda hai.</summary>
     private async Task TestConnectorAsync(ConnectorCatalogEntry entry)
     {
-        var record = _host.Connectors.List(entry.Platform)
-            .FirstOrDefault();
-        if (record is null || !record.Connected)
+        var channel = SelectedChannel();
+        if (channel is null)
         {
-            _connectorPageStatus.Text = entry.Name +
-                " abhi connect nahi hai — pehle Connect dabayen.";
+            _connectorPageStatus.Text =
+                "Pehle channel banayen/chunein, phir test hoga.";
             RefreshUi();
             return;
         }
-        _host.Connectors.MarkTested(entry.Platform, true,
+        var record = _host.Connectors.List(entry.Platform,
+                channel.ChannelId).FirstOrDefault();
+        if (record is null || !record.Connected)
+        {
+            _connectorPageStatus.Text = "Channel \"" + channel.Name +
+                "\" mein " + entry.Name + " abhi connect nahi " +
+                "hai — pehle yahi channel chun kar Connect dabayen.";
+            RefreshUi();
+            return;
+        }
+        _host.Connectors.MarkTested(entry.Platform, channel, true,
             "Connect halat maujood hai; page khol diya hai, login " +
             "zinda hai ya nahi aap dekh lein.");
         await OpenConnectorAsync(entry);
     }
 
+
+    /// <summary>v0.7.3: channel badalne se pehle saaf warning —
+    /// doosre channel par chalta/ruka kaam ho to pehle poochho,
+    /// galti se channel badal kar kaam galat jagah na jaye.</summary>
+    private bool SwitchChannelWithWarning(ChannelRecord target,
+        Action<string> status)
+    {
+        var active = _host.Connectors.ActiveChannel();
+        if (active is not null && string.Equals(active.ChannelId,
+                target.ChannelId, StringComparison.OrdinalIgnoreCase))
+            return true;
+        var busyElsewhere = _host.Tasks.List().Where(t =>
+            t.Status is TaskStatuses.Active or TaskStatuses.Paused &&
+            t.ChannelId.Length > 0 && !string.Equals(t.ChannelId,
+                target.ChannelId,
+                StringComparison.OrdinalIgnoreCase)).ToList();
+        if (active is not null && busyElsewhere.Count > 0 &&
+            MessageBox.Show(this,
+                "Dhyan dein: maujooda channel \"" + active.Name +
+                "\" hai aur wahan " + busyElsewhere.Count +
+                " kaam chal/ruka hua hai. Channel \"" +
+                target.Name + "\" par badlein? Naya kaam ab " +
+                "sirf \"" + target.Name + "\" ke connectors " +
+                "se hoga.",
+                "PC Agent — Channel badlein?",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            status("Channel nahi badla — maujooda channel \"" +
+                   active.Name + "\" hi hai.");
+            return false;
+        }
+        _host.Connectors.SelectChannel(target.ChannelId);
+        status("Dhyan dein: ab channel \"" + target.Name +
+               "\" hai — kaam sirf isi channel ke connectors " +
+               "se hoga.");
+        return true;
+    }
+
+    /// <summary>v0.7.3 ek channel card: avatar, naam, counts,
+    /// aakhri kaam, Chunein button (chuna hua saaf dikhe).</summary>
+    private TableLayoutPanel ChannelCardRow(ChannelSummary summary)
+    {
+        var row = new TableLayoutPanel
+        {
+            ColumnCount = 3, Dock = DockStyle.Top, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = summary.Active ? Theme.PrimaryBg
+                : Theme.CardBg,
+            Margin = new Padding(0, 3, 0, 3),
+            Padding = new Padding(10, 8, 10, 8),
+        };
+        row.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Absolute, 68f));
+        row.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 100f));
+        row.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Absolute, 170f));
+        var avatar = new ChannelAvatar { Size = new Size(56, 56) };
+        avatar.BackColor = row.BackColor;
+        avatar.SetChannel(summary.Name);
+        var texts = new TableLayoutPanel
+        {
+            ColumnCount = 1, Dock = DockStyle.Fill, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = row.BackColor,
+        };
+        texts.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 100f));
+        var name = new WrapLabel(
+            summary.Name + (summary.Active
+                ? "  (chuna hua channel)" : ""), 12.5f, bold: true)
+        { BackColor = row.BackColor };
+        var counts = new WrapLabel(summary.CountsLine, 10.5f,
+            muted: true) { BackColor = row.BackColor };
+        var folder = new WrapLabel(
+            "Folder: \"" + summary.FolderName +
+            "\" (Drive/PC dono jagah yahi naam)", 10f,
+            muted: true) { BackColor = row.BackColor };
+        Row(texts, name);
+        Row(texts, counts);
+        Row(texts, folder);
+        var pick = Primary(summary.Active
+            ? "Chuna Hua Hai" : "Yeh Channel Chunein",
+            variant: summary.Active ? "secondary" : "primary",
+            icon: "check");
+        pick.Enabled = !summary.Active;
+        pick.Dock = DockStyle.Fill;
+        var channelId = summary.ChannelId;
+        pick.Click += (_, _) =>
+        {
+            var channel = _host.Connectors.GetChannel(channelId);
+            if (channel is null) return;
+            SwitchChannelWithWarning(channel,
+                msg => _connectorPageStatus.Text = msg);
+            RefreshUi();
+        };
+        row.Controls.Add(avatar, 0, 0);
+        row.Controls.Add(texts, 1, 0);
+        row.Controls.Add(pick, 2, 0);
+        return row;
+    }
+
+    /// <summary>v0.7.3 Home par maujooda channel taza karo:
+    /// avatar, naam, counts, badalne wala dropdown.</summary>
+    private void RefreshHomeChannel()
+    {
+        var channels = _host.Connectors.ListChannels();
+        var active = _host.Connectors.ActiveChannel();
+        _syncingChannels = true;
+        try
+        {
+            var names = channels.Select(c => c.Name).ToArray();
+            var current = _homeChannelCombo.Items.Cast<object>()
+                .Select(i => i.ToString() ?? "").ToArray();
+            if (!names.SequenceEqual(current))
+            {
+                _homeChannelCombo.Items.Clear();
+                _homeChannelCombo.Items.AddRange(names);
+            }
+            var index = active is null ? -1
+                : channels.FindIndex(c =>
+                    c.ChannelId == active.ChannelId);
+            if (_homeChannelCombo.SelectedIndex != index)
+                _homeChannelCombo.SelectedIndex = index;
+        }
+        finally { _syncingChannels = false; }
+        if (active is null)
+        {
+            _homeChannelAvatar.SetChannel("Channel");
+            SetWrap(_homeChannelLabel, "Abhi koi channel nahi hai");
+            SetWrap(_homeChannelCounts,
+                "Connectors page par channel ka naam likh kar " +
+                "channel banayen — har channel ke connectors " +
+                "alag honge.");
+            return;
+        }
+        var summary = _host.Connectors
+            .Summaries(_host.Tasks.List())
+            .Single(x => x.ChannelId == active.ChannelId);
+        _homeChannelAvatar.SetChannel(active.Name);
+        SetWrap(_homeChannelLabel, active.Name);
+        SetWrap(_homeChannelCounts, summary.CountsLine +
+            " · Folder: \"" + summary.FolderName + "\"");
+    }
+
+    private ChannelRecord? SelectedChannel() =>
+        _host.Connectors.ActiveChannel();
+
+    /// <summary>v0.7.3 calendar view: tarikh ke hisaab se sab
+    /// channels ki uploads, tayyar/baqi gintee ke saath.</summary>
+    private void RefreshCalendarLabel()
+    {
+        var today = ChannelSchedule.TodayPkt(
+            DateTimeOffset.UtcNow);
+        var days = ChannelCalendar.Build(_host.Tasks.List());
+        var lines = new List<string>
+        {
+            "Aaj: " + ChannelSchedule.DateFolderName(today) +
+            " · Pehli upload: " + ChannelSchedule.DateFolderName(
+                ChannelSchedule.FirstUploadDate(today)) +
+            " (production " + ChannelSchedule.DateFolderName(
+                ChannelSchedule.ProductionDate(
+                    ChannelSchedule.FirstUploadDate(today))) +
+            " se)",
+            "Folder tartib: Channel Naam/tarikh — video + " +
+            "script/title/caption/thumbnail/clips usi mein " +
+            "(Drive/PC dono).",
+        };
+        if (days.Count == 0)
+            lines.Add("Abhi koi video schedule nahi hai — " +
+                      "pipeline shuru karte hi tarikh yahan " +
+                      "aa jayegi.");
+        foreach (var day in days.Take(14))
+        {
+            lines.Add("");
+            lines.Add("Upload " + day.UploadDate +
+                      " (production " + day.ProductionDate +
+                      " se) — tayyar " + day.ReadyCount +
+                      ", baqi " + day.RemainingCount);
+            foreach (var e in day.Entries)
+                lines.Add("  [" + e.AvatarInitial + "] " +
+                          e.ChannelName + ": " + e.VideoTitle +
+                          " — " + e.StatusLabel + " (" +
+                          e.DriveDateFolderPath + ")");
+        }
+        if (days.Count > 14)
+            lines.Add("... aur " + (days.Count - 14) +
+                      " din calendar mein hain.");
+        SetWrap(_calendarLabel, string.Join("\n", lines));
+    }
+
     private void RefreshConnectorsUi()
     {
-        foreach (var status in _host.Connectors.CatalogStatus())
+        // v0.7.3: search filter + channel cards (avatar/counts/
+        // aakhri kaam), sab dictionary tartib mein.
+        var summaries = _host.Connectors.Summaries(
+            _host.Tasks.List(), _channelSearchBox.Text);
+        _visibleChannels = summaries
+            .Select(x => _host.Connectors.GetChannel(x.ChannelId)!)
+            .ToList();
+        var active = _host.Connectors.ActiveChannel();
+        _syncingChannels = true;
+        try
+        {
+            var names = summaries.Select(x => x.Name).ToArray();
+            var current = _channelCombo.Items.Cast<object>()
+                .Select(i => i.ToString() ?? "").ToArray();
+            if (!names.SequenceEqual(current))
+            {
+                _channelCombo.Items.Clear();
+                _channelCombo.Items.AddRange(names);
+            }
+            var index = active is null ? -1
+                : summaries.FindIndex(x =>
+                    x.ChannelId == active.ChannelId);
+            if (_channelCombo.SelectedIndex != index)
+                _channelCombo.SelectedIndex = index;
+        }
+        finally { _syncingChannels = false; }
+        var signature = string.Join("|", summaries.Select(x =>
+            x.ChannelId + ":" + x.Active + ":" +
+            x.ConnectorsConnected + ":" + x.VideoCount + ":" +
+            x.CompletedVideoCount + ":" + x.LastWorkAtUtc + ":" +
+            x.Name));
+        if (signature != _channelCardsSignature)
+        {
+            _channelCardsSignature = signature;
+            _channelCardsHost.SuspendLayout();
+            foreach (Control c in _channelCardsHost.Controls)
+                c.Dispose();
+            _channelCardsHost.Controls.Clear();
+            _channelCardsHost.RowStyles.Clear();
+            if (summaries.Count == 0)
+            {
+                var empty = new WrapLabel(
+                    _channelSearchBox.Text.Trim().Length > 0
+                        ? "Search se koi channel nahi mila — " +
+                          "naam check karein ya search saaf karein."
+                        : "Abhi koi channel nahi hai — neeche " +
+                          "channel ka naam likh kar banayen.",
+                    11f, muted: true);
+                Row(_channelCardsHost, empty);
+            }
+            foreach (var summary in summaries)
+                Row(_channelCardsHost, ChannelCardRow(summary));
+            _channelCardsHost.ResumeLayout();
+        }
+        var activeSummary = summaries.FirstOrDefault(x => x.Active);
+        var stateText = active is null
+            ? "Abhi koi channel nahi hai — channel ka naam likh " +
+              "kar \"Naya Channel Banao\" dabayen."
+            : "Chuna hua channel: \"" + active.Name + "\" — " +
+              "neeche sab connectors isi channel ke hain." +
+              (activeSummary is null ? ""
+                  : " " + activeSummary.CountsLine + ".");
+        if (_channelStateLabel.Text != stateText)
+            _channelStateLabel.Text = stateText;
+        RefreshCalendarLabel();
+        if (active is null)
+        {
+            SetWrap(_channelVoiceLabel,
+                "Voice: pehle channel banayen/chunein.");
+        }
+        else
+        {
+            SetWrap(_channelVoiceLabel,
+                "Channel \"" + active.Name + "\" ki voice: " +
+                (active.VoicePlatform ==
+                     ConnectorPlatforms.ElevenLabs
+                    ? "ElevenLabs (paid option)"
+                    : "AnyVoiceLab (free long-form, 50K)") +
+                (active.VoiceName.Length > 0
+                    ? " — \"" + active.VoiceName + "\"" : "") +
+                ". Free plan commercial use mana hai " +
+                "(monetization = Premium/ElevenLabs).");
+            var voiceIndex = active.VoicePlatform ==
+                ConnectorPlatforms.ElevenLabs ? 1 : 0;
+            if (!_channelVoiceCombo.Focused &&
+                _channelVoiceCombo.SelectedIndex != voiceIndex)
+                _channelVoiceCombo.SelectedIndex = voiceIndex;
+            if (!_channelVoiceNameBox.Focused &&
+                _channelVoiceNameBox.Text != active.VoiceName)
+                _channelVoiceNameBox.Text = active.VoiceName;
+        }
+        if (active is null)
+        {
+            foreach (var label in _connectorStatus.Values)
+            {
+                const string none =
+                    "○ Pehle channel banayen/chunein";
+                if (label.Text != none) label.Text = none;
+            }
+            return;
+        }
+        foreach (var status in _host.Connectors.CatalogStatus(active))
         {
             if (!_connectorStatus.TryGetValue(status.Platform,
                     out var label))
                 continue;
             var text = status.Connected
-                ? "● Connect hai" +
+                ? "● Connect hai — channel \"" + status.ChannelName +
+                  "\"" +
                   (status.AccountLabelMasked.Length > 0
                       ? " (" + status.AccountLabelMasked + ")" : "")
-                : "○ Connect nahi hai";
+                : "○ Connect nahi hai — channel \"" +
+                  status.ChannelName + "\"";
             if (status.LastTestResult.Length > 0)
                 text += "  ·  Aakhri test: " + status.LastTestResult;
             if (label.Text != text) label.Text = text;
@@ -3939,6 +4526,7 @@ public sealed class MainForm : Form
             _heroChipLogin.SetState(loginSnap.LoggedIn
                 ? "Login hai" : "Login nahi", loginSnap.LoggedIn);
             RefreshSteps();
+            RefreshHomeChannel();
             SetWrap(_homeSummary, stopped
                 ? "STOP mode hai — sab remote commands band hain. Dobara ON bayein " +
                   "taraf walay haray button se hoga, sirf is PC se."
@@ -4025,6 +4613,7 @@ public sealed class MainForm : Form
                     (w.Archived ? "  (archive)" : "")).DefaultIfEmpty(
                     "Abhi koi workspace nahi hai."));
             FillList(_connectorsList, _host.Connectors.List().Select(c =>
+                $"{(c.ChannelName.Length > 0 ? c.ChannelName : "(bina channel)")} | " +
                 $"{c.Platform} | {c.Label} | {c.AccountLabelMasked} | " +
                 $"{c.LoginRoute} | kharcha: {c.CostTier}").DefaultIfEmpty(
                 "Abhi koi connector register nahi hai."));

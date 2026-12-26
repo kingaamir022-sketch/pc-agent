@@ -512,3 +512,79 @@ Facebook chat-head jaisa assistant, Muse design mein:
   (Core) mein test pin hai.
 - **Preview**: `docs/mockups/floating-v071.png`
   (`docs/make-floating-v071-mockup.py`).
+
+## v0.7.2 — Channel-wise connectors + channel folder
+
+User order: "har alg channel ky liye alg cloud connect rkhna hy,
+wohn channel ka name likhna hoga taky kabi kisi galt sy kuch na
+liya jay — yah sab connectors mein hona chahiya" + "jo videos
+jis channel ki hain, save Google Drive ho ya PC, har channel ke
+naam se folder auto bane aur videos usi folder mein save hon."
+
+- **Connectors page** ke upar **Channel card**: channel ka naam
+  likho, **Naya Channel Banao / Naam Badlo / Channel Delete**,
+  dropdown se channel chuno (dictionary tartib). Chuna hua
+  channel saaf likha ata hai; neeche sab connector cards usi
+  channel ke hain, halat mein channel naam + masked account
+  label dikhta hai. Har card par account label likhne ki jagah.
+- **Bina channel kuch nahi**: connect/tasdeeq/test/choose/use/
+  pipeline se pehle channel lazmi (`channel_required` rok).
+  Doosre channel ka connector manga jaye to `channel_mismatch`
+  rok — galti se doosre channel se kuch nahi liya jata. Task
+  bound ho to usi task ka channel lazmi hai.
+- **Channel folder**: pipeline par PC par workspace ke andar
+  channel naam ka folder + `clips` auto banta aur verify hota
+  hai; destination Drive/PC ho to wahan bhi channel naam ka
+  folder auto bana kar verify, outputPath usi folder ka lazmi
+  — galat channel folder mein save checkpoint par rok hai.
+- Channel add/edit/delete/select **sirf app se** (local-only),
+  `channel.list` remote; voice par channel/connector mana.
+  Login agent kabhi nahi dalti.
+- **Preview**: `docs/mockups/channels-v072.png`
+  (`docs/make-channels-v072-mockup.py`).
+
+## v0.7.3 — Channel best + folder tartib + schedule calendar
+
+User: "ok thek hy lakin ur best karo isy" + folder tartib order.
+
+- **Avatar**: har channel ka gol rang-daar avatar, naam ka pehla
+  harf, rang naam se pakka (Core `ChannelRules.Avatar*`, 8 naram
+  rang). Connectors channel cards, Home card aur floating panel
+  par wahi avatar.
+- **Search + cards**: Connectors Channel card mein search box
+  (naam ka hissa, dictionary tartib filter) aur har channel ka
+  card — avatar, naam, counts (connectors connect/total, videos,
+  mukammal, aakhri kaam), folder naam, "Yeh Channel Chunein"
+  button; chuna hua channel naram rang se saaf.
+- **Home + floating**: maujooda channel avatar/naam/counts ke
+  saath, dropdown se wahin badla ja sakta hai. Doosre channel
+  par chalta/ruka kaam ho to badalne se pehle warning dialog.
+- **Warning gate**: pipeline ka channel app mein chune channel
+  se alag ho to `channel_confirm_required` saaf warning —
+  tasdeeq (`confirmChannel`) ke baghair kaam shuru nahi.
+  (Connectors page dropdown bug bhi theek: pehle dropdown
+  badalne se asal channel nahi badalta tha.)
+- **Folder tartib**: `Channel Naam/yyyy-MM-dd/` tarikh folder;
+  andar video + script.txt/title.txt/caption.txt/thumbnail.jpg
+  + `clips/`. Drive/PC dono par yahi; galat channel/tarikh
+  folder mein save checkpoint par rok. Folder naam+count verify
+  PC (gin kar) aur Drive (naam+count) dono ke liye.
+- **Schedule**: pehli upload aaj (PKT) + 15 din, production
+  upload − 10 din. Pipeline upload tarikh na di jaye to channel
+  ki agli khali tarikh auto (ek din, ek channel, ek video);
+  di jaye to pehli upload se pehle mana. 4+ channels: ek
+  production din sab ki us din wali videos.
+- **Calendar**: Connectors page "Upload calendar" card +
+  `channel.calendar` command — tarikh ke hisaab se sab channels
+  (dictionary tartib), tayyar/baqi gintee, production din plan.
+- **Voice connector AnyVoiceLab** (user source
+  anyvoicelab.com/long-form-text-to-speech-converter): catalog
+  mein pehla (dictionary tartib), free long-form 50K, no login.
+  Har channel ki apni voice select (AnyVoiceLab free /
+  ElevenLabs paid option + voice naam) channel card par save;
+  pipeline voice step usi platform/voice se. Terms note har
+  jagah saaf (check 2026-12-26, site FAQ/payment plans): Free
+  plan commercial use mana, monetization ke liye Premium
+  lazmi — jhoota free-commercial dawa kahin nahi.
+- **Preview**: `docs/mockups/channels-v073.png`
+  (`docs/make-channels-v073-mockup.py`).

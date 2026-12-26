@@ -1361,6 +1361,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="legitimately-owned account within platform policy")
     p.add_argument("--workspace-id", default=None,
                    help="also allow this connector in that workspace")
+    p.add_argument("--channel", default=None, help="channel ka naam/id (lazmi: kaam sirf isi channel ke connectors se; na dein to app mein chuna channel)")
     p.set_defaults(func=lambda a: cmd_typed(a, "connector.register", {
         "label": a.label, "platform": a.platform,
         "accountLabel": a.account_label or "",
@@ -1371,13 +1372,47 @@ def build_parser() -> argparse.ArgumentParser:
         "policyFlags": _json_arg(a.policy_flags_json,
                                  "--policy-flags-json") or [],
         "policyAttestation": a.policy_attestation,
+        "channel": a.channel,
         "workspaceId": a.workspace_id}))
 
     p = sub.add_parser("connector-list", help="connector.list")
     _add_typed_options(p)
     p.add_argument("--platform", default=None)
+    p.add_argument("--channel", default=None, help="channel ka naam/id (lazmi: kaam sirf isi channel ke connectors se; na dein to app mein chuna channel)")
     p.set_defaults(func=lambda a: cmd_typed(a, "connector.list", {
-        k: v for k, v in {"platform": a.platform}.items() if v is not None}))
+        k: v for k, v in {"platform": a.platform,
+                          "channel": a.channel}.items()
+        if v is not None}))
+
+    p = sub.add_parser("channel-list",
+                       help="channel.list: sab channels + chuna hua "
+                            "channel (add/edit/delete sirf app se)")
+    _add_typed_options(p)
+    p.add_argument("--search", default=None,
+                   help="channel naam ka hissa (search filter)")
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "channel.list",
+        {k: v for k, v in {"search": a.search}.items()
+         if v is not None}))
+
+    p = sub.add_parser("channel-calendar",
+                       help="channel.calendar: kis channel ki kis "
+                            "tarikh ko konsi video upload, kitni "
+                            "tayyar/baqi + production din plan")
+    _add_typed_options(p)
+    p.add_argument("--from", dest="from_date", default=None,
+                   help="upload tarikh se (2027-01-10)")
+    p.add_argument("--to", dest="to_date", default=None,
+                   help="upload tarikh tak (2027-01-10)")
+    p.add_argument("--production-date", default=None,
+                   help="production din (upload se 10 din pehle)")
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "channel.calendar",
+        {k: v for k, v in {"from": a.from_date,
+                            "to": a.to_date,
+                            "productionDate":
+                                a.production_date}.items()
+         if v is not None}))
 
     p = sub.add_parser("connector-use",
                        help="connector.use: gate/record use; credits need "
@@ -1390,19 +1425,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--task-kind", default=None)
     p.add_argument("--estimated-credits", type=float, default=0.0)
     p.add_argument("--purpose", default=None)
+    p.add_argument("--channel", default=None, help="channel ka naam/id (lazmi: kaam sirf isi channel ke connectors se; na dein to app mein chuna channel)")
     p.set_defaults(func=lambda a: cmd_typed(a, "connector.use", {
         k: v for k, v in {
             "connectorId": a.connector_id, "workspaceId": a.workspace_id,
             "taskId": a.task_id, "stepIndex": a.step_index,
             "taskKind": a.task_kind or "",
             "estimatedCredits": a.estimated_credits,
-            "purpose": a.purpose or ""}.items() if v is not None}))
+            "purpose": a.purpose or "",
+            "channel": a.channel}.items() if v is not None}))
 
     p = sub.add_parser("connector-catalog",
-                       help="connector.catalog: sab connectors + halat")
+                       help="connector.catalog: is channel ke "
+                            "connectors + halat")
     _add_typed_options(p)
+    p.add_argument("--channel", default=None, help="channel ka naam/id (lazmi: kaam sirf isi channel ke connectors se; na dein to app mein chuna channel)")
     p.set_defaults(func=lambda a: cmd_typed(
-        a, "connector.catalog", {}))
+        a, "connector.catalog",
+        {k: v for k, v in {"channel": a.channel}.items()
+          if v is not None}))
 
     p = sub.add_parser("connector-choose",
                        help="connector.choose: maqsad ke liye connector "
@@ -1413,20 +1454,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--purpose", required=True,
                    help="script|title|description|thumbnail|design|"
                         "voice|music|stock|edit|upload|storage|research")
+    p.add_argument("--channel", default=None, help="channel ka naam/id (lazmi: kaam sirf isi channel ke connectors se; na dein to app mein chuna channel)")
+    p.add_argument("--task-id", default=None,
+                   help="pipeline task id (usi task ka channel lazmi)")
     p.set_defaults(func=lambda a: cmd_typed(
-        a, "connector.choose", {"purpose": a.purpose}))
+        a, "connector.choose",
+        {k: v for k, v in {"purpose": a.purpose,
+                            "channel": a.channel,
+                            "taskId": a.task_id}.items()
+          if v is not None}))
 
     p = sub.add_parser("connector-test",
                        help="connector.test: connect halat check")
     _add_typed_options(p)
     p.add_argument("--platform", required=True)
+    p.add_argument("--channel", default=None, help="channel ka naam/id (lazmi: kaam sirf isi channel ke connectors se; na dein to app mein chuna channel)")
     p.set_defaults(func=lambda a: cmd_typed(
-        a, "connector.test", {"platform": a.platform}))
+        a, "connector.test",
+        {k: v for k, v in {"platform": a.platform,
+                            "channel": a.channel}.items()
+          if v is not None}))
 
     p = sub.add_parser("pipeline-create",
                        help="pipeline.create: checkpointed video pipeline")
     _add_typed_options(p)
     p.add_argument("--workspace-id", default=None)
+    p.add_argument("--channel", default=None,
+                   help="channel ka naam/id LAZMI: pipeline sirf "
+                        "isi channel ke connectors se; Drive/PC "
+                        "save isi channel naam ke folder mein")
     p.add_argument("--title", default=None)
     p.add_argument("--material-source", default=None,
                    help="where material comes from (user states this)")
@@ -1434,6 +1490,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--clip-source", default=None,
                    help="claude or the chosen clip generator")
     p.add_argument("--approved-cost-credits", type=float, default=0.0)
+    p.add_argument("--upload-date", default=None,
+                   help="upload tarikh 2027-01-10 (na dein to "
+                        "channel ki agli khali tarikh auto; "
+                        "pehli upload aaj se 15 din baad, "
+                        "production 10 din pehle)")
+    p.add_argument("--confirm-channel", action="store_true",
+                   help="tasdeeq: kaam isi channel par hai chahe "
+                        "app mein doosra channel chuna ho "
+                        "(warning ke baad)")
     p.add_argument("--save-destination", default=None,
                    choices=("muse", "google-drive", "pc-folder",
                             "youtube", "facebook"),
@@ -1442,11 +1507,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=lambda a: cmd_typed(a, "pipeline.create", {
         k: v for k, v in {
             "workspaceId": a.workspace_id,
+            "channel": a.channel,
             "title": a.title or "Video pipeline",
             "materialSource": a.material_source or "",
             "competitorOrNiche": a.competitor_or_niche or "",
             "clipSource": a.clip_source or "",
             "saveDestination": a.save_destination,
+            "confirmChannel": True if a.confirm_channel else None,
+            "uploadDate": a.upload_date,
             "approvedCostCredits": a.approved_cost_credits,
         }.items() if v is not None}))
 

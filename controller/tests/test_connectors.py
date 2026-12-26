@@ -52,3 +52,53 @@ class TestConnectorPolicyMirror(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestChannelsV072(unittest.TestCase):
+    def test_channel_badlao_local_only_list_remote(self):
+        for ctype in ("channel.create", "channel.rename",
+                      "channel.delete", "channel.select"):
+            decision = policy.check_secret_in_chat(
+                "channel banao", ctype, {"name": "History Channel"})
+            self.assertFalse(decision.allowed, ctype)
+        self.assertTrue(policy.check_secret_in_chat(
+            "channels dekho", "channel.list", {}).allowed)
+
+    def test_voice_channel_mana(self):
+        for ctype in ("channel.list", "channel.create"):
+            self.assertFalse(policy.check_voice(ctype, {}).allowed)
+
+    def test_cli_channel_options(self):
+        parser = pc_agent.build_parser()
+        args = parser.parse_args(
+            ["pipeline-create", "--channel", "History Channel"])
+        self.assertEqual("History Channel", args.channel)
+        args = parser.parse_args(
+            ["connector-choose", "--purpose", "script",
+             "--channel", "Quiz Channel"])
+        self.assertEqual("Quiz Channel", args.channel)
+        args = parser.parse_args(["channel-list"])
+        self.assertTrue(callable(args.func))
+
+
+class TestChannelsV073(unittest.TestCase):
+    def test_calendar_remote_voice_mana(self):
+        self.assertTrue(policy.check_secret_in_chat(
+            "calendar dekho", "channel.calendar", {}).allowed)
+        self.assertFalse(
+            policy.check_voice("channel.calendar", {}).allowed)
+        self.assertIsNone(
+            policy.classify_permission("channel.calendar", {}, None))
+
+    def test_cli_search_calendar_schedule_options(self):
+        parser = pc_agent.build_parser()
+        args = parser.parse_args(["channel-list", "--search", "hist"])
+        self.assertEqual("hist", args.search)
+        args = parser.parse_args(
+            ["channel-calendar", "--production-date", "2026-12-31"])
+        self.assertEqual("2026-12-31", args.production_date)
+        args = parser.parse_args(
+            ["pipeline-create", "--channel", "Quiz Channel",
+             "--upload-date", "2027-01-10", "--confirm-channel"])
+        self.assertEqual("2027-01-10", args.upload_date)
+        self.assertTrue(args.confirm_channel)

@@ -659,6 +659,13 @@ public static class PlainActivity
             "connector.test" => "Connector test kiya",
             "connector.choose" => "Kaam ke liye connector chuna",
             _ when type.StartsWith("connector.") => "Connector ka kaam kiya",
+            "channel.list" => "Channels ki halat dekhi",
+            "channel.create" => "Naya channel banaya",
+            "channel.rename" => "Channel ka naam badla",
+            "channel.delete" => "Channel delete kiya",
+            "channel.select" => "Channel chuna",
+            "channel.calendar" => "Channel calendar dekha",
+            _ when type.StartsWith("channel.") => "Channel ka kaam kiya",
             _ when type.StartsWith("pipeline.") => "Video pipeline ka kaam kiya",
             _ => "Ek kaam kiya",
         };

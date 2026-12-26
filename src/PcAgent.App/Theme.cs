@@ -1211,3 +1211,55 @@ internal sealed class ComposerPanel : Panel
         g.DrawPath(pen, path);
     }
 }
+
+/// <summary>v0.7.3 channel avatar: gol rang-daar dayra, beech mein
+/// channel naam ka pehla harf. Rang naam se pakka (Core hisaab),
+/// har channel door se pehchana jata hai. Size DeviceDpi se —
+/// 150% scaling par harf kata nahi.</summary>
+internal sealed class ChannelAvatar : Panel
+{
+    private string _initial = "C";
+    private Color _fill = Theme.Primary;
+
+    public ChannelAvatar()
+    {
+        BackColor = Theme.CardBg;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.UserPaint | ControlStyles.ResizeRedraw |
+            ControlStyles.Opaque, true);
+        Margin = new Padding(0, 0, 12, 0);
+    }
+
+    public void SetChannel(string channelName)
+    {
+        var initial = ChannelRules.AvatarInitial(channelName);
+        var fill = Theme.C(ChannelRules.AvatarColorHex(channelName));
+        if (_initial == initial && _fill == fill) return;
+        _initial = initial;
+        _fill = fill;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Erase(g, this);
+        var size = Math.Min(Width, Height);
+        if (size <= 4) return;
+        var x = (Width - size) / 2;
+        var y = (Height - size) / 2;
+        using (var brush = new SolidBrush(_fill))
+            g.FillEllipse(brush, x, y, size - 1, size - 1);
+        var fontSize = Math.Max(11f, size * 0.42f *
+            96f / Math.Max(96, DeviceDpi));
+        TextRenderer.DrawText(g, _initial,
+            Theme.Font(fontSize, FontStyle.Bold),
+            new Rectangle(x, y, size, size), Color.White,
+            TextFormatFlags.HorizontalCenter |
+            TextFormatFlags.VerticalCenter |
+            TextFormatFlags.NoPadding);
+    }
+}

@@ -105,6 +105,15 @@ public static class ErrorCodes
     public const string HealthCritical = "health_critical";
     /// <summary>Permission center: category Ijazat page par OFF hai.</summary>
     public const string PermissionOff = "permission_off";
+    /// <summary>Channel-wise connectors (v0.7.2): kaam se pehle
+    /// channel chunna lazmi hai.</summary>
+    public const string ChannelRequired = "channel_required";
+    /// <summary>Doosre channel ka connector lene ki koshish = rok.</summary>
+    public const string ChannelMismatch = "channel_mismatch";
+    /// <summary>v0.7.3: kaam wala channel app mein chune channel
+    /// se alag hai — pehle saaf warning, tasdeeq ke baad kaam.</summary>
+    public const string ChannelConfirmRequired =
+        "channel_confirm_required";
 }
 
 /// <summary>Exception carrying a protocol error code; dispatcher turns it into a result.</summary>
@@ -188,6 +197,21 @@ public static class CommandTypes
     public const string ConnectorDisconnect = "connector.disconnect";
     public const string ConnectorTest = "connector.test";
     public const string ConnectorChoose = "connector.choose";
+    // v0.7.2 channel-wise connectors: har channel ke apne
+    // connectors, channel naam lazmi. Channel add/edit/delete
+    // sirf app se (local-only); list remote ho sakti hai.
+    public const string ChannelList = "channel.list";
+    /// <summary>Local-only: channel banana sirf app se.</summary>
+    public const string ChannelCreate = "channel.create";
+    /// <summary>Local-only: channel naam badalna sirf app se.</summary>
+    public const string ChannelRename = "channel.rename";
+    /// <summary>Local-only: channel delete sirf app se.</summary>
+    public const string ChannelDelete = "channel.delete";
+    /// <summary>Local-only: active channel chunna sirf app se.</summary>
+    public const string ChannelSelect = "channel.select";
+    /// <summary>v0.7.3 calendar/schedule view (halat dekhna
+    /// remote; voice par channel mana rehta hai).</summary>
+    public const string ChannelCalendar = "channel.calendar";
     public const string PipelineCreate = "pipeline.create";
     public const string HealthStatus = "health.status";
     public const string HealthAlertAck = "health.alertAck";
@@ -248,6 +272,8 @@ public static class CommandTypes
         ConnectorRegister, ConnectorList, ConnectorGet, ConnectorRemove,
         ConnectorUse, ConnectorCatalog, ConnectorConnect,
         ConnectorDisconnect, ConnectorTest, ConnectorChoose,
+        ChannelList, ChannelCreate, ChannelRename, ChannelDelete,
+        ChannelSelect, ChannelCalendar,
         PipelineCreate,
         HealthStatus, HealthAlertAck, HealthSettings, HealthRepairApprove,
         CareStatus, CareCheck, CareReport, CareFolderReport,

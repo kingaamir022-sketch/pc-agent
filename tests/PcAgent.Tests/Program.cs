@@ -487,6 +487,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
     var seedWs = await seed.DispatchAsync(CommandObj.Create(
         "workspace.create", new { name = "Seed" }));
     var seedWsId = DataString(seedWs, "workspaceId")!;
+    var seedChannel = connectors.CreateChannel("Seed Channel");
     var seedConn = await seed.DispatchAsync(CommandObj.Create(
         "connector.register",
         new { label = "Claude", platform = "claude", accountLabel = "a@b.com",
@@ -569,6 +570,13 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         ["connector.disconnect"] = new { platform = "canva" },
         ["connector.test"] = new { platform = "canva" },
         ["connector.choose"] = new { purpose = "script" },
+        ["channel.list"] = null,
+        ["channel.create"] = new { name = "Remote Channel" },
+        ["channel.rename"] = new { channelId = seedChannel.ChannelId,
+            name = "Naya Naam" },
+        ["channel.delete"] = new { channelId = seedChannel.ChannelId },
+        ["channel.select"] = new { channelId = seedChannel.ChannelId },
+        ["channel.calendar"] = null,
         ["health.status"] = null,
         ["health.alertAck"] = new { response = "watching" },
         ["health.settings"] = null,
@@ -615,7 +623,9 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         if (type is "health.settings" or "shell.memorySet" or
             "shell.proactiveConfigure" or "care.backupConfigure" or
             "permission.set" or "connector.connect" or
-            "connector.disconnect")
+            "connector.disconnect" or "channel.create" or
+            "channel.rename" or "channel.delete" or
+            "channel.select")
         {
             Assert(!result.Ok &&
                    result.Error!.Code == ErrorCodes.LocalOnly, type);
@@ -635,6 +645,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
                 or "security.evidenceExport") &&
             !type.StartsWith("task.") && !type.StartsWith("workspace.") &&
             !type.StartsWith("connector.") && !type.StartsWith("pipeline.") &&
+            !type.StartsWith("channel.") &&
             !type.StartsWith("health.") && !type.StartsWith("shell.") &&
             !type.StartsWith("care.") && !type.StartsWith("permission."))
             Assert(os.Calls.Count > 0, type + " did not reach OS layer");
@@ -1391,8 +1402,11 @@ TestAsync("resume rule: expiry mid-video-edit -> approved task COMPLETES", async
     var dir = TempDir("expiry-complete");
     var tasks = MakeTasks(dir);
     var workspaces = MakeWorkspaces(dir);
+    var connectors = MakeConnectors(dir);
+    connectors.CreateChannel("Channel A");
     var (dispatcher, os, _) = MakeDispatcher(
-        session: LoggedInSession(), tasks: tasks, workspaces: workspaces);
+        session: LoggedInSession(), tasks: tasks,
+        workspaces: workspaces, connectors: connectors);
     var ws = await dispatcher.DispatchAsync(CommandObj.Create(
         "workspace.create", new { name = "Channel A" }));
     Assert(ws.Ok, DataJson(ws));
@@ -1405,10 +1419,13 @@ TestAsync("resume rule: expiry mid-video-edit -> approved task COMPLETES", async
         approved: true));
     Assert(created.Ok, DataJson(created));
     var taskId = created.Data!["task"]!["taskId"]!.GetValue<string>();
+    var expiryChannelFolder = created.Data!["dateFolder"]!
+        .GetValue<string>();
 
     // User unavailable ~1 hour: session expires. New dispatcher, unverified.
     var (expired, os2, _) = MakeDispatcher(
-        session: new LoginSessionState(), tasks: tasks, workspaces: workspaces);
+        session: new LoginSessionState(), tasks: tasks,
+        workspaces: workspaces, connectors: connectors);
     // Bound in-scope work continues: open CapCut for step 7, checkpoint it.
     var open = await expired.DispatchAsync(CommandObj.Create(
         "app.open", new { target = "capcut", taskId, stepIndex = 7 }));
@@ -1426,6 +1443,9 @@ TestAsync("resume rule: expiry mid-video-edit -> approved task COMPLETES", async
                 gateApproved = true,
                 policyChecklist = i == 5
                     ? VideoPipelineTemplate.PolicyChecklistItems : null,
+                outputPath = i is 12 or 14 or 15
+                    ? Path.Combine(expiryChannelFolder,
+                        i == 12 ? "clips" : "video.mp4") : null,
                 note = i == 13 ? "export verify ho gaya" : null,
             }));
         Assert(ckpt.Ok, $"step {i}: " +
@@ -1667,6 +1687,7 @@ TestAsync("connector: registry redaction, attestation, permissions, cost gate", 
     var tasks = MakeTasks(dir);
     var workspaces = MakeWorkspaces(dir);
     var connectors = MakeConnectors(dir);
+    connectors.CreateChannel("Videos Channel");
     var (dispatcher, _, _) = MakeDispatcher(session: LoggedInSession(),
         tasks: tasks, workspaces: workspaces, connectors: connectors);
     var ws = await dispatcher.DispatchAsync(CommandObj.Create(
@@ -1763,8 +1784,10 @@ TestAsync("pipeline: ordering, thumbnail ChatGPT-only, script checklist, resume 
     var dir = TempDir("pipeline");
     var tasks = MakeTasks(dir);
     var workspaces = MakeWorkspaces(dir);
+    var connectors = MakeConnectors(dir);
+    connectors.CreateChannel("YT Channel");
     var (dispatcher, _, _) = MakeDispatcher(session: LoggedInSession(),
-        tasks: tasks, workspaces: workspaces);
+        tasks: tasks, workspaces: workspaces, connectors: connectors);
     var ws = await dispatcher.DispatchAsync(CommandObj.Create(
         "workspace.create", new { name = "YT Channel" }));
     var wsId = DataString(ws, "workspaceId")!;
@@ -1857,7 +1880,8 @@ Test("connectors v0.6.7: catalog har platform maqsad/connect/free-paid", () =>
 {
     var expected = new[]
     {
-        "canva", "capcut", "chatgpt", "claude", "elevenlabs",
+        "anyvoicelab", "canva", "capcut", "chatgpt", "claude",
+        "elevenlabs",
         "facebook", "gemini", "google-drive", "ideogram", "leonardo",
         "pexels", "pixabay", "suno", "udio", "youtube",
     };
@@ -1896,8 +1920,15 @@ Test("connectors v0.6.7: catalog har platform maqsad/connect/free-paid", () =>
         .PlatformsForPurpose("thumbnail")[0]);
     AssertEq("canva", ConnectorCatalog
         .PlatformsForPurpose("design")[0]);
-    AssertEq("elevenlabs", ConnectorCatalog
+    AssertEq("anyvoicelab", ConnectorCatalog
         .PlatformsForPurpose("voice")[0]);
+    AssertEq("elevenlabs", ConnectorCatalog
+        .PlatformsForPurpose("voice")[1]);
+    // AnyVoiceLab terms note saaf: free commercial mana.
+    var avl = ConnectorCatalog.Find("anyvoicelab")!;
+    Assert(avl.CostNote.Contains("commercial use mana") &&
+           avl.CostNote.Contains("Premium"), avl.CostNote);
+    Assert(avl.ConnectUrl.Contains("anyvoicelab.com"));
     AssertEq("suno", ConnectorCatalog
         .PlatformsForPurpose("music")[0]);
     AssertEq("pexels", ConnectorCatalog
@@ -1914,6 +1945,7 @@ TestAsync("connectors v0.6.7: halat, connect local-only, test, choose", async ()
 {
     var dir = TempDir("connectors-v067");
     var connectors = MakeConnectors(dir);
+    var v067Channel = connectors.CreateChannel("Main Channel");
     var (dispatcher, _, _) = MakeDispatcher(connectors: connectors);
 
     var catalog = await dispatcher.DispatchAsync(CommandObj.Create(
@@ -1958,8 +1990,8 @@ TestAsync("connectors v0.6.7: halat, connect local-only, test, choose", async ()
     AssertEq("browser-profile", claude.LoginRoute);
     AssertEq("free", claude.CostTier);
 
-    // Choose: script Claude (connect, free), voice ElevenLabs
-    // connect nahi to needsConnect + paid approval note.
+    // Choose: script Claude (connect, free), voice AnyVoiceLab
+    // free pehle — connect nahi to needsConnect, approval nahi.
     var script = await dispatcher.DispatchAsync(CommandObj.Create(
         "connector.choose", new { purpose = "script" }));
     Assert(script.Ok && DataJson(script).Contains("\"claude\"") &&
@@ -1969,9 +2001,9 @@ TestAsync("connectors v0.6.7: halat, connect local-only, test, choose", async ()
     var voice = await dispatcher.DispatchAsync(CommandObj.Create(
         "connector.choose", new { purpose = "voice" }));
     Assert(voice.Ok &&
-           DataJson(voice).Contains("\"elevenlabs\"") &&
+           DataJson(voice).Contains("\"anyvoicelab\"") &&
            DataJson(voice).Contains("\"connected\":false") &&
-           DataJson(voice).Contains("\"needsApproval\":true"),
+           DataJson(voice).Contains("\"needsApproval\":false"),
         DataJson(voice));
 
     // Test: connect na ho to saaf wajah, connect ho to natija save.
@@ -1991,9 +2023,9 @@ TestAsync("connectors v0.6.7: halat, connect local-only, test, choose", async ()
         .LastTestedAtUtc.Length > 0);
 
     // Paid connector connect ho to choose approval mangta hai.
-    connectors.MarkConnected("elevenlabs");
+    connectors.MarkConnected("elevenlabs", v067Channel);
     var paidVoice = ConnectorCatalog.ChooseForPurpose("voice",
-        connectors.List());
+        connectors.List(), v067Channel);
     Assert(paidVoice.Connected && paidVoice.NeedsApproval);
 
     // Disconnect sirf local; halat saaf, record rehta hai.
@@ -2663,6 +2695,7 @@ TestAsync("zero-cost: paid connector blocked without approval, free fallback fir
 {
     var dir = TempDir("zero-cost");
     var connectors = MakeConnectors(dir);
+    connectors.CreateChannel("ZC Channel");
     var workspaces = MakeWorkspaces(dir);
     var (dispatcher, _, _) = MakeDispatcher(
         connectors: connectors, workspaces: workspaces);
@@ -4910,6 +4943,409 @@ TestAsync("speed v0.6.4: STOP batch ke beech mein baqi rok de", async () =>
         data["error"]!["code"]!.GetValue<string>());
     AssertEq("mouse.click", string.Join(",", os.Calls));
 });
+
+TestAsync("channels v0.7.2: har channel ke alag connectors, mismatch rok, channel folder", async () =>
+{
+    var dir = TempDir("channels-v072");
+    var tasks = MakeTasks(dir);
+    var workspaces = MakeWorkspaces(dir);
+    var connectors = MakeConnectors(dir);
+    var (dispatcher, _, _) = MakeDispatcher(session: LoggedInSession(),
+        tasks: tasks, workspaces: workspaces, connectors: connectors);
+    var ws = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.create", new { name = "Videos" }));
+    var wsId = DataString(ws, "workspaceId")!;
+
+    // Bina channel: pipeline/choose/register sab rok.
+    var noChannelPipe = await dispatcher.DispatchAsync(
+        CommandObj.Create("pipeline.create",
+            new { workspaceId = wsId, title = "V" }));
+    Assert(!noChannelPipe.Ok &&
+        noChannelPipe.Error!.Code == ErrorCodes.ChannelRequired,
+        DataJson(noChannelPipe));
+    var noChannelChoose = await dispatcher.DispatchAsync(
+        CommandObj.Create("connector.choose",
+            new { purpose = "script" }));
+    Assert(!noChannelChoose.Ok &&
+        noChannelChoose.Error!.Code == ErrorCodes.ChannelRequired);
+    // Channel banana remote se mana, sirf app se.
+    var remoteCreate = await dispatcher.DispatchAsync(
+        CommandObj.Create("channel.create",
+            new { name = "History Channel" }));
+    Assert(!remoteCreate.Ok &&
+        remoteCreate.Error!.Code == ErrorCodes.LocalOnly);
+    var voiceList = await dispatcher.DispatchAsync(
+        CommandObj.Create("channel.list", new { }, origin: "voice"));
+    Assert(!voiceList.Ok &&
+        voiceList.Error!.Code == ErrorCodes.VoiceRefused);
+
+    // Do channel, dictionary tartib, duplicate mana.
+    var history = connectors.CreateChannel("History Channel");
+    var quiz = connectors.CreateChannel("Quiz Channel");
+    AssertEq("History Channel,Quiz Channel",
+        string.Join(",", connectors.ListChannels().Select(c => c.Name)));
+    var dupErr = "";
+    try { connectors.CreateChannel("history channel"); }
+    catch (AgentException ex) { dupErr = ex.Code; }
+    AssertEq(ErrorCodes.InvalidCommand, dupErr);
+    var emptyErr = "";
+    try { connectors.CreateChannel("  "); }
+    catch (AgentException ex) { emptyErr = ex.Code; }
+    AssertEq(ErrorCodes.InvalidCommand, emptyErr);
+
+    // Har channel ka Claude alag halat/account label.
+    connectors.MarkConnected("claude", history, "history@gmail.com");
+    var historyCatalog = connectors.CatalogStatus(history);
+    var quizCatalog = connectors.CatalogStatus(quiz);
+    Assert(historyCatalog.Single(c => c.Platform == "claude").Connected);
+    Assert(!quizCatalog.Single(c => c.Platform == "claude").Connected,
+        "doosre channel ki halat alag");
+    AssertEq("hi***@gmail.com", historyCatalog
+        .Single(c => c.Platform == "claude").AccountLabelMasked);
+    AssertEq("History Channel", historyCatalog
+        .Single(c => c.Platform == "claude").ChannelName);
+
+    // Choose sirf usi channel se: quiz mein Claude connect nahi.
+    var quizScript = await dispatcher.DispatchAsync(
+        CommandObj.Create("connector.choose",
+            new { purpose = "script", channel = "Quiz Channel" }));
+    Assert(quizScript.Ok &&
+        DataJson(quizScript).Contains("\"connected\":false") &&
+        DataJson(quizScript).Contains("Quiz Channel"),
+        DataJson(quizScript));
+    var histScript = await dispatcher.DispatchAsync(
+        CommandObj.Create("connector.choose",
+            new { purpose = "script", channel = "History Channel" }));
+    Assert(histScript.Ok &&
+        DataJson(histScript).Contains("\"connected\":true"),
+        DataJson(histScript));
+    // Ghalat channel naam = saaf rok, doosra nahi liya jata.
+    var wrongName = await dispatcher.DispatchAsync(
+        CommandObj.Create("connector.choose",
+            new { purpose = "script", channel = "Cooking Channel" }));
+    Assert(!wrongName.Ok &&
+        wrongName.Error!.Code == ErrorCodes.NotFound);
+
+    // Connector use: doosre channel ka connector manga to rok.
+    var historyClaude = connectors.List("claude", history.ChannelId)
+        .Single();
+    _ = await dispatcher.DispatchAsync(CommandObj.Create(
+        "connector.register",
+        new { label = "Claude quiz", platform = "claude",
+              accountLabel = "quiz@gmail.com",
+              loginRoute = "browser-profile",
+              allowedTasks = new[] { "script" },
+              channel = "Quiz Channel", workspaceId = wsId }));
+    var mismatchUse = await dispatcher.DispatchAsync(
+        CommandObj.Create("connector.use",
+            new { connectorId = historyClaude.ConnectorId,
+                  workspaceId = wsId, taskKind = "script",
+                  channel = "Quiz Channel" }, approved: true));
+    Assert(!mismatchUse.Ok &&
+        mismatchUse.Error!.Code == ErrorCodes.ChannelMismatch,
+        DataJson(mismatchUse));
+
+    // Pipeline: channel naam task/clips folder mein, folder auto.
+    var pipe = await dispatcher.DispatchAsync(CommandObj.Create(
+        "pipeline.create",
+        new { workspaceId = wsId, channel = "History Channel",
+              title = "Video 1", materialSource = "Downloads",
+              competitorOrNiche = "history", clipSource = "claude",
+              saveDestination = "google-drive" }, approved: true));
+    Assert(pipe.Ok, DataJson(pipe));
+    Assert(DataJson(pipe).Contains("History Channel"),
+        DataJson(pipe));
+    var channelFolder = pipe.Data!["channelFolder"]!
+        .GetValue<string>();
+    var clipsFolder = pipe.Data!["clipsFolder"]!.GetValue<string>();
+    Assert(Directory.Exists(channelFolder) &&
+           Directory.Exists(clipsFolder), "channel folder auto bana");
+    Assert(channelFolder.EndsWith("History Channel") &&
+           clipsFolder.Contains(
+               Path.Combine("History Channel",
+                   pipe.Data!["uploadDate"]!.GetValue<string>(),
+                   "clips")),
+        channelFolder + " / " + clipsFolder);
+    AssertEq("History Channel",
+        pipe.Data!["driveChannelFolderName"]!.GetValue<string>());
+    var taskId = pipe.Data!["task"]!["taskId"]!.GetValue<string>();
+    AssertEq("History Channel", tasks.Get(taskId)!.ChannelName);
+    Assert(tasks.Get(taskId)!.Steps[12].Detail
+        .Contains("History Channel/" +
+            pipe.Data!["uploadDate"]!.GetValue<string>() +
+            "/clips"));
+    Assert(tasks.Get(taskId)!.Steps[14].Detail
+        .Contains("galat channel/tarikh folder"));
+
+    // Task ka channel lazmi: doosra channel param = mismatch rok.
+    var taskMismatch = await dispatcher.DispatchAsync(
+        CommandObj.Create("connector.choose",
+            new { purpose = "script", taskId,
+                  channel = "Quiz Channel" }));
+    Assert(!taskMismatch.Ok &&
+        taskMismatch.Error!.Code == ErrorCodes.ChannelMismatch,
+        DataJson(taskMismatch));
+
+    // Galat channel folder mein save rok; sahi folder pass.
+    var mgr = tasks;
+    void Done(int i, string? source = null, bool? gate = null,
+        List<string>? checklist = null, string? output = null) =>
+        mgr.Checkpoint(taskId, i, "complete", null, null, null,
+            null, source, null, output, checklist, "ok", gate);
+    for (int i = 0; i <= 11; i++)
+        Done(i, gate: true,
+            checklist: i == 5
+                ? VideoPipelineTemplate.PolicyChecklistItems.ToList()
+                : null);
+    var wrongFolderErr = "";
+    try
+    {
+        Done(12, output: Path.Combine(dir, "Quiz Channel", "clips"));
+    }
+    catch (AgentException ex) { wrongFolderErr = ex.Code; }
+    AssertEq(ErrorCodes.ChannelMismatch, wrongFolderErr);
+    Done(12, output: clipsFolder);
+    Done(13);
+    // Destination Drive: galat folder rok, channel folder pass.
+    wrongFolderErr = "";
+    try
+    {
+        Done(14, source: "google-drive", gate: true,
+            output: "Quiz Channel/video.mp4");
+    }
+    catch (AgentException ex) { wrongFolderErr = ex.Code; }
+    AssertEq(ErrorCodes.ChannelMismatch, wrongFolderErr);
+    Done(14, source: "google-drive", gate: true,
+        output: "History Channel/" +
+            pipe.Data!["uploadDate"]!.GetValue<string>() +
+            "/video.mp4");
+    Done(15, source: "google-drive",
+        output: "History Channel/" +
+            pipe.Data!["uploadDate"]!.GetValue<string>() +
+            "/video.mp4");
+    Assert(tasks.Get(taskId)!.Steps
+        .All(st => st.Status == StepStatuses.Done));
+
+    // Rename: connectors par naya naam; delete: sirf usi channel.
+    var renamed = connectors.RenameChannel(quiz.ChannelId,
+        "Quiz Wala Channel");
+    AssertEq("Quiz Wala Channel", connectors
+        .List(channelId: quiz.ChannelId).First().ChannelName);
+    var (deleted, removed) = connectors.DeleteChannel(quiz.ChannelId);
+    Assert(deleted && removed >= 1);
+    Assert(connectors.List(channelId: history.ChannelId).Count > 0,
+        "doosra channel mehfooz");
+    AssertEq("History Channel",
+        string.Join(",", connectors.ListChannels().Select(c => c.Name)));
+    // Folder naam hisaab pin.
+    AssertEq("History Channel",
+        ChannelRules.FolderName("History Channel"));
+    Assert(ChannelRules.IsPathInChannelFolder(
+        @"C:\Videos\History Channel\video.mp4", "History Channel"));
+    Assert(!ChannelRules.IsPathInChannelFolder(
+        "Quiz Channel/video.mp4", "History Channel"));
+});
+
+
+TestAsync("channels v0.7.3: avatar/search/counts/warning, folder tartib, schedule calendar", async () =>
+{
+    // Avatar: pehla harf + naam se pakka rang.
+    AssertEq("H", ChannelRules.AvatarInitial("History Channel"));
+    AssertEq("Q", ChannelRules.AvatarInitial("  quiz wala"));
+    AssertEq(ChannelRules.AvatarColorHex("History Channel"),
+        ChannelRules.AvatarColorHex("history channel"));
+    Assert(ChannelRules.AvatarPalette.Contains(
+        ChannelRules.AvatarColorHex("History Channel")));
+    // Search.
+    Assert(ChannelRules.MatchesSearch("History Channel", "hist"));
+    Assert(ChannelRules.MatchesSearch("History Channel", ""));
+    Assert(!ChannelRules.MatchesSearch("History Channel", "quiz"));
+
+    // Schedule hisaab: pehli upload aaj+15, production upload-10.
+    var today = new DateOnly(2026, 12, 26);
+    AssertEq("2027-01-10", ChannelSchedule.DateFolderName(
+        ChannelSchedule.FirstUploadDate(today)));
+    AssertEq("2026-12-31", ChannelSchedule.DateFolderName(
+        ChannelSchedule.ProductionDate(new DateOnly(2027, 1, 10))));
+    AssertEq("2027-01-12", ChannelSchedule.DateFolderName(
+        ChannelSchedule.NextUploadDate(today,
+            new[] { new DateOnly(2027, 1, 10),
+                    new DateOnly(2027, 1, 11) })));
+    var earlyErr = "";
+    try { ChannelSchedule.RequireUploadDate("2027-01-05", today); }
+    catch (AgentException ex) { earlyErr = ex.Code; }
+    AssertEq(ErrorCodes.InvalidCommand, earlyErr);
+
+    var dir = TempDir("channels-v073");
+    var tasks = MakeTasks(dir);
+    var workspaces = MakeWorkspaces(dir);
+    var connectors = MakeConnectors(dir);
+    var (dispatcher, _, _) = MakeDispatcher(
+        session: LoggedInSession(), tasks: tasks,
+        workspaces: workspaces, connectors: connectors);
+    var ws = await dispatcher.DispatchAsync(CommandObj.Create(
+        "workspace.create", new { name = "Videos" }));
+    var wsId = DataString(ws, "workspaceId")!;
+
+    // 4 channels, dictionary tartib, search filter.
+    var history = connectors.CreateChannel("History Channel");
+    var quiz = connectors.CreateChannel("Quiz Channel");
+    connectors.CreateChannel("Cooking Channel");
+    connectors.CreateChannel("Sports Channel");
+    AssertEq("Cooking Channel,History Channel,Quiz Channel,Sports Channel",
+        string.Join(",", connectors.ListChannels().Select(c => c.Name)));
+    AssertEq("Quiz Channel", string.Join(",",
+        connectors.SearchChannels("quiz").Select(c => c.Name)));
+    connectors.MarkConnected("claude", history, "h@gmail.com");
+    connectors.MarkConnected("chatgpt", history, "h@gmail.com");
+
+    // Warning: active History, pipeline Quiz par bina tasdeeq rok.
+    var warned = await dispatcher.DispatchAsync(CommandObj.Create(
+        "pipeline.create",
+        new { workspaceId = wsId, channel = "Quiz Channel",
+              title = "Quiz Video 1" }, approved: true));
+    Assert(!warned.Ok &&
+        warned.Error!.Code == ErrorCodes.ChannelConfirmRequired,
+        DataJson(warned));
+    Assert(warned.Error.Message.Contains("History Channel") &&
+           warned.Error.Message.Contains("Quiz Channel"));
+    // Tasdeeq ke baad wahi kaam chale, tarikh auto pehli upload.
+    var quizPipe = await dispatcher.DispatchAsync(CommandObj.Create(
+        "pipeline.create",
+        new { workspaceId = wsId, channel = "Quiz Channel",
+              title = "Quiz Video 1", confirmChannel = true },
+        approved: true));
+    Assert(quizPipe.Ok, DataJson(quizPipe));
+    var firstUpload = ChannelSchedule.DateFolderName(
+        ChannelSchedule.FirstUploadDate(
+            ChannelSchedule.TodayPkt(DateTimeOffset.UtcNow)));
+    AssertEq(firstUpload,
+        quizPipe.Data!["uploadDate"]!.GetValue<string>());
+    AssertEq(ChannelSchedule.DateFolderName(
+            ChannelSchedule.ProductionDate(
+                ChannelSchedule.FirstUploadDate(
+                    ChannelSchedule.TodayPkt(
+                        DateTimeOffset.UtcNow)))),
+        quizPipe.Data!["productionDate"]!.GetValue<string>());
+    // Folder tartib: Channel/tarikh/clips + material jagahen.
+    var dateFolder = quizPipe.Data!["dateFolder"]!
+        .GetValue<string>();
+    Assert(dateFolder.EndsWith(Path.Combine("Quiz Channel",
+        firstUpload)), dateFolder);
+    Assert(Directory.Exists(Path.Combine(dateFolder, "clips")));
+    Assert(quizPipe.Data!["materialPaths"]!["script"]!
+        .GetValue<string>().EndsWith("script.txt"));
+    AssertEq("Quiz Channel/" + firstUpload,
+        quizPipe.Data!["driveDateFolderPath"]!.GetValue<string>());
+    // Doosri video usi channel: agli tarikh auto (mix nahi).
+    var quizPipe2 = await dispatcher.DispatchAsync(
+        CommandObj.Create("pipeline.create",
+            new { workspaceId = wsId, channel = "Quiz Channel",
+                  title = "Quiz Video 2", confirmChannel = true },
+            approved: true));
+    Assert(quizPipe2.Ok, DataJson(quizPipe2));
+    Assert(quizPipe2.Data!["uploadDate"]!.GetValue<string>() !=
+           firstUpload, "ek din ek channel ek video");
+    // Baaki channels ki pehli video bhi wahi pehli tarikh —
+    // ek production din sab channels ki videos.
+    foreach (var name in new[] { "History Channel",
+                 "Cooking Channel", "Sports Channel" })
+    {
+        var pipe = await dispatcher.DispatchAsync(
+            CommandObj.Create("pipeline.create",
+                new { workspaceId = wsId, channel = name,
+                      title = name + " Video 1",
+                      confirmChannel = true }, approved: true));
+        Assert(pipe.Ok, DataJson(pipe));
+        AssertEq(firstUpload,
+            pipe.Data!["uploadDate"]!.GetValue<string>());
+    }
+    // Calendar: pehle din 4 channels, dictionary tartib,
+    // tayyar 0 baqi 4; production plan mein bhi 4.
+    var calendar = await dispatcher.DispatchAsync(
+        CommandObj.Create("channel.calendar", new { }));
+    Assert(calendar.Ok, DataJson(calendar));
+    var days = calendar.Data!["days"]!.AsArray();
+    var firstDay = days.First(d =>
+        d!["uploadDate"]!.GetValue<string>() == firstUpload)!;
+    AssertEq(4, firstDay["entries"]!.AsArray().Count);
+    AssertEq("Cooking Channel,History Channel,Quiz Channel,Sports Channel",
+        string.Join(",", firstDay["entries"]!.AsArray().Select(
+            e => e!["channelName"]!.GetValue<string>())));
+    AssertEq(0, firstDay["readyCount"]!.GetValue<int>());
+    AssertEq(4, firstDay["remainingCount"]!.GetValue<int>());
+    AssertEq(4, calendar.Data!["productionPlan"]!["entries"]!
+        .AsArray().Count);
+    // Search payload + counts/avatar channel.list mein.
+    var searched = await dispatcher.DispatchAsync(
+        CommandObj.Create("channel.list",
+            new { search = "hist" }));
+    Assert(searched.Ok, DataJson(searched));
+    var found = searched.Data!["channels"]!.AsArray();
+    AssertEq(1, found.Count);
+    AssertEq("H", found[0]!["avatarInitial"]!.GetValue<string>());
+    AssertEq(2, found[0]!["connectorsConnected"]!.GetValue<int>());
+    AssertEq(1, found[0]!["videoCount"]!.GetValue<int>());
+    // Har channel ki apni voice: History ElevenLabs paid,
+    // Quiz AnyVoiceLab free apni voice naam ke saath.
+    connectors.SetChannelVoice(history.ChannelId,
+        "elevenlabs", "History Voice");
+    connectors.SetChannelVoice(quiz.ChannelId,
+        "anyvoicelab", "Quiz Voice");
+    AssertEq("elevenlabs",
+        connectors.GetChannel(history.ChannelId)!.VoicePlatform);
+    AssertEq("Quiz Voice",
+        connectors.GetChannel(quiz.ChannelId)!.VoiceName);
+    var voiceSteps = VideoPipelineTemplate.Steps("", "niche", "",
+        "", "Quiz Channel", firstUpload, "anyvoicelab",
+        "Quiz Voice");
+    var voiceStep = voiceSteps.Single(st =>
+        st.CommandType == "pipeline.voice");
+    AssertEq("anyvoicelab", voiceStep.Source);
+    Assert(voiceStep.Detail.Contains("commercial use mana") &&
+           voiceStep.Detail.Contains("Quiz Voice"),
+        voiceStep.Detail);
+    // Summary counts seedha bhi.
+    var summary = connectors.Summaries(tasks.List())
+        .Single(x => x.Name == "Quiz Channel");
+    AssertEq(2, summary.VideoCount);
+    Assert(summary.CountsLine.Contains("2 videos"),
+        summary.CountsLine);
+    // Folder verify naam+count dono jagah.
+    File.WriteAllText(Path.Combine(dateFolder, "video.mp4"), "x");
+    var pcCheck = ChannelRules.VerifyLocalFolder(
+        Path.GetDirectoryName(dateFolder)!, "Quiz Channel");
+    Assert(pcCheck.Verified && pcCheck.NameOk, pcCheck.Note);
+    var driveOk = ChannelRules.VerifyDriveFolder(
+        "Quiz Channel", "Quiz Channel", 3);
+    Assert(driveOk.Verified && driveOk.VideoCount == 3);
+    var driveBad = ChannelRules.VerifyDriveFolder(
+        "History Channel", "Quiz Channel", 3);
+    Assert(!driveBad.Verified);
+    // Galat tarikh folder mein save rok.
+    var quizTaskId = quizPipe.Data!["task"]!["taskId"]!
+        .GetValue<string>();
+    for (int i = 0; i <= 11; i++)
+        tasks.Checkpoint(quizTaskId, i, "complete", null, null,
+            null, null, null, null, null,
+            i == 5 ? VideoPipelineTemplate.PolicyChecklistItems
+                .ToList() : null, "ok", true);
+    var wrongDateErr = "";
+    try
+    {
+        tasks.Checkpoint(quizTaskId, 12, "complete", null, null,
+            null, null, null, null,
+            "Quiz Channel/2027-02-01/clips", null, "ok", true);
+    }
+    catch (AgentException ex) { wrongDateErr = ex.Code; }
+    AssertEq(ErrorCodes.ChannelMismatch, wrongDateErr);
+    Assert(ChannelSchedule.IsPathInChannelDateFolder(
+        "Quiz Channel/" + firstUpload + "/video.mp4",
+        "Quiz Channel",
+        ChannelSchedule.FirstUploadDate(
+            ChannelSchedule.TodayPkt(DateTimeOffset.UtcNow))));
+});
+
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)

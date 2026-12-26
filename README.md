@@ -113,7 +113,48 @@ allowed connectors, apna activity log. Ek workspace ka kaam doosre mein
 nahi milega. App ke **Workspaces** hisse mein workspace bana, switch aur
 archive kar sakte hain.
 
-## Connectors (Claude, ChatGPT, Canva, CapCut, ElevenLabs...)
+## Connectors — har channel ke alag (v0.7.2)
+
+Pehle **channel ka naam likh kar channel banayen** (Connectors
+page par upar Channel card), phir usi channel ke neeche sab
+connectors connect karein. Har channel ka Claude/ChatGPT/Canva/
+ElevenLabs/YouTube waghera **alag** hai — apni connect halat aur
+apna account label (masked save hota hai). Kaam se pehle channel
+chunna lazmi hai; doosre channel ka connector galti se kabhi
+nahi liya jayega, mismatch par saaf rok ayegi. Channel add/edit/
+delete app se hota hai, list dictionary tartib mein hai.
+
+**Save folder bhi channel ke naam se:** jo video jis channel ki
+hai, save Google Drive ho ya PC, har channel ke naam ka folder
+auto banega aur videos usi folder mein save hongi (clips bhi
+usi folder ke andar). Galat channel folder mein save rok hai.
+
+### v0.7.3 — channel aur best + folder tartib + schedule
+
+- Har channel ka **rang-daar avatar** (naam ka pehla harf),
+  **channel search**, aur har channel card par counts: kitne
+  connectors connect, kitni videos, aakhri kaam.
+- **Home aur floating assistant** par maujooda channel saaf
+  dikhta hai aur wahan se badla ja sakta hai. Galat channel par
+  kaam shuru honay se pehle **saaf warning** ati hai.
+- **Folder tartib:** `Channel Naam/tarikh/` — us tarikh folder
+  mein video + us ka material (script.txt, title.txt,
+  caption.txt, thumbnail.jpg, clips folder). Drive/PC dono par
+  yahi tartib, koi mix nahi.
+- **Schedule:** uploading aaj se **15 din baad** start, video
+  upload tarikh se **10 din pehle** banna start. Ek channel ki
+  ek din ek video; 4 ya zyada channels hon to ek production
+  din mein sab channels ki us din wali videos banti hain.
+- **Upload calendar** Connectors page par: kis channel ki kis
+  tarikh ko konsi video upload, kitni tayyar/baqi.
+- **Voice connector AnyVoiceLab** (user ka diya source,
+  anyvoicelab.com long-form TTS): free, 50,000 characters,
+  login nahi. Har channel ki apni voice select (platform +
+  voice naam) Connectors page par save hoti hai; pipeline
+  voice step usi se banta hai. **Terms check 2026-12-26:**
+  site ke mutabiq Free plan par commercial use mana hai —
+  YouTube monetization/ads/business ke liye Premium lazmi
+  hai. Paid option **ElevenLabs** bhi rehta hai.
 
 App ke **Connectors** page par har platform ka card hai: Canva,
 CapCut, ChatGPT, Claude (Cloud AI), ElevenLabs, Facebook, Gemini,

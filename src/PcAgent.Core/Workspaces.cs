@@ -227,6 +227,9 @@ public static class ConnectorPlatforms
     public const string Claude = "claude";
     public const string ChatGpt = "chatgpt";
     public const string ElevenLabs = "elevenlabs";
+    /// <summary>v0.7.3 user diya voice source: free long-form
+    /// TTS (50K characters, no login) — anyvoicelab.com.</summary>
+    public const string AnyVoiceLab = "anyvoicelab";
     public const string CapCut = "capcut";
     public const string YouTube = "youtube";
     public const string Facebook = "facebook";
@@ -246,7 +249,8 @@ public static class ConnectorPlatforms
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>
     {
-        Claude, ChatGpt, ElevenLabs, CapCut, YouTube, Facebook,
+        Claude, ChatGpt, ElevenLabs, AnyVoiceLab, CapCut, YouTube,
+        Facebook,
         Canva, Gemini, GoogleDrive, Ideogram, Leonardo, Pexels,
         Pixabay, Suno, Udio, ClipGenerator, Website, Api,
     };
@@ -268,6 +272,12 @@ public static class ConnectorLoginRoutes
 public sealed class ConnectorRecord
 {
     [JsonPropertyName("connectorId")] public string ConnectorId { get; set; } = "";
+    /// <summary>v0.7.2: yeh connector kis channel ka hai. Khali =
+    /// purana (v0.7.1 se pehle ka) bina-channel record — woh kisi
+    /// kaam mein nahi liya jata jab tak channel ke neeche dobara
+    /// connect na ho.</summary>
+    [JsonPropertyName("channelId")] public string ChannelId { get; set; } = "";
+    [JsonPropertyName("channelName")] public string ChannelName { get; set; } = "";
     [JsonPropertyName("label")] public string Label { get; set; } = "";
     [JsonPropertyName("platform")] public string Platform { get; set; } = "";
     /// <summary>Masked account label only (e.g. aa***@example.com).</summary>
@@ -298,6 +308,11 @@ public sealed class ConnectorRecord
 public sealed class ConnectorStoreDocument
 {
     [JsonPropertyName("connectors")] public List<ConnectorRecord> Connectors { get; set; } = new();
+    /// <summary>v0.7.2 channels (dictionary tartib mein dikhte hain).</summary>
+    [JsonPropertyName("channels")] public List<ChannelRecord> Channels { get; set; } = new();
+    /// <summary>App mein chuna hua channel (kaam se pehle chunna
+    /// lazmi; command mein channel naam/id bhi diya ja sakta hai).</summary>
+    [JsonPropertyName("activeChannelId")] public string ActiveChannelId { get; set; } = "";
 }
 
 /// <summary>
@@ -346,7 +361,9 @@ public static class ConnectorPolicyGuard
 
 public sealed class ConnectorRegistry
 {
-    public const int MaxConnectors = 50;
+    /// <summary>Har channel ke 16 catalog connectors + kuch extra;
+    /// had kul records par hai taake store phool na jaye.</summary>
+    public const int MaxConnectors = 500;
     private readonly ProtectedJsonStore<ConnectorStoreDocument> _store;
     private readonly Func<DateTimeOffset> _clock;
     private readonly Action<string, string>? _logEvent;
@@ -365,12 +382,222 @@ public sealed class ConnectorRegistry
         try { _logEvent?.Invoke(evt, detail); } catch { /* never crash on log */ }
     }
 
-    public List<ConnectorRecord> List(string? platform = null) =>
+    // ---------- channels (v0.7.2) ----------
+
+    /// <summary>Sab channels dictionary tartib mein.</summary>
+    public List<ChannelRecord> ListChannels() =>
+        _store.Load().Channels
+            .OrderBy(c => c.Name, DictionaryOrder.Comparer)
+            .ToList();
+
+    public ChannelRecord? GetChannel(string? channelIdOrName)
+    {
+        var key = (channelIdOrName ?? "").Trim();
+        if (key.Length == 0) return null;
+        return _store.Load().Channels.FirstOrDefault(c =>
+            string.Equals(c.ChannelId, key,
+                StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(c.Name, key,
+                StringComparison.OrdinalIgnoreCase));
+    }
+
+    public string ActiveChannelId => _store.Load().ActiveChannelId;
+
+    public ChannelRecord? ActiveChannel() => GetChannel(ActiveChannelId);
+
+    /// <summary>v0.7.3 channel search: naam mein likha hissa
+    /// mile to woh channel, dictionary tartib mein. Khali
+    /// search = sab channels.</summary>
+    public List<ChannelRecord> SearchChannels(string? query) =>
+        ListChannels()
+            .Where(c => ChannelRules.MatchesSearch(c.Name, query))
+            .ToList();
+
+    /// <summary>v0.7.3 har channel card ka khulasa (avatar,
+    /// connector/video counts, aakhri kaam), dictionary
+    /// tartib + search filter ke saath.</summary>
+    public List<ChannelSummary> Summaries(
+        IEnumerable<TaskRecord> tasks, string? search = null) =>
+        ChannelSummaries.Build(ListChannels(), List(), tasks,
+            ActiveChannelId, search);
+
+    /// <summary>
+    /// Kaam ke liye channel pakka karo: command mein diya naam/id,
+    /// warna app mein chuna active channel. Dono na hon to saaf
+    /// rok — bina channel koi connector kaam nahi hoga.
+    /// </summary>
+    public ChannelRecord RequireChannel(string? channelIdOrName,
+        string kaam)
+    {
+        var key = (channelIdOrName ?? "").Trim();
+        if (key.Length > 0)
+            return GetChannel(key) ?? throw new AgentException(
+                ErrorCodes.NotFound,
+                "Channel \"" + ChannelRules.CleanName(key) +
+                "\" nahi mila. Connectors page par pehle is naam " +
+                "ka channel banayen, phir us ke connectors connect " +
+                "karein — doosre channel se kuch nahi liya jayega.");
+        return ActiveChannel() ?? throw ChannelRules.ChannelRequired(kaam);
+    }
+
+    /// <summary>Naya channel naam likh kar banao (app se local).</summary>
+    public ChannelRecord CreateChannel(string name)
+    {
+        var clean = ChannelRules.RequireName(name);
+        ChannelRecord? result = null;
+        _store.Update(doc =>
+        {
+            if (doc.Channels.Any(c => string.Equals(c.Name, clean,
+                    StringComparison.OrdinalIgnoreCase)))
+                throw new AgentException(ErrorCodes.InvalidCommand,
+                    "Channel \"" + clean + "\" pehle hi hai — ek " +
+                    "jaisa naam dobara nahi ho sakta, warna galti " +
+                    "se doosre channel se kuch liya ja sakta hai.");
+            if (doc.Channels.Count >= ChannelRules.MaxChannels)
+                throw new AgentException(ErrorCodes.InvalidCommand,
+                    "Channel ki had poori ho gayi.");
+            var now = _clock().ToString("o");
+            result = new ChannelRecord
+            {
+                ChannelId = Guid.NewGuid().ToString(),
+                Name = clean,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now,
+            };
+            doc.Channels.Add(result);
+            if (doc.ActiveChannelId.Length == 0)
+                doc.ActiveChannelId = result.ChannelId;
+        });
+        Log("channel_created", "Naya channel ban gaya: " + clean);
+        return result!;
+    }
+
+    /// <summary>Channel naam badlo; us ke connectors par bhi naya
+    /// naam likha jata hai taake har jagah wahi naam dikhe.</summary>
+    public ChannelRecord RenameChannel(string channelId, string newName)
+    {
+        var clean = ChannelRules.RequireName(newName);
+        ChannelRecord? result = null;
+        _store.Update(doc =>
+        {
+            result = doc.Channels.FirstOrDefault(c => string.Equals(
+                c.ChannelId, channelId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new AgentException(ErrorCodes.NotFound,
+                    "Channel nahi mila.");
+            if (doc.Channels.Any(c => c.ChannelId != result.ChannelId &&
+                    string.Equals(c.Name, clean,
+                        StringComparison.OrdinalIgnoreCase)))
+                throw new AgentException(ErrorCodes.InvalidCommand,
+                    "Channel \"" + clean + "\" pehle hi hai — ek " +
+                    "jaisa naam dobara nahi ho sakta.");
+            result.Name = clean;
+            result.UpdatedAtUtc = _clock().ToString("o");
+            foreach (var connector in doc.Connectors.Where(c =>
+                         string.Equals(c.ChannelId, result.ChannelId,
+                             StringComparison.OrdinalIgnoreCase)))
+                connector.ChannelName = clean;
+        });
+        Log("channel_renamed", "Channel ka naam badla: " + clean);
+        return result!;
+    }
+
+    /// <summary>Channel delete: us ke connector records (sirf
+    /// halat/label) bhi hat-te hain; asal accounts se logout user
+    /// khud karega. Doosre channels ko kuch nahi hota.</summary>
+    public (bool Deleted, int ConnectorsRemoved) DeleteChannel(
+        string channelId)
+    {
+        var deleted = false;
+        var removed = 0;
+        string name = "";
+        _store.Update(doc =>
+        {
+            var channel = doc.Channels.FirstOrDefault(c =>
+                string.Equals(c.ChannelId, channelId,
+                    StringComparison.OrdinalIgnoreCase));
+            if (channel is null) return;
+            name = channel.Name;
+            removed = doc.Connectors.RemoveAll(c => string.Equals(
+                c.ChannelId, channel.ChannelId,
+                StringComparison.OrdinalIgnoreCase));
+            doc.Channels.Remove(channel);
+            deleted = true;
+            if (string.Equals(doc.ActiveChannelId, channel.ChannelId,
+                    StringComparison.OrdinalIgnoreCase))
+                doc.ActiveChannelId = doc.Channels
+                    .OrderBy(c => c.Name, DictionaryOrder.Comparer)
+                    .FirstOrDefault()?.ChannelId ?? "";
+        });
+        if (deleted)
+            Log("channel_deleted",
+                "Channel delete ho gaya: " + name + " (" + removed +
+                " connector halat bhi saaf)");
+        return (deleted, removed);
+    }
+
+    /// <summary>App mein channel chuno — aage ka kaam isi channel
+    /// ke connectors se hoga.</summary>
+    public ChannelRecord SelectChannel(string channelId)
+    {
+        ChannelRecord? result = null;
+        _store.Update(doc =>
+        {
+            result = doc.Channels.FirstOrDefault(c => string.Equals(
+                c.ChannelId, channelId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new AgentException(ErrorCodes.NotFound,
+                    "Channel nahi mila.");
+            doc.ActiveChannelId = result.ChannelId;
+        });
+        Log("channel_selected", "Channel chuna gaya: " + result!.Name);
+        return result;
+    }
+
+    /// <summary>v0.7.3 channel ki voice select karo (app se):
+    /// AnyVoiceLab free ya ElevenLabs paid option, voice naam
+    /// ke saath. Har channel ki voice alag rehti hai.</summary>
+    public ChannelRecord SetChannelVoice(string channelId,
+        string voicePlatform, string voiceName)
+    {
+        var platform = (voicePlatform ?? "").Trim()
+            .ToLowerInvariant();
+        if (platform is not (ConnectorPlatforms.AnyVoiceLab or
+                ConnectorPlatforms.ElevenLabs))
+            throw new AgentException(ErrorCodes.InvalidCommand,
+                "Voice in mein se chunein: AnyVoiceLab (free) " +
+                "ya ElevenLabs (paid option).");
+        ChannelRecord? result = null;
+        _store.Update(doc =>
+        {
+            result = doc.Channels.FirstOrDefault(c =>
+                string.Equals(c.ChannelId, channelId,
+                    StringComparison.OrdinalIgnoreCase))
+                ?? throw new AgentException(ErrorCodes.NotFound,
+                    "Channel nahi mila.");
+            result.VoicePlatform = platform;
+            result.VoiceName = CheckpointRedactor.Clean(
+                voiceName, 80);
+            result.UpdatedAtUtc = _clock().ToString("o");
+        });
+        Log("channel_voice",
+            "Channel \"" + result!.Name + "\" ki voice: " +
+            platform + (result.VoiceName.Length > 0
+                ? " (" + result.VoiceName + ")" : ""));
+        return result;
+    }
+
+    // ---------- connectors (har ek channel-bound) ----------
+
+    public List<ConnectorRecord> List(string? platform = null,
+        string? channelId = null) =>
         _store.Load().Connectors
             .Where(c => platform is null ||
                         string.Equals(c.Platform, platform,
                             StringComparison.OrdinalIgnoreCase))
-            .OrderBy(c => c.Platform, DictionaryOrder.Comparer)
+            .Where(c => channelId is null ||
+                        string.Equals(c.ChannelId, channelId,
+                            StringComparison.OrdinalIgnoreCase))
+            .OrderBy(c => c.ChannelName, DictionaryOrder.Comparer)
+            .ThenBy(c => c.Platform, DictionaryOrder.Comparer)
             .ThenBy(c => c.Label, DictionaryOrder.Comparer)
             .ToList();
 
@@ -393,8 +620,10 @@ public sealed class ConnectorRegistry
         string accountLabel, string loginRoute,
         IReadOnlyList<string>? allowedTasks, string creditCostNotes,
         IReadOnlyList<string>? policyFlags, bool policyAttestation,
-        string? costTier = null)
+        string? costTier = null, ChannelRecord? channel = null)
     {
+        // Channel lazmi: bina channel connector register nahi hota.
+        channel ??= RequireChannel(null, "connector register");
         platform = (platform ?? "").Trim().ToLowerInvariant();
         if (!ConnectorPlatforms.All.Contains(platform))
             throw new AgentException(ErrorCodes.InvalidCommand,
@@ -423,6 +652,8 @@ public sealed class ConnectorRegistry
         var record = new ConnectorRecord
         {
             ConnectorId = Guid.NewGuid().ToString(),
+            ChannelId = channel.ChannelId,
+            ChannelName = channel.Name,
             Label = cleanLabel,
             Platform = platform,
             AccountLabelMasked = MaskAccountLabel(accountLabel),
@@ -440,32 +671,45 @@ public sealed class ConnectorRegistry
         };
         _store.Update(doc =>
         {
-            // Multiple accounts on one platform need a policy attestation
-            // (legitimately-owned paid/work accounts only, never rotation).
-            var samePlatform = doc.Connectors.Count(c => c.Platform == platform);
-            if (samePlatform >= 1 && !policyAttestation)
+            // Channel abhi bhi maujood ho (delete ho chuka ho to rok).
+            if (!doc.Channels.Any(c => string.Equals(c.ChannelId,
+                    channel.ChannelId, StringComparison.OrdinalIgnoreCase)))
+                throw ChannelRules.ChannelRequired("connector register");
+            // Ek channel mein ek platform ka ek hi account; doosra
+            // sirf jaiz paid/work attestation se (rotation mana).
+            // Doosre channel ka wahi platform alag hai — wahan apna
+            // account connect hoga, yahi channel-wise ka maqsad hai.
+            var sameChannelPlatform = doc.Connectors.Count(c =>
+                c.Platform == platform && string.Equals(c.ChannelId,
+                    channel.ChannelId, StringComparison.OrdinalIgnoreCase));
+            if (sameChannelPlatform >= 1 && !policyAttestation)
                 throw new AgentException(ErrorCodes.PolicyRefused,
-                    "Is platform par pehle hi ek account registered hai. Doosra " +
-                    "account sirf tab register hoga jab aap tasdeeq karein ke yeh " +
-                    "aap ka jaiz paid/work account hai aur platform ki policy ke " +
-                    "mutabiq hai (policyAttestation). Free limit se bachne ke liye " +
-                    "kai account banana mana hai.");
+                    "Channel \"" + channel.Name + "\" mein is " +
+                    "platform par pehle hi ek account registered " +
+                    "hai. Doosra account sirf tab register hoga " +
+                    "jab aap tasdeeq karein ke yeh aap ka jaiz " +
+                    "paid/work account hai aur platform ki policy " +
+                    "ke mutabiq hai (policyAttestation). Free " +
+                    "limit se bachne ke liye kai account banana " +
+                    "mana hai.");
             if (doc.Connectors.Count >= MaxConnectors)
                 throw new AgentException(ErrorCodes.InvalidCommand,
                     "Connector ki had poori ho gayi.");
             doc.Connectors.Add(record);
         });
         Log("connector_registered",
-            $"Connector register hua: {record.Platform} ({record.Label}, " +
+            $"Connector register hua: channel \"{channel.Name}\" — " +
+            $"{record.Platform} ({record.Label}, " +
             $"{record.AccountLabelMasked}, {record.LoginRoute})");
         return record;
     }
 
-    /// <summary>Catalog ki har platform ki halat: connect hai ya
-    /// nahi (app Connectors page + connector.catalog command).</summary>
-    public List<ConnectorStatus> CatalogStatus()
+    /// <summary>Is channel ki har catalog platform ki halat:
+    /// connect hai ya nahi (app Connectors page + command). Bina
+    /// channel koi halat nahi dikhti — pehle channel chunein.</summary>
+    public List<ConnectorStatus> CatalogStatus(ChannelRecord channel)
     {
-        var records = List();
+        var records = List(channelId: channel.ChannelId);
         return ConnectorCatalog.All.Select(entry =>
         {
             var record = records.FirstOrDefault(r => string.Equals(
@@ -480,17 +724,20 @@ public sealed class ConnectorRegistry
                 record?.Connected ?? false, record?.ConnectorId,
                 record?.AccountLabelMasked ?? "",
                 record?.LastTestedAtUtc ?? "",
-                record?.LastTestResult ?? "");
+                record?.LastTestResult ?? "",
+                channel.ChannelId, channel.Name);
         }).ToList();
     }
 
     /// <summary>
-    /// User ne browser/app mein khud login kar liya — halat yahan
-    /// likho (local app se; login agent ne nahi kiya, password/OTP
-    /// kabhi nahi manga gaya). Record na ho to catalog se banao.
+    /// User ne browser/app mein khud login kar liya — halat is
+    /// channel ke neeche likho (local app se; login agent ne nahi
+    /// kiya, password/OTP kabhi nahi manga gaya). Is channel ka
+    /// record na ho to catalog se banao; doosre channel ka record
+    /// kabhi nahi chhua jata.
     /// </summary>
     public ConnectorRecord MarkConnected(string platform,
-        string accountLabel = "")
+        ChannelRecord channel, string accountLabel = "")
     {
         platform = (platform ?? "").Trim().ToLowerInvariant();
         var entry = ConnectorCatalog.Find(platform)
@@ -499,8 +746,14 @@ public sealed class ConnectorRegistry
         ConnectorRecord? result = null;
         _store.Update(doc =>
         {
-            result = doc.Connectors.FirstOrDefault(c => string.Equals(
-                c.Platform, platform, StringComparison.OrdinalIgnoreCase));
+            if (!doc.Channels.Any(c => string.Equals(c.ChannelId,
+                    channel.ChannelId, StringComparison.OrdinalIgnoreCase)))
+                throw ChannelRules.ChannelRequired("connector connect");
+            result = doc.Connectors.FirstOrDefault(c =>
+                string.Equals(c.Platform, platform,
+                    StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(c.ChannelId, channel.ChannelId,
+                    StringComparison.OrdinalIgnoreCase));
             var now = _clock().ToString("o");
             if (result is null)
             {
@@ -510,6 +763,8 @@ public sealed class ConnectorRegistry
                 result = new ConnectorRecord
                 {
                     ConnectorId = Guid.NewGuid().ToString(),
+                    ChannelId = channel.ChannelId,
+                    ChannelName = channel.Name,
                     Label = entry.Name,
                     Platform = platform,
                     LoginRoute = entry.ConnectMethod,
@@ -521,6 +776,7 @@ public sealed class ConnectorRegistry
                 };
                 doc.Connectors.Add(result);
             }
+            result.ChannelName = channel.Name;
             result.Connected = true;
             result.ConnectedAtUtc = now;
             result.UpdatedAtUtc = now;
@@ -529,13 +785,14 @@ public sealed class ConnectorRegistry
                     MaskAccountLabel(accountLabel);
         });
         Log("connector_connected",
-            $"Connector connect tasdeeq: {entry.Name} (login user ne khud kiya)");
+            $"Connector connect tasdeeq: channel \"{channel.Name}\" " +
+            $"— {entry.Name} (login user ne khud kiya)");
         return result!;
     }
 
-    /// <summary>Connect halat hatao (account logout user khud karega;
-    /// yahan sirf agent ki halat saaf hoti hai).</summary>
-    public bool MarkDisconnected(string platform)
+    /// <summary>Is channel ki connect halat hatao (account logout
+    /// user khud karega; doosre channel ki halat nahi chhuti).</summary>
+    public bool MarkDisconnected(string platform, ChannelRecord channel)
     {
         platform = (platform ?? "").Trim().ToLowerInvariant();
         var changed = false;
@@ -543,6 +800,8 @@ public sealed class ConnectorRegistry
         {
             foreach (var record in doc.Connectors.Where(c =>
                          string.Equals(c.Platform, platform,
+                             StringComparison.OrdinalIgnoreCase) &&
+                         string.Equals(c.ChannelId, channel.ChannelId,
                              StringComparison.OrdinalIgnoreCase)))
             {
                 if (!record.Connected) continue;
@@ -554,21 +813,24 @@ public sealed class ConnectorRegistry
         });
         if (changed)
             Log("connector_disconnected",
-                "Connector halat saaf: " + platform);
+                "Connector halat saaf: channel \"" + channel.Name +
+                "\" — " + platform);
         return changed;
     }
 
-    /// <summary>Test button ka natija likho (halat check; koi secret
-    /// nahi, sirf waqt + saade alfaaz).</summary>
-    public ConnectorRecord MarkTested(string platform, bool ok,
-        string note)
+    /// <summary>Test button ka natija is channel ke record par.</summary>
+    public ConnectorRecord MarkTested(string platform,
+        ChannelRecord channel, bool ok, string note)
     {
         platform = (platform ?? "").Trim().ToLowerInvariant();
         ConnectorRecord? result = null;
         _store.Update(doc =>
         {
-            result = doc.Connectors.FirstOrDefault(c => string.Equals(
-                c.Platform, platform, StringComparison.OrdinalIgnoreCase));
+            result = doc.Connectors.FirstOrDefault(c =>
+                string.Equals(c.Platform, platform,
+                    StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(c.ChannelId, channel.ChannelId,
+                    StringComparison.OrdinalIgnoreCase));
             if (result is null) return;
             result.LastTestedAtUtc = _clock().ToString("o");
             result.LastTestResult = CheckpointRedactor.Clean(
@@ -576,7 +838,8 @@ public sealed class ConnectorRegistry
             result.UpdatedAtUtc = result.LastTestedAtUtc;
         });
         return result ?? throw new AgentException(ErrorCodes.NotFound,
-            "Pehle is connector ko connect karein, phir test hoga.");
+            "Pehle channel \"" + channel.Name + "\" mein is " +
+            "connector ko connect karein, phir test hoga.");
     }
 
     public bool Remove(string connectorId)
@@ -651,8 +914,35 @@ public static class VideoPipelineTemplate
 
     public static List<TaskStep> Steps(string materialSource,
         string competitorOrNiche, string clipSource,
-        string saveDestination = "")
+        string saveDestination = "", string channelName = "",
+        string uploadDate = "", string voicePlatform = "",
+        string voiceName = "")
     {
+        var channel = ChannelRules.CleanName(channelName);
+        // v0.7.3 folder tartib: Channel/tarikh — video + material
+        // (script/title/caption/thumbnail/clips) usi mein.
+        var hasDate = ChannelSchedule.TryParseDate(uploadDate,
+            out var upload);
+        var dateFolder = hasDate
+            ? ChannelRules.FolderName(channel) + "/" +
+              ChannelSchedule.DateFolderName(upload)
+            : ChannelRules.FolderName(channel);
+        var channelNote = channel.Length > 0
+            ? " Channel: \"" + channel + "\" — sirf isi channel " +
+              "ke connectors use honge, doosre channel se kuch " +
+              "nahi liya jayega." +
+              (hasDate
+                  ? " Upload tarikh: " +
+                    ChannelSchedule.DateFolderName(upload) +
+                    " (production " +
+                    ChannelSchedule.DateFolderName(
+                        ChannelSchedule.ProductionDate(upload)) +
+                    " se). Folder tartib: \"" + dateFolder +
+                    "\" — video + script/title/caption/" +
+                    "thumbnail/clips sab isi tarikh folder mein."
+                  : "")
+            : "";
+        var clipsFolder = dateFolder + "/clips";
         var clip = string.IsNullOrWhiteSpace(clipSource)
             ? "clip-generator"
             : CheckpointRedactor.Clean(clipSource, 64).ToLowerInvariant();
@@ -666,7 +956,8 @@ public static class VideoPipelineTemplate
                 Detail = "User ka topic/niche ya competitor: " + niche +
                          ". Material kahan se aayega: " +
                          CheckpointRedactor.Clean(materialSource, 500) +
-                         ". Original content, copy kabhi nahi.",
+                         ". Original content, copy kabhi nahi." +
+                         channelNote,
                 CommandType = "pipeline.material",
                 Source = "user",
                 ConnectorPurpose = ConnectorPurposes.Research,
@@ -790,12 +1081,39 @@ public static class VideoPipelineTemplate
             },
             new()
             {
-                Title = "ElevenLabs voice generate karo",
-                Detail = "Script ke mutabiq voice. Credits kharch " +
-                         "se pehle approval (paid-approval gate). " +
-                         "Account rotation/limit evasion mana hai.",
+                // v0.7.3: voice isi channel ki select ki hui —
+                // default AnyVoiceLab (free long-form), paid
+                // option ElevenLabs bhi rehta hai.
+                Title = voicePlatform == ConnectorPlatforms.ElevenLabs
+                    ? "ElevenLabs voice generate karo"
+                    : "AnyVoiceLab voice generate karo",
+                Detail = "Script ke mutabiq voice" +
+                         (voiceName.Trim().Length > 0
+                             ? " (channel ki select voice: \"" +
+                               CheckpointRedactor.Clean(voiceName, 80) +
+                               "\")" : "") +
+                         ". " +
+                         (voicePlatform ==
+                              ConnectorPlatforms.ElevenLabs
+                             ? "Credits kharch se pehle approval " +
+                               "(paid-approval gate). Account " +
+                               "rotation/limit evasion mana hai."
+                             : "AnyVoiceLab free long-form TTS " +
+                               "(50,000 characters, login nahi). " +
+                               "DHYAN — terms check 2026-12-26: " +
+                               "site ke mutabiq Free plan par " +
+                               "commercial use mana hai; YouTube " +
+                               "monetization/ads/business ke liye " +
+                               "Premium lazmi hai. Monetized " +
+                               "upload ho to pehle Premium ya " +
+                               "ElevenLabs paid voice approval se " +
+                               "chunein, free voice chup kar " +
+                               "commercial use na karein."),
                 CommandType = "pipeline.voice",
-                Source = "elevenlabs",
+                Source = voicePlatform ==
+                         ConnectorPlatforms.ElevenLabs
+                    ? ConnectorPlatforms.ElevenLabs
+                    : ConnectorPlatforms.AnyVoiceLab,
                 ConnectorPurpose = ConnectorPurposes.Voice,
                 ApprovalGate = ApprovalGates.PaidApproval,
             },
@@ -803,9 +1121,15 @@ public static class VideoPipelineTemplate
             new()
             {
                 Title = "Clips folder bana kar sab save karo",
-                Detail = "Agent workspace mein clips folder banaye; " +
-                         "clips tartib se (scene number naam mein), " +
-                         "thumbnail, voice, music wahan save kare. " +
+                Detail = "Agent tarikh folder banaye " +
+                         "(folder: \"" + dateFolder + "\", andar " +
+                         "clips folder: \"" + clipsFolder + "\"); " +
+                         "clips tartib se (scene number naam mein) " +
+                         "clips folder mein, aur script.txt/" +
+                         "title.txt/caption.txt/thumbnail.jpg/" +
+                         "voice/music isi tarikh folder mein save " +
+                         "kare — video ka saara material ek jagah, " +
+                         "doosre channel/tarikh se mix nahi. " +
                          "Count + size verify karke outputPath likho.",
                 CommandType = "pipeline.clipsSave",
                 Source = "agent",
@@ -831,7 +1155,14 @@ public static class VideoPipelineTemplate
                          "jaye: muse (Muse ko bhejo), google-drive, " +
                          "pc-folder, youtube ya facebook. Chuni " +
                          "jagah source mein likho " +
-                         "(destination-choice gate).",
+                         "(destination-choice gate). Google Drive " +
+                         "ya PC ho to tartib wala folder wahan auto " +
+                         "banao: \"" + dateFolder + "\" (channel " +
+                         "folder ke andar tarikh folder; pehle se " +
+                         "ho to wahi), naam+count verify karo, aur " +
+                         "usi tarikh folder ka rasta outputPath " +
+                         "mein likho — galat channel/tarikh folder " +
+                         "mein save rok hai.",
                 CommandType = "pipeline.destination",
                 Source = destination.Length > 0 ? destination : "user",
                 ConnectorPurpose = ConnectorPurposes.Storage,
@@ -843,6 +1174,12 @@ public static class VideoPipelineTemplate
                 Title = "Chuni jagah par save/upload + verify",
                 Detail = "Video + title/thumbnail/description chuni " +
                          "jagah par bhejo/save karo aur verify karo. " +
+                         "Drive/PC ho to video + material sirf " +
+                         "\"" + dateFolder + "\" tarikh folder " +
+                         "mein save ho (folder auto bana + naam/" +
+                         "count verify), outputPath mein wahi " +
+                         "rasta likho; galat channel/tarikh " +
+                         "folder mein save rok hai. " +
                          "YouTube/Facebook ho to AI label jahan " +
                          "lazmi ho ON (user app mein tasdeeq). " +
                          "Asal destination source mein likho.",

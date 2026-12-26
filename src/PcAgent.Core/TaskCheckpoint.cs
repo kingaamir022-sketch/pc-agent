@@ -299,6 +299,14 @@ public sealed class TaskRecord
 {
     [JsonPropertyName("taskId")] public string TaskId { get; set; } = "";
     [JsonPropertyName("workspaceId")] public string WorkspaceId { get; set; } = "";
+    /// <summary>v0.7.2: yeh kaam kis channel ke liye hai — pipeline
+    /// sirf isi channel ke connectors use karegi, mismatch rok.</summary>
+    [JsonPropertyName("channelId")] public string ChannelId { get; set; } = "";
+    [JsonPropertyName("channelName")] public string ChannelName { get; set; } = "";
+    /// <summary>v0.7.3 upload tarikh (yyyy-MM-dd): video isi
+    /// tarikh upload hogi, tarikh folder bhi yahi naam.
+    /// Khali = purana kaam, calendar mein nahi aata.</summary>
+    [JsonPropertyName("uploadDate")] public string UploadDate { get; set; } = "";
     [JsonPropertyName("title")] public string Title { get; set; } = "";
     [JsonPropertyName("goalSummary")] public string GoalSummary { get; set; } = "";
     [JsonPropertyName("origin")] public string Origin { get; set; } = "chat";
@@ -411,7 +419,8 @@ public sealed class TaskCheckpointManager
         string workspaceId, IReadOnlyList<TaskStep> steps,
         IReadOnlyList<TaskPath>? paths = null,
         bool approvedSensitive = false, double approvedCostCredits = 0,
-        string scopeNote = "")
+        string scopeNote = "", string channelId = "",
+        string channelName = "", string uploadDate = "")
     {
         PruneExpired();
         var now = _clock();
@@ -435,6 +444,11 @@ public sealed class TaskCheckpointManager
         {
             TaskId = Guid.NewGuid().ToString(),
             WorkspaceId = CheckpointRedactor.Clean(workspaceId, 64),
+            ChannelId = CheckpointRedactor.Clean(channelId, 64),
+            ChannelName = ChannelRules.CleanName(channelName),
+            UploadDate = ChannelSchedule.TryParseDate(uploadDate,
+                out var parsedUpload)
+                ? ChannelSchedule.DateFolderName(parsedUpload) : "",
             Title = CheckpointRedactor.Clean(title, 300),
             GoalSummary = CheckpointRedactor.Clean(goalSummary, 2000),
             Origin = CommandOrigins.Name(CommandOrigins.Parse(origin)),
@@ -583,7 +597,7 @@ public sealed class TaskCheckpointManager
                         ApprovalGates.Label(step.ApprovalGate) +
                         ". Pehle approval lein, phir gateApproved=true " +
                         "ke saath step complete karein.");
-                ValidateStepCompletion(step, source, policyChecklist);
+                ValidateStepCompletion(task, step, source, policyChecklist, outputPath);
                 if (gateApproved == true) step.GateApproved = true;
                 step.Status = StepStatuses.Done;
                 step.FinishedAtUtc = now.ToString("o");
@@ -628,8 +642,9 @@ public sealed class TaskCheckpointManager
     }
 
     /// <summary>Pipeline source rules enforced at completion time.</summary>
-    private static void ValidateStepCompletion(TaskStep step, string? source,
-        IReadOnlyList<string>? policyChecklist)
+    private static void ValidateStepCompletion(TaskRecord task,
+        TaskStep step, string? source,
+        IReadOnlyList<string>? policyChecklist, string? outputPath)
     {
         var effectiveSource = CheckpointRedactor.Clean(source ?? step.Source, 64)
             .ToLowerInvariant();
@@ -656,6 +671,39 @@ public sealed class TaskCheckpointManager
                 "Save ki jagah Aamir select karega — in mein se ek " +
                 "source dein: " + string.Join(", ", SaveDestinations.All) +
                 " (Muse ko bhejo / Drive / PC folder / YouTube / Facebook).");
+        // Channel folder rule (v0.7.2): clips + Drive/PC save sirf
+        // isi channel ke naam wale folder mein; galat folder rok.
+        if (task.ChannelName.Length > 0 &&
+            step.CommandType is "pipeline.clipsSave" or
+                "pipeline.destination" or "pipeline.deliver")
+        {
+            var destination = task.Steps.FirstOrDefault(x =>
+                x.CommandType == "pipeline.destination")?.Source ?? "";
+            var folderSave = step.CommandType == "pipeline.clipsSave" ||
+                effectiveSource is "google-drive" or "pc-folder" ||
+                destination is "google-drive" or "pc-folder";
+            if (folderSave)
+            {
+                var effectivePath = CheckpointRedactor.Clean(
+                    outputPath ?? step.OutputPath, 500);
+                // v0.7.3 tartib: Channel/tarikh folder lazmi —
+                // galat tarikh bhi mix hai, rok.
+                if (ChannelSchedule.TryParseDate(task.UploadDate,
+                        out var uploadDate))
+                {
+                    if (!ChannelSchedule.IsPathInChannelDateFolder(
+                            effectivePath, task.ChannelName,
+                            uploadDate))
+                        throw ChannelSchedule.WrongDateFolder(
+                            task.ChannelName, uploadDate,
+                            effectivePath);
+                }
+                else if (!ChannelRules.IsPathInChannelFolder(
+                        effectivePath, task.ChannelName))
+                    throw ChannelRules.WrongFolder(
+                        task.ChannelName, effectivePath);
+            }
+        }
         if (step.CommandType == "pipeline.script" &&
             (policyChecklist is null || policyChecklist.Count == 0) &&
             step.PolicyChecklist.Count == 0)
