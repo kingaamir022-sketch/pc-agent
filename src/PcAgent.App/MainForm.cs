@@ -36,6 +36,9 @@ public sealed class MainForm : Form
     private readonly RoundedButton _reenableButton = new();
     private readonly TextBox _logBox = new();
     private readonly ToggleSwitch _startWithWindows = new();
+    // v0.7.1 floating assistant: gol button + chhoti chat panel.
+    private readonly ToggleSwitch _floatingAssistant = new();
+    private FloatingAssistantForm? _floating;
     private readonly ComboBox _permissionMode = new();
     private readonly TextBox _relayUrlBox = new();
     private readonly Panel _updateBanner = new();
@@ -282,6 +285,9 @@ public sealed class MainForm : Form
         // Tray
         // Tray menu bhi dictionary tartib mein (v0.6.1).
         var trayMenu = new ContextMenuStrip();
+        // Dictionary tartib: Assistant, Band, PC Agent, STOP.
+        trayMenu.Items.Add("Assistant dikhao/chhupao", null,
+            (_, _) => ToggleFloatingAssistant());
         trayMenu.Items.Add("Band Karo (Exit)", null, (_, _) =>
         {
             _exiting = true;
@@ -385,6 +391,10 @@ public sealed class MainForm : Form
             _host.StartupGuard.Step("form_refresh");
             RefreshUi();
             ScrollPageToTop("home");
+            // v0.7.1 floating assistant: gol button screen par.
+            // Fail ho to app phir bhi chalti rahe (guard ke andar).
+            _host.StartupGuard.TryRun(EnsureFloatingAssistant,
+                "floating_assistant");
             // v0.5.1: baaki pages splash ke baad background mein
             // ek-ek karke tayyar — click par page banana hi 7-second
             // blank/ghost ki jad tha. UI har tick ke darmiyan saans
@@ -467,6 +477,9 @@ public sealed class MainForm : Form
             try { _prebuildTimer.Stop(); _prebuildTimer.Dispose(); }
             catch { }
             try { UnregisterHotKey(Handle, HotkeyId); } catch { }
+            try { _floating?.Close(); _floating?.Dispose(); }
+            catch { }
+            _floating = null;
             if (_tray is not null)
             {
                 _tray.Visible = false;
@@ -3488,6 +3501,22 @@ public sealed class MainForm : Form
         _startWithWindows.Checked = _host.Settings.StartWithWindows;
         Row(startup, _startWithWindows);
 
+        // v0.7.1 floating assistant on/off (Facebook chat-head
+        // jaisa gol button). Toggle foran asar karta hai.
+        var floating = Card(stack, "Floating Assistant",
+            "Gol button screen ke konay par hamesha upar — click " +
+            "par chhoti chat panel, drag se jagah badlein, " +
+            "right-click par menu", "chats");
+        _floatingAssistant.Text =
+            "Screen par gol assistant dikhao";
+        _floatingAssistant.Checked =
+            _host.Settings.FloatingAssistantEnabled;
+        _floatingAssistant.CheckedChanged -=
+            FloatingAssistantToggleChanged;
+        _floatingAssistant.CheckedChanged +=
+            FloatingAssistantToggleChanged;
+        Row(floating, _floatingAssistant);
+
         var save = Primary("Settings Save Karo", icon: "save");
         save.Height = 54;
         save.Click += (_, _) => SaveSettings();
@@ -3565,6 +3594,8 @@ public sealed class MainForm : Form
         {
             _host.Settings.StartWithWindows =
                 _startWithWindows.Checked;
+            _host.Settings.FloatingAssistantEnabled =
+                _floatingAssistant.Checked;
             _host.Settings.PermissionMode =
                 _permissionMode.SelectedIndex == 1
                     ? "normal" : "ask";
@@ -3582,6 +3613,7 @@ public sealed class MainForm : Form
         // Critical-extreme-only rule: never "serious".
         _host.Settings.HealthShutdownSeverityThreshold = "critical";
         _host.SaveSettings();
+        ApplyFloatingAssistantSetting();
         _host.Relay.Start();
         MessageBox.Show(this, "Settings save ho gayi.", "PC Agent");
         RefreshUi();
@@ -3600,6 +3632,105 @@ public sealed class MainForm : Form
         _tray?.ShowBalloonTip(5000, "PC Agent STOP",
             "Sab remote commands band hain. Dobara ON sirf is PC se hoga.",
             ToolTipIcon.Warning);
+        RefreshUi();
+    }
+
+    // ---------- v0.7.1 floating assistant ----------
+
+    /// <summary>Gol assistant banao (ek dafa) aur settings ke
+    /// mutabik dikhao/chhupao. Login/STOP rules panel ke andar
+    /// bhi wahi hain; message main chat mein save hota hai.</summary>
+    private void EnsureFloatingAssistant()
+    {
+        if (_floating is null || _floating.IsDisposed)
+        {
+            _floating = new FloatingAssistantForm(
+                _host,
+                openApp: () => ShowWindow(),
+                openLogin: () =>
+                {
+                    ShowWindow();
+                    ShowSection("login");
+                },
+                emergencyStop: EmergencyStop,
+                reenable: () =>
+                {
+                    _host.Stop.ReEnableLocal();
+                    RefreshUi();
+                },
+                hideAssistant: () =>
+                    SetFloatingAssistantEnabled(false),
+                saveSettings: () => _host.SaveSettings(),
+                recentMessages: FloatingRecentMessages,
+                sendMessage: SendFloatingMessage);
+        }
+        ApplyFloatingAssistantSetting();
+    }
+
+    private void ApplyFloatingAssistantSetting()
+    {
+        if (_floating is null || _floating.IsDisposed) return;
+        if (_host.Settings.FloatingAssistantEnabled)
+            _floating.ShowBubble();
+        else
+            _floating.HideAssistant();
+        _floating.RefreshState();
+    }
+
+    private void SetFloatingAssistantEnabled(bool enabled)
+    {
+        _host.Settings.FloatingAssistantEnabled = enabled;
+        _host.SaveSettings();
+        if (_sections.ContainsKey("settings") &&
+            _floatingAssistant.Checked != enabled)
+        {
+            _floatingAssistant.CheckedChanged -=
+                FloatingAssistantToggleChanged;
+            _floatingAssistant.Checked = enabled;
+            _floatingAssistant.CheckedChanged +=
+                FloatingAssistantToggleChanged;
+        }
+        if (enabled && _floating is null)
+            EnsureFloatingAssistant();
+        else
+            ApplyFloatingAssistantSetting();
+    }
+
+    private void ToggleFloatingAssistant() =>
+        SetFloatingAssistantEnabled(
+            !_host.Settings.FloatingAssistantEnabled);
+
+    private void FloatingAssistantToggleChanged(
+        object? sender, EventArgs e) =>
+        SetFloatingAssistantEnabled(_floatingAssistant.Checked);
+
+    private IReadOnlyList<(string Role, string Text, string Time)>
+        FloatingRecentMessages()
+    {
+        var chatId = CurrentChatId();
+        if (chatId is null)
+            return Array.Empty<(string, string, string)>();
+        return _host.Shell.ChatHistory(chatId, 20)
+            .Select(m => (m.Role, m.Text,
+                DateTimeOffset.TryParse(m.TimeUtc, out var t)
+                    ? t.ToLocalTime().ToString("HH:mm") : ""))
+            .ToList();
+    }
+
+    private void SendFloatingMessage(string text)
+    {
+        // Login/STOP gate panel pehle hi lagata hai; yahan bhi
+        // wahi rule (doosri hifazat): login na ho ya STOP ho to
+        // kaam chat mein nahi jayega.
+        if (_host.Stop.IsStopped ||
+            !_host.LoginSnapshot().LoggedIn)
+            throw new InvalidOperationException(
+                "Pehle login karein aur STOP band karein, " +
+                "phir kaam bhejein.");
+        var chatId = CurrentChatId()
+            ?? _host.Shell.CreateChat("Main chat").ChatId;
+        _host.Shell.PostChatMessage(chatId, "user", text);
+        _threadSignature = "";
         RefreshUi();
     }
 
@@ -3760,6 +3891,9 @@ public sealed class MainForm : Form
             _profileLabel.Text = profileText;
         _chipStop.SetState(stopped ? "STOP mode" : "Agent ON hai",
             !stopped, bad: stopped);
+        // Floating assistant ki halat bhi har refresh par taza
+        // (STOP laal nishan / login hint foran badle).
+        try { _floating?.RefreshState(); } catch { }
         SetEnabled(_stopButton, !stopped);
         SetEnabled(_reenableButton, stopped);
         if (_tray is not null)

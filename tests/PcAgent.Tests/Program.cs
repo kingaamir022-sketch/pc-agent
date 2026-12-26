@@ -2901,6 +2901,93 @@ Test("design v0.7.0: same-to-same Muse shell pin", () =>
     Assert(UiLayout.FitsWithoutCutoff(1920, 1.5));
 });
 
+Test("floating v0.7.1: gol button, panel, halat aur jagah pin", () =>
+{
+    // Size: gol button, Muse-jaisi chhoti panel, gol konay.
+    AssertEq(64, FloatingAssistant.BubbleSize);
+    AssertEq(380, FloatingAssistant.PanelWidth);
+    AssertEq(540, FloatingAssistant.PanelHeight);
+    AssertEq(24, FloatingAssistant.PanelRadius);
+    // Right-click menu user tartib mein.
+    AssertEq("App kholo", FloatingAssistant.MenuItems[0]);
+    AssertEq("Assistant chhupao", FloatingAssistant.MenuItems[1]);
+    AssertEq("STOP", FloatingAssistant.MenuItems[2]);
+    AssertEq("Assistant dikhao", FloatingAssistant.MenuShowLabel);
+    // Halat: STOP sab se pehle (laal), phir login, phir tayyar.
+    AssertEq(FloatingAssistant.State.Stopped,
+        FloatingAssistant.StateFor(stopped: true, loggedIn: true));
+    AssertEq(FloatingAssistant.State.Stopped,
+        FloatingAssistant.StateFor(stopped: true, loggedIn: false));
+    AssertEq(FloatingAssistant.State.LoginNeeded,
+        FloatingAssistant.StateFor(stopped: false, loggedIn: false));
+    AssertEq(FloatingAssistant.State.Ready,
+        FloatingAssistant.StateFor(stopped: false, loggedIn: true));
+    Assert(!FloatingAssistant.CanSend(
+        FloatingAssistant.State.Stopped), "STOP par kaam band");
+    Assert(!FloatingAssistant.CanSend(
+        FloatingAssistant.State.LoginNeeded), "login baghair band");
+    Assert(FloatingAssistant.CanSend(
+        FloatingAssistant.State.Ready));
+    AssertEq("#DC2626", FloatingAssistant.DotColor(
+        FloatingAssistant.State.Stopped));
+    Assert(FloatingAssistant.HintText(
+        FloatingAssistant.State.LoginNeeded).Contains("Login page"),
+        "login na ho to login page ki taraf ishara");
+    // Default jagah neeche-dayein kona (1920x1080, taskbar ke
+    // upar wali working area 1040 height farz).
+    var (dx, dy) = FloatingAssistant.DefaultPosition(
+        0, 0, 1920, 1040, 96, 36); // 150% par 64->96, 24->36
+    AssertEq(1920 - 96 - 36, dx);
+    AssertEq(1040 - 96 - 36, dy);
+    // Yaad rakhi jagah screen se bahar ho to andar clamp.
+    var (cx, cy) = FloatingAssistant.ClampToWorkArea(
+        5000, -300, 96, 96, 0, 0, 1920, 1040);
+    AssertEq(1920 - 96, cx);
+    AssertEq(0, cy);
+    // Panel size: 150% par poora scale, chhoti screen par fit.
+    var (pw, ph) = FloatingAssistant.PanelSizeFor(1920, 1040, 1.5);
+    AssertEq(570, pw);
+    AssertEq(810, ph);
+    var (sw, sh) = FloatingAssistant.PanelSizeFor(800, 600, 1.5);
+    Assert(sw <= 800 - 36 && sh <= 600 - 36,
+        "chhoti screen par panel kata nahi");
+    // Panel button ke paas: neeche-dayein button -> panel
+    // upar, dayein kinara align, poora screen ke andar.
+    var (px, py) = FloatingAssistant.PanelPosition(
+        dx, dy, 96, pw, ph, 18, 0, 0, 1920, 1040);
+    AssertEq(dx + 96 - pw, px);
+    Assert(py + ph <= dy, "panel button ke upar khulta hai");
+    Assert(px >= 0 && py >= 0, "panel screen ke andar");
+    // Upar-bayein button -> panel neeche khulta hai.
+    var (qx, qy) = FloatingAssistant.PanelPosition(
+        24, 24, 64, 380, 540, 12, 0, 0, 1920, 1040);
+    AssertEq(24, qx);
+    AssertEq(24 + 64 + 12, qy);
+    // Drag ya click: thora hilna click, zyada drag.
+    Assert(!FloatingAssistant.IsDrag(3, -4, 5));
+    Assert(FloatingAssistant.IsDrag(6, 0, 5));
+    // Settings: default ON, jagah yaad rehti hai, kharab
+    // jagah default par wapas.
+    var dir = TempDir("floating-settings");
+    var path = Path.Combine(dir, "settings.json");
+    var fresh = new AgentSettings();
+    Assert(fresh.FloatingAssistantEnabled, "default ON");
+    AssertEq(-1, fresh.FloatingAssistantX);
+    fresh.FloatingAssistantX = 1700;
+    fresh.FloatingAssistantY = 900;
+    fresh.Save(path);
+    var loaded = AgentSettings.Load(path);
+    Assert(loaded.FloatingAssistantEnabled);
+    AssertEq(1700, loaded.FloatingAssistantX);
+    AssertEq(900, loaded.FloatingAssistantY);
+    loaded.FloatingAssistantEnabled = false;
+    loaded.FloatingAssistantX = 999999;
+    loaded.Save(path);
+    var reloaded = AgentSettings.Load(path);
+    Assert(!reloaded.FloatingAssistantEnabled, "off yaad raha");
+    AssertEq(-1, reloaded.FloatingAssistantX);
+});
+
 Test("ui: every section has a drawn vector icon kind (no font glyphs)", () =>
 {
     foreach (var sec in UiLayout.Sections)

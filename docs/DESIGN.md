@@ -483,3 +483,32 @@ Features wahi, sirf design/layout Muse app jaisa:
   profile row chhupa.
 - **Previews**: `docs/mockups/design-v070/01-home.png` …
   `12-activity-log.png` (`docs/make-design-v070-mockups.py`).
+
+## v0.7.1 — Floating assistant (user: "jasy facebook mein assistant show hota hy wasy hi mery pc par aye")
+
+Facebook chat-head jaisa assistant, Muse design mein:
+- **Gol button** screen ke konay par hamesha upar (TopMost),
+  default neeche-dayein. **Drag** se jagah badle, jagah settings
+  mein yaad rahe (monitor badle to screen ke andar clamp).
+  Halat ka nishan: tayyar hara, login baqi peela, **STOP laal
+  kinara + laal nishan**.
+- **Click** par chhoti Muse-jaisi **chat panel** button ke paas
+  khulti hai: logo + naam, status chip, × band, chat bubbles,
+  hint line, **gol composer** (kaam likhein, Enter = bhejo),
+  neeche **App kholo + STOP** row. Panel band = wapas gol
+  button apni jagah par. Panel header drag se panel hilta hai.
+- **Right-click menu**: App kholo, Assistant chhupao, STOP
+  (STOP halat mein "Dobara ON Karo" — sirf is PC se). Dikhana
+  tray menu "Assistant dikhao/chhupao" aur Settings toggle se.
+- **Settings** mein "Floating Assistant" card: on/off toggle
+  foran asar karta hai, default ON.
+- **Login/STOP rules wahi**: login na ho to panel login page ki
+  taraf ishara karta hai ("Login page kholo" button) aur kaam
+  bhejna band; STOP par kaam band, Dobara ON ke baad bhi login
+  lazmi. Message main chat mein save hota hai.
+- **Auto-fit**: har size DeviceDpi se scale (150% par kuch kata
+  nahi), panel chhoti screen par screen ke hisaab se chhoti,
+  thread scroll hota hai. Pure hisaab `FloatingAssistant`
+  (Core) mein test pin hai.
+- **Preview**: `docs/mockups/floating-v071.png`
+  (`docs/make-floating-v071-mockup.py`).

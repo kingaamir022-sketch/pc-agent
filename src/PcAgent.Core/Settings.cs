@@ -11,6 +11,18 @@ public sealed class AgentSettings
     /// checks health first, and shows the paused work. User can turn
     /// it off locally in the app.</summary>
     [JsonPropertyName("startWithWindows")] public bool StartWithWindows { get; set; } = true;
+    /// <summary>Floating assistant (v0.7.1): Facebook chat-head
+    /// jaisa gol button screen par hamesha upar. Default ON (user
+    /// ki farmaish); Settings toggle ya right-click menu se
+    /// chhupaya ja sakta hai. Jagah (X/Y, physical px) yaad rehti
+    /// hai; -1 = abhi set nahi, neeche-dayein kona default hai.
+    /// Sirf is PC par app UI se badalta hai, remote se kabhi nahi.</summary>
+    [JsonPropertyName("floatingAssistantEnabled")]
+    public bool FloatingAssistantEnabled { get; set; } = true;
+    [JsonPropertyName("floatingAssistantX")]
+    public int FloatingAssistantX { get; set; } = -1;
+    [JsonPropertyName("floatingAssistantY")]
+    public int FloatingAssistantY { get; set; } = -1;
     /// <summary>"ask" (default) or "normal". Neither skips sensitive approval.</summary>
     [JsonPropertyName("permissionMode")] public string PermissionMode { get; set; } = "ask";
     /// <summary>Permission center (v0.5.0): category id -> ON/OFF.
@@ -247,6 +259,13 @@ public sealed class AgentSettings
                 MatchText = Clean(f.MatchText, 200) is { Length: > 0 } m
                     ? m : Clean(f.Label, 80),
             }).ToList();
+        // Floating assistant ki yaad rakhi jagah: -1 = default kona.
+        // Kharab/had se bahar value default par wapas (screen ke
+        // andar clamp app khulte waqt hota hai).
+        if (FloatingAssistantX < -1 || FloatingAssistantX > 100000)
+            FloatingAssistantX = -1;
+        if (FloatingAssistantY < -1 || FloatingAssistantY > 100000)
+            FloatingAssistantY = -1;
         RelayUrl = (RelayUrl ?? "").Trim().TrimEnd('/');
         DeviceName = (DeviceName ?? "").Trim();
         LoginEmail = EmailUtil.Normalize(LoginEmail);

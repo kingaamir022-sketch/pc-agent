@@ -143,6 +143,19 @@ YouTube/Facebook, save Google Drive.
 
 ## Video pipeline (mukammal workflow, v0.6.8)
 
+## Floating Assistant (v0.7.1 — Facebook chat-head jaisa)
+
+Screen ke konay par **gol assistant button** hamesha upar rehta
+hai, bilkul Facebook chat-head ki tarah. **Drag** karke jagah
+badlein — jagah yaad rahegi. **Click** par chhoti chat panel
+khulti hai: kaam likhein aur bhejein, status chip aur **STOP**
+button wahin hai. Panel band karein to gol button wapas aa jata
+hai. **Right-click** par menu: App kholo, Assistant chhupao,
+STOP. Settings mein **Floating Assistant** toggle se on/off hota
+hai (tray menu se bhi dikha/chhupa sakte hain). Login na ho to
+panel login page ki taraf ishara karega; STOP par gol button par
+**laal nishan** aayega aur kaam band rahega.
+
 ## Design (v0.7.0 — same-to-same Muse shell)
 
 Muse-jaisa halka design: cream satah, halka sidebar saaf list
