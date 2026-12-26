@@ -500,7 +500,8 @@ public sealed class CareManager
             BackupTile(doc),
             WorkTile(doc),
         };
-        return tiles;
+        // Har tile label dictionary tartib mein (v0.6.1).
+        return DictionaryOrder.Sorted(tiles, t => t.Label);
     }
 
     /// <summary>Dashboard status (aakhri check ki tiles + backup +
@@ -533,7 +534,7 @@ public sealed class CareManager
             backup = new
             {
                 enabled = b.Enabled,
-                folders = b.Folders,
+                folders = DictionaryOrder.Sorted(b.Folders),
                 destination = b.Destination,
                 schedule = b.Schedule,
                 lastRunUtc = b.LastRunUtc,
@@ -703,9 +704,10 @@ public sealed class CareManager
     public (bool Ok, string Message) ConfigureBackupLocal(
         IReadOnlyList<string> folders, string destination, string schedule)
     {
-        var clean = folders.Select(f => (f ?? "").Trim())
+        var clean = DictionaryOrder.Sorted(folders
+            .Select(f => (f ?? "").Trim())
             .Where(f => f.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            .Distinct(StringComparer.OrdinalIgnoreCase));
         var dest = (destination ?? "").Trim();
         if (clean.Count == 0)
             return (false, "Backup ke liye kam az kam ek folder chunein.");
@@ -810,7 +812,8 @@ public sealed class CareManager
         var rows = await _opt.FolderReportAsync(ct).ConfigureAwait(false);
         return new
         {
-            folders = rows.Select(r => new
+            folders = DictionaryOrder.Sorted(rows, r => r.Name)
+                .Select(r => new
             {
                 name = r.Name, path = r.Path, bytes = r.Bytes,
                 size = r.Bytes is { } b

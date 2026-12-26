@@ -34,7 +34,7 @@ public static class FileOps
         }
         entries.Sort((a, b) => b.IsDir.CompareTo(a.IsDir) != 0
             ? b.IsDir.CompareTo(a.IsDir)
-            : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+            : DictionaryOrder.Compare(a.Name, b.Name));
         return entries;
     }
 

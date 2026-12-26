@@ -285,56 +285,58 @@ public static class UiLayout
     /// <summary>Health page status tiles: (id, label, icon).</summary>
     public static readonly (string Id, string Label, string Icon)[] HealthTiles =
     {
-        ("halat", "Halat", "health"),
+        // Dictionary tartib (v0.6.1).
         ("bsod", "Blue screen", "alert"),
         ("defender", "Defender", "security"),
         ("firewall", "Firewall", "security"),
+        ("halat", "Halat", "health"),
     };
 
     /// <summary>Khyal dashboard tiles: (id, label, icon). Har cheez
     /// ek tile — temperature se backup tak.</summary>
     public static readonly (string Id, string Label, string Icon)[] CareTiles =
     {
-        ("temperature", "Temperature", "health"),
-        ("disk", "Disk", "folder"),
-        ("ram_cpu", "RAM / CPU", "target"),
-        ("battery", "Battery", "power"),
-        ("protection", "Defender / Firewall", "security"),
-        ("windows_update", "Windows Update", "refresh"),
-        ("drivers", "Drivers", "plug"),
-        ("startup", "Startup bojh", "power"),
-        ("internet", "Internet", "wifi"),
-        ("crashes", "Crashes", "alert"),
-        ("cleanup", "Disk safai", "trash"),
+        // Dictionary tartib (v0.6.1).
         ("backup", "Backup", "save"),
+        ("battery", "Battery", "power"),
+        ("crashes", "Crashes", "alert"),
+        ("protection", "Defender / Firewall", "security"),
+        ("disk", "Disk", "folder"),
+        ("cleanup", "Disk safai", "trash"),
+        ("drivers", "Drivers", "plug"),
+        ("internet", "Internet", "wifi"),
         ("kaam", "Kaam ki hifazat", "kaam"),
+        ("ram_cpu", "RAM / CPU", "target"),
+        ("startup", "Startup bojh", "power"),
+        ("temperature", "Temperature", "health"),
+        ("windows_update", "Windows Update", "refresh"),
     };
 
     /// <summary>Security page protection tiles: (id, label, icon).</summary>
     public static readonly (string Id, string Label, string Icon)[] SecurityTiles =
     {
-        ("firewall", "Firewall", "security"),
         ("defender", "Defender", "security"),
+        ("firewall", "Firewall", "security"),
         ("realtime", "Real-time protection", "eye"),
     };
 
     /// <summary>Pairing page status tiles: (id, label, icon).</summary>
     public static readonly (string Id, string Label, string Icon)[] PairingTiles =
     {
+        ("code", "Code", "clock"),
+        ("hifazat", "Hifazat", "security"),
         ("pairing", "Pairing", "pairing"),
         ("relay", "Relay", "wifi"),
-        ("hifazat", "Hifazat", "security"),
-        ("code", "Code", "clock"),
     };
 
     /// <summary>Login page status tiles: (id, label, icon). Section id
     /// stays "otp" for app compatibility; labels are login words.</summary>
     public static readonly (string Id, string Label, string Icon)[] LoginTiles =
     {
-        ("session", "Login session", "otp"),
         ("baqi", "Baqi waqt", "clock"),
         ("email", "Gmail", "mail"),
         ("code", "Hifazat", "security"),
+        ("session", "Login session", "otp"),
     };
 
     /// <summary>Pre-login name of LoginTiles, kept for app callers.</summary>
@@ -343,8 +345,9 @@ public static class UiLayout
     /// <summary>Activity Log filter chips: (id, label).</summary>
     public static readonly (string Id, string Label)[] LogFilters =
     {
-        ("sab", "Sab"), ("kaam", "Kaam"), ("security", "Security"),
-        ("health", "Health"),
+        // Dictionary tartib (v0.6.1): Health, Kaam, Sab, Security.
+        ("health", "Health"), ("kaam", "Kaam"), ("sab", "Sab"),
+        ("security", "Security"),
     };
 
     /// <summary>Log line kis filter mein aati hai (command type se).</summary>

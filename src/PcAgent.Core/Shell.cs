@@ -216,7 +216,7 @@ public sealed class ShellManager
         _store.Load().Chats
             .Where(c => includeArchived || !c.Archived)
             .OrderByDescending(c => c.IsMain)
-            .ThenByDescending(c => c.UpdatedAtUtc).ToList();
+            .ThenBy(c => c.Name, DictionaryOrder.Comparer).ToList();
 
     private ShellChat RequireChat(string chatId) =>
         _store.Load().Chats.FirstOrDefault(c => c.ChatId == chatId)
@@ -293,7 +293,8 @@ public sealed class ShellManager
     // ---------------- memory / preferences (local-only edit) ----------------
 
     public List<ShellMemoryEntry> ListMemory() =>
-        _store.Load().Memory.OrderBy(m => m.Key).ToList();
+        _store.Load().Memory
+            .OrderBy(m => m.Key, DictionaryOrder.Comparer).ToList();
 
     private static readonly string[] SecretKeyHints =
         { "password", "otp", "secret", "token", "apikey", "api_key",
@@ -342,7 +343,8 @@ public sealed class ShellManager
     }
 
     public List<ShellGoal> ListGoals() =>
-        _store.Load().Goals.OrderByDescending(g => g.UpdatedAtUtc).ToList();
+        _store.Load().Goals
+            .OrderBy(g => g.Title, DictionaryOrder.Comparer).ToList();
 
     public ShellGoal UpdateGoal(string goalId, long? completedCount = null,
         long? totalCount = null, string? nextStep = null,
@@ -433,7 +435,8 @@ public sealed class ShellManager
 
     public List<ShellSchedule> ListSchedules() =>
         _store.Load().Schedules.Where(s => !s.Cancelled)
-            .OrderBy(s => s.NextRunUtc).ToList();
+            .OrderBy(s => s.NextRunUtc)
+            .ThenBy(s => s.Title, DictionaryOrder.Comparer).ToList();
 
     public ShellSchedule CancelSchedule(string scheduleId)
     {
@@ -506,7 +509,8 @@ public sealed class ShellManager
         SweepExpiredApprovals();
         return _store.Load().Approvals
             .Where(a => !pendingOnly || a.Status == "pending")
-            .OrderByDescending(a => a.CreatedAtUtc).ToList();
+            .OrderByDescending(a => a.CreatedAtUtc)
+            .ThenBy(a => a.Action, DictionaryOrder.Comparer).ToList();
     }
 
     private void SweepExpiredApprovals()

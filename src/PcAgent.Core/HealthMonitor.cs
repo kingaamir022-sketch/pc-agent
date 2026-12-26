@@ -196,6 +196,7 @@ public static class HealthEvaluator
 
         return findings
             .OrderByDescending(f => HealthSeverities.Rank(f.Severity))
+            .ThenBy(f => f.Code, DictionaryOrder.Comparer)
             .ToList();
     }
 }
@@ -528,7 +529,8 @@ public sealed class HealthMonitor
     }
 
     private static string IncidentKey(List<HealthFinding> findings) =>
-        string.Join(",", findings.Select(f => f.Code).OrderBy(c => c));
+        string.Join(",", findings.Select(f => f.Code)
+                .OrderBy(c => c, DictionaryOrder.Comparer));
 
     private bool InCooldown(string key, List<HealthFinding> findings)
     {

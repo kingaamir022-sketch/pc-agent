@@ -792,9 +792,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.6.0)", () =>
+Test("version: assembly version comes from /VERSION (0.6.1)", () =>
 {
-    AssertEq("0.6.0", AppVersion.Current);
+    AssertEq("0.6.1", AppVersion.Current);
 });
 
 
@@ -2662,9 +2662,9 @@ Test("ui: content best design (max-width, tiles, hierarchy, switches)", () =>
         string.Join(",", UiLayout.ButtonVariants));
     Assert(UiLayout.DangerButtonHeight < UiLayout.PrimaryButtonHeight);
     // Health/Security tiles + icons drawn kinds mein hain
-    AssertEq("halat,bsod,defender,firewall",
+    AssertEq("bsod,defender,firewall,halat",
         string.Join(",", UiLayout.HealthTiles.Select(t => t.Id)));
-    AssertEq("firewall,defender,realtime",
+    AssertEq("defender,firewall,realtime",
         string.Join(",", UiLayout.SecurityTiles.Select(t => t.Id)));
     foreach (var t in UiLayout.HealthTiles.Concat(UiLayout.SecurityTiles))
         Assert(UiLayout.IconKinds.Contains(t.Icon), t.Icon);
@@ -2683,7 +2683,7 @@ Test("ui: task progress + log filters + session remaining", () =>
     AssertEq(0, UiLayout.ProgressPercent(0, 4));
     AssertEq(50, UiLayout.ProgressPercent(2, 4));
     AssertEq(100, UiLayout.ProgressPercent(9, 4));
-    AssertEq("sab,kaam,security,health",
+    AssertEq("health,kaam,sab,security",
         string.Join(",", UiLayout.LogFilters.Select(f => f.Id)));
     Assert(UiLayout.LogMatches("sab", "app.open"));
     Assert(UiLayout.LogMatches("security", "security.status"));
@@ -4096,6 +4096,118 @@ Test("render v0.6.0: refresh sirf tabdeeli par, switch mein band", () =>
     Assert(mainForm.Contains("page.Parent != _sectionHost") &&
            mainForm.Contains("ScaleControl(page, ratio)"),
         "cache page DPI scale se peeche na rahe");
+});
+
+
+// ---------- v0.6.1 dictionary tartib (har ek word) ----------
+
+Test("dictionary v0.6.1: English A-Z case-insensitive", () =>
+{
+    AssertEq("apple,Banana,cherry,Zebra",
+        string.Join(",", DictionaryOrder.Sorted(
+            new[] { "Zebra", "cherry", "Banana", "apple" })));
+    Assert(DictionaryOrder.Compare("apps", "Apps") != 0); // stable tiebreak
+    Assert(DictionaryOrder.Compare("Apple", "apple") < 0);
+});
+
+Test("dictionary v0.6.1: Roman Urdu naam A-Z", () =>
+{
+    AssertEq("Apps kholna,Chrome kholo,Files ka kaam,Video editing",
+        string.Join(",", DictionaryOrder.Sorted(new[]
+        {
+            "Video editing", "Files ka kaam", "Chrome kholo",
+            "Apps kholna",
+        })));
+    // Ijazat categories asal labels dictionary tartib mein.
+    var labels = PermissionCatalog.AllSorted.Select(c => c.Label).ToList();
+    AssertEq(string.Join(",", labels),
+        string.Join(",", DictionaryOrder.Sorted(labels)));
+    AssertEq("Apps kholna / band karna", labels[0]);
+    AssertEq("Video editing", labels[^1]);
+    var forb = PermissionCatalog.AlwaysForbiddenSorted
+        .Select(f => f.Label).ToList();
+    AssertEq(string.Join(",", forb),
+        string.Join(",", DictionaryOrder.Sorted(forb)));
+});
+
+Test("dictionary v0.6.1: Urdu script haroof-e-tahajji", () =>
+{
+    // آ، ا، ب، پ، ت، ٹ، ج، چ، د، ر، س، ک، گ، م، ن، و، ہ، ی
+    var shuffled = new[]
+    {
+        "یاد", "کتاب", "آم", "بازار", "چائے", "انار", "پانی",
+        "ٹوپی", "جہاز", "دروازہ", "رات", "سال", "گھر", "محبت",
+        "نام", "وقت", "ہوا", "تارہ",
+    };
+    AssertEq("آم,انار,بازار,پانی,تارہ,ٹوپی,جہاز,چائے,دروازہ,رات," +
+             "سال,کتاب,گھر,محبت,نام,وقت,ہوا,یاد",
+        string.Join(",", DictionaryOrder.Sorted(shuffled)));
+    // Airaab tartib nahi badalta.
+    Assert(DictionaryOrder.Compare("کِتاب", "کتاب") != 0);
+    AssertEq("بازار,کِتاب",
+        string.Join(",", DictionaryOrder.Sorted(
+            new[] { "کِتاب", "بازار" })));
+});
+
+Test("dictionary v0.6.1: number walay naam natural order", () =>
+{
+    AssertEq("Video 1,Video 2,Video 10,Video 20,Video 100",
+        string.Join(",", DictionaryOrder.Sorted(new[]
+        {
+            "Video 100", "Video 10", "Video 2", "Video 20",
+            "Video 1",
+        })));
+    // Urdu hindsey bhi natural.
+    AssertEq("حصہ ۲,حصہ ۱۰",
+        string.Join(",", DictionaryOrder.Sorted(
+            new[] { "حصہ ۱۰", "حصہ ۲" })));
+    AssertEq("2 files,10 files,Apple",
+        string.Join(",", DictionaryOrder.Sorted(
+            new[] { "Apple", "10 files", "2 files" })));
+});
+
+Test("dictionary v0.6.1: mixed list number, English, Urdu", () =>
+{
+    AssertEq("3 kaam,Apple,Video editing,انار,کتاب",
+        string.Join(",", DictionaryOrder.Sorted(new[]
+        {
+            "کتاب", "Video editing", "انار", "Apple", "3 kaam",
+        })));
+});
+
+Test("dictionary v0.6.1: har list/option tartib mein", () =>
+{
+    // Tiles, filters, quick actions: label dictionary order.
+    foreach (var labels in new[]
+    {
+        UiLayout.HealthTiles.Select(t => t.Label),
+        UiLayout.CareTiles.Select(t => t.Label),
+        UiLayout.SecurityTiles.Select(t => t.Label),
+        UiLayout.PairingTiles.Select(t => t.Label),
+        UiLayout.LoginTiles.Select(t => t.Label),
+        UiLayout.LogFilters.Select(f => f.Label),
+        UiLayout.QuickActions.Select(q => q.Label),
+    })
+    {
+        var list = labels.ToList();
+        AssertEq(string.Join(",", list),
+            string.Join(",", DictionaryOrder.Sorted(list)),
+            string.Join(",", list));
+    }
+    // Custom ijazat/mana payload dictionary tartib mein.
+    var settings = new AgentSettings();
+    settings.AddCustomPermission("Zebra kaam", "tafseel", true);
+    settings.AddCustomPermission("apple kaam", "tafseel", true);
+    settings.AddCustomForbidden("Yeh mana", "tafseel", "yeh");
+    settings.AddCustomForbidden("Band kaam", "tafseel", "band");
+    var payload = System.Text.Json.JsonSerializer.Serialize(
+        PermissionCatalog.StatusPayload(settings));
+    Assert(payload.IndexOf("apple kaam", StringComparison.Ordinal) <
+           payload.IndexOf("Zebra kaam", StringComparison.Ordinal),
+        "custom ijazat dictionary tartib");
+    Assert(payload.IndexOf("Band kaam", StringComparison.Ordinal) <
+           payload.IndexOf("Yeh mana", StringComparison.Ordinal),
+        "custom mana dictionary tartib");
 });
 
 int passed = 0, failed = 0;

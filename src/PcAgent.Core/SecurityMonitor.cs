@@ -529,6 +529,16 @@ public static class SecurityAlertSummary
                 order.Add(key);
             }
         }
+        // Waqt ki tartib (naya pehle); ek hi waqt walay alerts
+        // dictionary tartib mein (v0.6.1).
+        order.Sort((x, y) =>
+        {
+            var c = string.Compare(groups[y].Latest.TimeUtc,
+                groups[x].Latest.TimeUtc, StringComparison.Ordinal);
+            return c != 0 ? c : DictionaryOrder.Compare(
+                CategoryWords(groups[x].Latest.Category),
+                CategoryWords(groups[y].Latest.Category));
+        });
         return order.Select(key =>
         {
             var (ev, count) = groups[key];

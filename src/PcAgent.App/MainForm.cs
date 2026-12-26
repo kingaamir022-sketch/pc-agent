@@ -270,14 +270,15 @@ public sealed class MainForm : Form
         };
 
         // Tray
+        // Tray menu bhi dictionary tartib mein (v0.6.1).
         var trayMenu = new ContextMenuStrip();
-        trayMenu.Items.Add("PC Agent Kholo", null, (_, _) => ShowWindow());
-        trayMenu.Items.Add("STOP", null, (_, _) => EmergencyStop());
         trayMenu.Items.Add("Band Karo (Exit)", null, (_, _) =>
         {
             _exiting = true;
             Close();
         });
+        trayMenu.Items.Add("PC Agent Kholo", null, (_, _) => ShowWindow());
+        trayMenu.Items.Add("STOP", null, (_, _) => EmergencyStop());
         Icon? trayIcon = null;
         try { trayIcon = Logo.CreateIcon(32); }
         catch { try { trayIcon = SystemIcons.Application; } catch { } }
@@ -1998,9 +1999,10 @@ public sealed class MainForm : Form
         var (_, stack) = NewSection("login");
         TileRow(stack, new (string Id, string Label, string Icon)[]
         {
-            ("session", "Login", "login"),
+            // Dictionary tartib (v0.6.1).
             ("baqi", "Baqi waqt", "clock"),
             ("email", "Gmail", "mail"),
+            ("session", "Login", "login"),
             ("hifazat", "Password", "security"),
         }, _loginTiles);
 
@@ -2316,9 +2318,10 @@ public sealed class MainForm : Form
         Theme.StyleCombo(_careBackupSchedule);
         if (_careBackupSchedule.Items.Count == 0) _careBackupSchedule.Items.AddRange(new object[]
         {
-            "Rozana (har roz)", "Hafta (har haftay)",
+            // Dictionary tartib (v0.6.1): Hafta pehle, Rozana baad.
+            "Hafta (har haftay)", "Rozana (har roz)",
         });
-        _careBackupSchedule.SelectedIndex = 0;
+        _careBackupSchedule.SelectedIndex = 1; // default Rozana
         Row(backup, FormRow("Backup kab ho", _careBackupSchedule));
         var saveBackup = Primary("Backup Save Karo", icon: "save");
         saveBackup.Click += (_, _) => SaveCareBackup();
@@ -2457,7 +2460,7 @@ public sealed class MainForm : Form
     {
         var folders = _careBackupFolders.Lines
             .Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-        var schedule = _careBackupSchedule.SelectedIndex == 1
+        var schedule = _careBackupSchedule.SelectedIndex == 0
             ? "hafta" : "rozana";
         var (ok, message) = _host.Care.ConfigureBackupLocal(
             folders, _careBackupDest.Text.Trim(), schedule);
@@ -2629,7 +2632,7 @@ public sealed class MainForm : Form
                         string.Join(Environment.NewLine, folders);
                     _careBackupDest.Text = destination;
                     _careBackupSchedule.SelectedIndex =
-                        schedule == "hafta" ? 1 : 0;
+                        schedule == "hafta" ? 0 : 1;
                 }
                 var lastRun = S(backup, "lastRunUtc");
                 var lastResult = S(backup, "lastResult");
@@ -2739,7 +2742,7 @@ public sealed class MainForm : Form
         var cats = Card(stack, "Kaam ki ijazat",
             "Toggle badalte hi save ho jata hai", "check",
             Theme.SuccessBg);
-        foreach (var category in PermissionCatalog.All)
+        foreach (var category in PermissionCatalog.AllSorted)
         {
             var toggle = new ToggleSwitch
             {
@@ -2843,7 +2846,7 @@ public sealed class MainForm : Form
             "Yeh kaam agent kabhi nahi karegi, chahe koi bhi kahe",
             "alert", Theme.DangerBg);
         foreach (var (_, label, description) in
-                 PermissionCatalog.AlwaysForbidden)
+                 PermissionCatalog.AlwaysForbiddenSorted)
         {
             Row(forbidden, new WrapLabel(label, 11f, bold: true)
                 { Margin = new Padding(0, 6, 0, 0) });
@@ -2875,7 +2878,8 @@ public sealed class MainForm : Form
             Row(_customPermHost, new WrapLabel(
                 "Abhi koi apni ijazat add nahi hai. Neeche naam aur " +
                 "tafseel likh kar add karein.", 10.5f, muted: true));
-        foreach (var entry in _host.Settings.CustomPermissions)
+        foreach (var entry in DictionaryOrder.Sorted(
+                     _host.Settings.CustomPermissions, c => c.Label))
         {
             var captured = entry;
             var toggle = new ToggleSwitch
@@ -2933,7 +2937,8 @@ public sealed class MainForm : Form
                 "Abhi koi apna mana-kaam add nahi hai. Neeche likh " +
                 "kar add karein — woh kaam agent kabhi nahi karegi.",
                 10.5f, muted: true));
-        foreach (var entry in _host.Settings.CustomForbidden)
+        foreach (var entry in DictionaryOrder.Sorted(
+                     _host.Settings.CustomForbidden, f => f.Label))
         {
             var captured = entry;
             Row(_customForbidHost, new WrapLabel(captured.Label, 11f,

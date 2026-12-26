@@ -707,17 +707,18 @@ def check_command(task_text: str | None, command_type: str | None,
 # asal gate hai; yeh mirror hai taake controller pehle hi mana kar
 # sakay aur params mein exact category bhej sakay.
 
+# Dictionary tartib (v0.6.1): label A-Z, agent ke AllSorted jaisi.
 PERMISSION_CATEGORIES = (
-    ("video_editing", "Video editing"),
-    ("profiles_pages_view", "Profiles / Pages dekhna"),
-    ("comment_reply", "Comments ka reply"),
-    ("pc_settings", "PC settings badalna"),
-    ("pc_power", "PC shutdown / restart"),
-    ("files_folders", "Files / folders ka kaam"),
     ("apps", "Apps kholna / band karna"),
     ("chrome_web", "Chrome / web ka kaam"),
+    ("comment_reply", "Comments ka reply"),
     ("downloads_uploads", "Downloads / uploads"),
+    ("files_folders", "Files / folders ka kaam"),
+    ("pc_power", "PC shutdown / restart"),
+    ("pc_settings", "PC settings badalna"),
+    ("profiles_pages_view", "Profiles / Pages dekhna"),
     ("system_repair", "System repair"),
+    ("video_editing", "Video editing"),
 )
 _PERMISSION_IDS = {cid for cid, _ in PERMISSION_CATEGORIES}
 _PERMISSION_LABELS = dict(PERMISSION_CATEGORIES)

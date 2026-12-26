@@ -436,7 +436,8 @@ public sealed class TaskCheckpointManager
     }
 
     public List<TaskRecord> Paused(string? workspaceId = null) =>
-        List(workspaceId, TaskStatuses.Paused);
+        DictionaryOrder.Sorted(
+            List(workspaceId, TaskStatuses.Paused), t => t.Title);
 
     /// <summary>
     /// Record progress. Step actions: begin (marks current + started),

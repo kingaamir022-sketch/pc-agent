@@ -123,6 +123,16 @@ public static class PermissionCatalog
          "Blackmail, fraud, hacking aur har ghalat/ghair-qanooni kaam hamesha mana hai"),
     };
 
+    /// <summary>Dictionary tartib mein categories (v0.6.1) — UI aur
+    /// payload hamesha yahi tartib dikhate hain.</summary>
+    public static readonly PermissionCategory[] AllSorted =
+        DictionaryOrder.Sorted(All, c => c.Label).ToArray();
+
+    /// <summary>Hamesha-mana bhi dictionary tartib mein.</summary>
+    public static readonly (string Id, string Label, string Description)[]
+        AlwaysForbiddenSorted = DictionaryOrder
+            .Sorted(AlwaysForbidden, f => f.Label).ToArray();
+
     public static PermissionCategory? Find(string? id) =>
         id is null ? null
             : All.FirstOrDefault(c =>
@@ -133,7 +143,7 @@ public static class PermissionCatalog
     /// <summary>Settings payload / UI ke liye poori halat.</summary>
     public static object StatusPayload(AgentSettings settings) => new
     {
-        categories = All.Select(c => new
+        categories = AllSorted.Select(c => new
         {
             id = c.Id,
             label = c.Label,
@@ -141,16 +151,20 @@ public static class PermissionCatalog
             icon = c.Icon,
             enabled = settings.IsPermissionEnabled(c.Id),
         }).ToList(),
-        alwaysForbidden = AlwaysForbidden.Select(f => new
+        alwaysForbidden = AlwaysForbiddenSorted.Select(f => new
         {
             id = f.Id, label = f.Label, description = f.Description,
         }).ToList(),
-        customPermissions = settings.CustomPermissions.Select(c => new
+        customPermissions = DictionaryOrder
+            .Sorted(settings.CustomPermissions, c => c.Label)
+            .Select(c => new
         {
             id = c.Id, label = c.Label, description = c.Description,
             enabled = c.Enabled, custom = true,
         }).ToList(),
-        customForbidden = settings.CustomForbidden.Select(f => new
+        customForbidden = DictionaryOrder
+            .Sorted(settings.CustomForbidden, f => f.Label)
+            .Select(f => new
         {
             id = f.Id, label = f.Label, description = f.Description,
             matchText = f.MatchText, custom = true,

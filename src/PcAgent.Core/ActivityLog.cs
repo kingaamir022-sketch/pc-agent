@@ -135,6 +135,11 @@ public sealed class ActivityLog
             }
             catch { /* corrupt line: skip */ }
         }
-        return items;
+        // Waqt ki tartib (naya pehle); ek hi waqt walay naam
+        // dictionary tartib mein (v0.6.1).
+        return items
+            .OrderByDescending(i => i.TimeUtc, StringComparer.Ordinal)
+            .ThenBy(i => i.PlainText, DictionaryOrder.Comparer)
+            .ToList();
     }
 }

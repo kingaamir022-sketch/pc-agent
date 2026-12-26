@@ -114,7 +114,7 @@ public sealed class WorkspaceManager
     public List<WorkspaceRecord> List(bool includeArchived = false) =>
         _store.Load().Workspaces
             .Where(w => includeArchived || !w.Archived)
-            .OrderByDescending(w => w.UpdatedAtUtc)
+            .OrderBy(w => w.Name, DictionaryOrder.Comparer)
             .ToList();
 
     public WorkspaceRecord? Get(string workspaceId) =>
@@ -352,7 +352,8 @@ public sealed class ConnectorRegistry
             .Where(c => platform is null ||
                         string.Equals(c.Platform, platform,
                             StringComparison.OrdinalIgnoreCase))
-            .OrderBy(c => c.Platform).ThenBy(c => c.Label)
+            .OrderBy(c => c.Platform, DictionaryOrder.Comparer)
+            .ThenBy(c => c.Label, DictionaryOrder.Comparer)
             .ToList();
 
     public ConnectorRecord? Get(string connectorId) =>

@@ -312,3 +312,26 @@ hain; har custom control Opaque hai aur apna background khud
 bharta hai; card/page container opaque hain (transparent sirf
 sidebar/hero gradient ke upar walay label reh gaye). DPI badle
 to cache walay pages bhi scale hote hain.
+
+
+## v0.6.1 — Dictionary tartib (har ek word)
+
+User (2026-12-25): app theek ho gaya, ab text ki tartib dictionary
+ke mutabiq — Urdu, English, jab bhi jaise bhi, har ek word.
+`DictionaryOrder` comparer har naam/label/option list par lagta
+hai: English/Roman Urdu A-Z case-insensitive, Urdu script
+haroof-e-tahajji (آ ا ب پ ت ٹ ث ج چ ح خ د ڈ ذ ر ڑ ز ژ س ش ص ض
+ط ظ ع غ ف ق ک گ ل م ن ں و ہ ھ ء ی ے), number walay naam
+natural order (2 pehle, 10 baad; Urdu hindsey bhi). Mixed list:
+number, phir English/Roman, phir Urdu script.
+
+Lagaya: Ijazat categories + hamesha-mana + custom ijazat/mana,
+Kaam (ruke kaam, workspaces, connectors), Chats (main pehle,
+phir naam), goals, memory, tiles (Health/Khyal/Security/Pairing/
+Login), log filters, quick actions, tray menu, backup folders +
+schedule dropdown, settings dropdowns, file list (folder pehle,
+naam dictionary). Waqt wali lists (recent work, activity,
+alerts, approvals, schedules) waqt ki tartib mein hain; ek hi
+waqt walay naam dictionary tartib mein. Sidebar nav kaam ki
+ahmiyat se hai (Home pehle) — jaan boojh kar nahi badli, warna
+roz ka kaam dhoondhna mushkil ho jata.
