@@ -72,8 +72,26 @@ internal static class Theme
     /// <summary>Control ka DPI scale (1.0 = 96dpi). Paint metrics
     /// hamesha isi se scale hon — font pt se khud barta hai, rect
     /// agar logical reh jaye to text neeche se kat jata hai.</summary>
-    public static double Scale(Control control) =>
-        Math.Clamp(control.DeviceDpi / 96.0, 0.75, 3.0);
+    /// <summary>Main window ka asal DPI scale. Jo page abhi host
+    /// se bahar cache mein bana hai us ke controls ka DeviceDpi
+    /// 96 milta hai, is liye un ki preferred height logical reh
+    /// jati thi aur 150% par hero/tile ka text neeche se kata
+    /// tha (v0.8.1 user screenshot: PC Health). Detached control
+    /// ke liye app scale istemal hota hai; handle wala control
+    /// apni screen ka asal DPI leta hai.</summary>
+    public static double AppScale { get; set; } = 1.0;
+
+    public static double Scale(Control control)
+    {
+        var attached = control.IsHandleCreated;
+        for (var c = control.Parent; !attached && c is not null;
+             c = c.Parent)
+            attached = c.IsHandleCreated;
+        var scale = attached
+            ? control.DeviceDpi / 96.0
+            : AppScale;
+        return Math.Clamp(scale, 0.75, 3.0);
+    }
 
     public static int Px(Control control, double logical) =>
         (int)Math.Ceiling(logical * Scale(control));
@@ -232,6 +250,25 @@ internal sealed class RoundedButton : Button
     protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
     protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
     protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+
+    // Height logical design px mein set hoti hai (52/48/32);
+    // AutoSize row ko asal DPI wali height chahiye warna 150%
+    // par button chhota aur text kata lagta hai (v0.8.1).
+    // ScaleControl ke baad Height pehle se physical hai, is
+    // liye dono mein se bari value li jati hai.
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        var scale = Theme.Scale(this);
+        var logical = Height <= 64 ? Height : Height / scale;
+        var height = Math.Max(Height,
+            (int)Math.Ceiling(logical * scale));
+        height = Math.Max(height,
+            UiLayout.MinTextHeightPx(Font.Size, scale,
+                padLogical: 14));
+        return new Size(
+            proposedSize.Width > 0 ? proposedSize.Width : Width,
+            height);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -555,6 +592,139 @@ internal sealed class NavButton : Button
     }
 }
 
+/// <summary>v0.9.0 Muse web icon rail button: patli rail mein
+/// sirf icon, chuna hua halki cream gol satah mein, hover halka.
+/// Label tooltip/accessible name mein rehta hai.</summary>
+internal sealed class RailButton : Button
+{
+    public string RailId { get; }
+    public string IconKind { get; set; }
+    public bool Selected { get; set; }
+    public Color? IconColor { get; set; }
+    private bool _hover;
+
+    public RailButton(string railId, string iconKind, string label)
+    {
+        RailId = railId;
+        IconKind = iconKind;
+        AccessibleName = label;
+        Text = "";
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Theme.ContentBg;
+        ForeColor = Theme.Ink;
+        Cursor = Cursors.Hand;
+        Margin = new Padding(0, 3, 0, 3);
+        UseVisualStyleBackColor = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.UserPaint | ControlStyles.ResizeRedraw |
+            ControlStyles.Opaque, true);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e)
+    { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Erase(g, this);
+        if (Selected || _hover)
+        {
+            var rect = new Rectangle(1, 1, Width - 3, Height - 3);
+            using var path = Theme.Rounded(rect,
+                Math.Min(Width, Height) / 2);
+            using var brush = new SolidBrush(Selected
+                ? Theme.SlateBg
+                : Color.FromArgb(90, 237, 233, 223));
+            g.FillPath(brush, path);
+        }
+        var sc = Theme.Scale(this);
+        var icon = (float)(UiLayout.RailIconSize * sc);
+        Icons.Draw(g, IconKind,
+            new RectangleF((Width - icon) / 2f,
+                (Height - icon) / 2f, icon, icon),
+            IconColor ?? (Selected ? Theme.Ink
+                : Color.FromArgb(74, 70, 62)),
+            (float)(1.9 * sc));
+    }
+}
+
+/// <summary>v0.9.0 Settings modal ki bayein list row: icon +
+/// naam, chuni hui neelay kinare wali gol satah mein (Muse web
+/// settings jaisi), hover halka.</summary>
+internal sealed class SettingsMenuButton : Button
+{
+    public string MenuId { get; }
+    private readonly string _iconKind;
+    public bool Selected { get; set; }
+    private bool _hover;
+
+    public SettingsMenuButton(string menuId, string iconKind,
+        string label)
+    {
+        MenuId = menuId;
+        _iconKind = iconKind;
+        Text = label;
+        AccessibleName = label;
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Theme.CardBg;
+        ForeColor = Theme.Ink;
+        Font = Theme.Font(10.5f);
+        Cursor = Cursors.Hand;
+        Margin = new Padding(0, 2, 0, 2);
+        UseVisualStyleBackColor = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.UserPaint | ControlStyles.ResizeRedraw |
+            ControlStyles.Opaque, true);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e)
+    { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Erase(g, this);
+        var sc = Theme.Scale(this);
+        if (Selected || _hover)
+        {
+            var rect = new Rectangle(1, 1, Width - 3, Height - 3);
+            using var path = Theme.Rounded(rect,
+                (int)(12 * sc));
+            using var brush = new SolidBrush(Selected
+                ? Theme.CardBg
+                : Color.FromArgb(90, 237, 233, 223));
+            g.FillPath(brush, path);
+            if (Selected)
+                using (var pen = new Pen(
+                           Color.FromArgb(37, 99, 235),
+                           (float)(1.8 * sc)))
+                    g.DrawPath(pen, path);
+        }
+        var icon = (float)(20 * sc);
+        Icons.Draw(g, _iconKind,
+            new RectangleF((float)(14 * sc), (Height - icon) / 2f,
+                icon, icon),
+            Selected ? Theme.Ink : Color.FromArgb(74, 70, 62),
+            (float)(1.8 * sc));
+        TextRenderer.DrawText(g, Text, Font,
+            new Rectangle((int)(44 * sc), 0,
+                Math.Max(10, Width - (int)(52 * sc)), Height),
+            Theme.Ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis);
+    }
+}
+
 /// <summary>v0.8.0 Muse sidebar chat row: chat ka naam ek saaf
 /// gol row mein, chuni hui chat halki cream pill, hover halka.
 /// Right-click menu MainForm lagata hai (rename/archive).</summary>
@@ -591,14 +761,7 @@ internal sealed class SidebarChatRow : Button
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var offsetY = Top + (Parent?.Top ?? 0);
-        var sideH = Math.Max(Height,
-            Parent?.Parent?.ClientSize.Height ?? Height);
-        using (var grad = new LinearGradientBrush(
-                   new Rectangle(0, -offsetY, Width, sideH),
-                   Theme.SidebarTop, Theme.SidebarBottom,
-                   LinearGradientMode.Vertical))
-            g.FillRectangle(grad, ClientRectangle);
+        Theme.Erase(g, this);
         if (Selected || _hover)
         {
             var rect = new Rectangle(0, 0, Width - 1, Height - 1);

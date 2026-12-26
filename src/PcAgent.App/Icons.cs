@@ -353,6 +353,84 @@ internal static class Icons
                 Lines((15, 10), (13, 14), (9, 16.5f), (5, 14.5f),
                     (4.5f, 10), (7, 6), (11, 4.8f), (15.5f, 6));
                 break;
+            case "bulb": // ideas
+                Circle(10, 8.5f, 5f);
+                Line(8, 15.5f, 12, 15.5f);
+                Line(8.8f, 18f, 11.2f, 18f);
+                break;
+            case "tasks": // check wala dabba
+                RoundRect(3.5f, 3.5f, 13, 13, 3);
+                Lines((6.5f, 10.5f), (9, 13), (14, 7));
+                break;
+            case "grid": // connectors chaar dabay
+                RoundRect(3.5f, 3.5f, 5.5f, 5.5f, 1.5f);
+                RoundRect(11, 3.5f, 5.5f, 5.5f, 1.5f);
+                RoundRect(3.5f, 11, 5.5f, 5.5f, 1.5f);
+                RoundRect(11, 11, 5.5f, 5.5f, 1.5f);
+                break;
+            case "book": // spaces/library
+                Lines((5, 3.5f), (15, 3.5f), (15, 16.5f), (5, 16.5f),
+                    (5, 3.5f));
+                Line(8, 3.5f, 8, 16.5f);
+                break;
+            case "plus":
+                Line(10, 4, 10, 16);
+                Line(4, 10, 16, 10);
+                break;
+            case "download":
+                Line(10, 3.5f, 10, 12.5f);
+                Lines((5.5f, 8.5f), (10, 13), (14.5f, 8.5f));
+                Line(4, 16.5f, 16, 16.5f);
+                break;
+            case "menu":
+                Line(4, 6, 16, 6);
+                Line(4, 10, 16, 10);
+                Line(4, 14, 16, 14);
+                break;
+            case "browser": // globe
+                Circle(10, 10, 6.5f);
+                Line(3.5f, 10, 16.5f, 10);
+                Lines((10, 3.5f), (7.5f, 10), (10, 16.5f));
+                Lines((10, 3.5f), (12.5f, 10), (10, 16.5f));
+                break;
+            case "wallet":
+                RoundRect(3, 5.5f, 14, 10, 2.5f);
+                Lines((3, 9), (17, 9));
+                Dot(13.8f, 12.8f, 1.1f);
+                break;
+            case "data": // database
+                g.DrawEllipse(pen, X(4), Y(3), 12 * s, 4.4f * s);
+                Lines((4, 5.2f), (4, 14.8f));
+                Lines((16, 5.2f), (16, 14.8f));
+                g.DrawArc(pen, X(4), Y(12.6f), 12 * s, 4.4f * s,
+                    0, 180);
+                Line(4, 10, 16, 10);
+                break;
+            case "help":
+                Circle(10, 10, 6.5f);
+                Lines((8, 8), (9.5f, 6.3f), (11.8f, 7.3f),
+                    (10, 10), (10, 11.5f));
+                Dot(10, 14.2f, 1f);
+                break;
+            case "legal": // scale/tarazu
+                Line(10, 3.5f, 10, 16.5f);
+                Line(4, 6, 16, 6);
+                Lines((4, 6), (2.5f, 11), (5.5f, 11), (4, 6));
+                Lines((16, 6), (14.5f, 11), (17.5f, 11), (16, 6));
+                Line(6.5f, 16.5f, 13.5f, 16.5f);
+                break;
+            case "logout":
+                Lines((12, 4), (5, 4), (5, 16), (12, 16));
+                Line(9, 10, 16.5f, 10);
+                Lines((13.5f, 6.5f), (17, 10), (13.5f, 13.5f));
+                break;
+            case "back":
+                Lines((12.5f, 4.5f), (7, 10), (12.5f, 15.5f));
+                break;
+            case "close":
+                Line(5.5f, 5.5f, 14.5f, 14.5f);
+                Line(14.5f, 5.5f, 5.5f, 14.5f);
+                break;
             default:
                 Circle(10, 10, 6);
                 break;

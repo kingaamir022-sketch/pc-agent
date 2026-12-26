@@ -198,6 +198,26 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.9.0 — Muse web layout same-to-same
+
+- Bayein **patli icon rail** (chat, search, spaces, ideas,
+  tasks, connectors, goals, library, add, download, menu),
+  upar back + chat naam wala gol pill, darmiyan bari chat
+  (mic ke saath gol composer), dayein avatar/status/Today
+  panel. **Settings** darmiyan modal mein khulta hai — bayein
+  list, dayein content, X se band. Har option jahan Muse
+  mein hai wahi jagah, har button asal kaam karta hai.
+
+### v0.8.1 — kata text fix (user screenshot)
+
+- 150% scaling par sidebar ke **saaray 12 nav bina scroll** fit
+  (Activity Log poora dikhta hai), search + profile bhi saath.
+- Har page ke card/tile/button ki height asal DPI par banti
+  hai — PC Health jaisay page par subtitle/value neeche se
+  kata nahi hota.
+- Floating gol button chhota (56) aur page ke neeche safe
+  jagah, taake aakhri button us ke neeche na dhake.
+
 ### v0.8.0 — same to same Muse design
 
 - **Sidebar bilkul Muse jaisi**: logo+naam, **+ New chat**,

@@ -2989,10 +2989,126 @@ Test("design v0.8.0: same-to-same Muse har button/feature/chat/setting", () =>
         "sidebar chat row control");
 });
 
+Test("design v0.8.1: screenshot kata text fix pin", () =>
+{
+    // User screenshot: 1920x1080 150% maximized, client ~1040px.
+    // Activity Log aadha kata tha — ab 12 nav bina scroll fit,
+    // search + profile bhi dikhte hain.
+    foreach (var heightPx in new[] { 1016, 1040, 1080 })
+    {
+        var fit = UiLayout.SidebarFit(heightPx, 1.5, 12);
+        Assert(fit.AllFit, $"v0.8.1 sidebar fit {heightPx}px 150%");
+        Assert(fit.SearchHeight > 0, "search dikhe");
+        Assert(fit.ProfileHeight > 0, "profile dikhe");
+        Assert(fit.NavItemHeight * 1.5 >=
+            UiLayout.MinTextHeightPx(10.5, 1.5), "nav text fit");
+        // Poora hisaab budget ke andar (padding/margin samet).
+        var total = fit.BrandHeight + fit.NewChatHostHeight +
+            fit.SearchHeight + fit.NavTopPadding +
+            12 * (fit.NavItemHeight + 2) + fit.BottomHeight;
+        Assert(total <= heightPx / 1.5 + 0.5,
+            $"sidebar total {total} <= {heightPx / 1.5}");
+    }
+    // Hero/tile/button height 150% par text se bari.
+    Assert(UiLayout.PageHeroHeight * 1.5 >=
+        18 * 1.5 + UiLayout.MinTextHeightPx(17, 1.5) +
+        UiLayout.MinTextHeightPx(10.5, 1.5), "hero subtitle fit");
+    Assert(UiLayout.StatusTileHeight * 1.5 >=
+        14 * 1.5 + UiLayout.MinTextHeightPx(8.5, 1.5) +
+        UiLayout.MinTextHeightPx(13, 1.5), "tile value fit");
+    // Floating orb chhota + page neeche safe jagah.
+    AssertEq(56, FloatingAssistant.BubbleSize);
+    Assert(UiLayout.ContentBottomSafePadding >=
+        FloatingAssistant.BubbleSize + FloatingAssistant.EdgeMargin,
+        "orb content na dhake");
+    // Source pin: detached page DPI fix + Fill height scale.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var root = dir!.FullName;
+    var theme = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "Theme.cs"));
+    Assert(theme.Contains("AppScale"), "detached DPI fix");
+    var main = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "MainForm.cs"));
+    Assert(main.Contains("ContentBottomSafePadding"),
+        "orb safe padding");
+    Assert(main.Contains("Theme.AppScale = scale"),
+        "app scale set");
+});
+
+Test("design v0.9.0: Muse web layout same-to-same pin", () =>
+{
+    // Patli icon rail Muse wali tartib mein, har icon asal
+    // page/action se jura hai.
+    AssertEq(64, UiLayout.RailWidth);
+    AssertEq(44, UiLayout.RailButtonSize);
+    AssertEq(300, UiLayout.RightPanelWidth);
+    var railIds = UiLayout.RailItems.Select(r => r.Id).ToArray();
+    AssertEq("chat,search,spaces,ideas,tasks,connectors,goals," +
+        "library,add,download,menu", string.Join(",", railIds));
+    foreach (var item in UiLayout.RailItems)
+        Assert(item.Label.Length > 0, item.Id + " label");
+    // Settings modal list Muse web walay naam/tartib mein.
+    var menuIds = UiLayout.SettingsMenuItems
+        .Select(m => m.Id).ToArray();
+    AssertEq("general,browser,connectors,wallet,secure," +
+        "permissions,messaging,devices,data,help,legal",
+        string.Join(",", menuIds));
+    AssertEq("General", UiLayout.SettingsMenuItems[0].Label);
+    AssertEq("Legal info", UiLayout.SettingsMenuItems[^1].Label);
+    // 1920x1080 150% par rail + right panel + darmiyan chat
+    // sab fit, kata nahi; tang window par right panel chhup
+    // jata hai, rail phir bhi rehti hai.
+    var shell = UiLayout.ShellLayoutFor(1920, 1.5);
+    Assert(shell.RightPanelVisible, "150% right panel dikhe");
+    AssertEq(64, shell.RailLogical);
+    AssertEq(300, shell.RightPanelLogical);
+    Assert(shell.CenterLogical >= 800,
+        "darmiyan chat chauri " + shell.CenterLogical);
+    Assert(!UiLayout.ShellLayoutFor(960, 1.5).RightPanelVisible,
+        "tang window right panel chhupe");
+    AssertEq(64, UiLayout.ShellLayoutFor(960, 1.5).RailLogical);
+    // Modal har scaling par window ke andar fit.
+    foreach (var scale in new[] { 1.0, 1.25, 1.5, 1.75 })
+    {
+        var (mw, mh) = UiLayout.SettingsModalSizeFor(
+            1920, 1040, scale);
+        Assert(mw * scale <= 1920 - 24, $"modal width @{scale}");
+        Assert(mh * scale <= 1040 - 24, $"modal height @{scale}");
+        Assert(mw >= 320 && mh >= 320, $"modal size @{scale}");
+    }
+    // Source pin: rail/right panel/modal/back/mic asal code mein.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var root = dir!.FullName;
+    var main = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "MainForm.cs"));
+    foreach (var needle in new[]
+             {
+                 "BuildRightPanel", "OpenSettingsModal",
+                 "CloseSettingsModal", "SelectSettingsItem",
+                 "RefreshRightPanel", "RailClicked",
+                 "Bol kar likho (voice typing)",
+                 "Log out", "Today",
+             })
+        Assert(main.Contains(needle), "v0.9.0 code: " + needle);
+    var theme = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "Theme.cs"));
+    Assert(theme.Contains("class RailButton"), "rail button");
+    Assert(theme.Contains("class SettingsMenuButton"),
+        "settings menu button");
+});
+
 Test("floating v0.7.1: gol button, panel, halat aur jagah pin", () =>
 {
     // Size: gol button, Muse-jaisi chhoti panel, gol konay.
-    AssertEq(64, FloatingAssistant.BubbleSize);
+    AssertEq(56, FloatingAssistant.BubbleSize);
     AssertEq(380, FloatingAssistant.PanelWidth);
     AssertEq(540, FloatingAssistant.PanelHeight);
     AssertEq(24, FloatingAssistant.PanelRadius);
@@ -3037,7 +3153,7 @@ Test("floating v0.7.1: gol button, panel, halat aur jagah pin", () =>
     AssertEq(570, pw);
     AssertEq(810, ph);
     var (sw, sh) = FloatingAssistant.PanelSizeFor(800, 600, 1.5);
-    Assert(sw <= 800 - 36 && sh <= 600 - 36,
+    Assert(sw <= 800 - 27 && sh <= 600 - 27,
         "chhoti screen par panel kata nahi");
     // Panel button ke paas: neeche-dayein button -> panel
     // upar, dayein kinara align, poora screen ke andar.
@@ -3956,9 +4072,13 @@ Test("ui v0.5.1: sidebar 11 items bina scroll fit 1080p har scaling", () =>
             UiLayout.MinTextHeightPx(10.5, scale),
             $"nav text fit @{scale}");
         // STOP/ON alag saaf jagah, bottom ke andar.
-        Assert(fit.StopHeight >= 48 && fit.ReenableHeight >= 44);
-        Assert(16 + fit.StopHeight + 6 + fit.ReenableHeight + 6 +
-            fit.HintHeight <= fit.BottomHeight, "bottom fit");
+        // v0.8.1: tang height par STOP/ON thore chhote taake
+        // nav bina scroll fit ho; phir bhi saaf bare button.
+        Assert(fit.StopHeight >= 44 && fit.ReenableHeight >= 40);
+        Assert(fit.StopHeight + 6 + fit.ReenableHeight +
+            (fit.HintHeight > 0 ? 6 + fit.HintHeight : 0) +
+            (fit.ProfileHeight > 0 ? 6 + fit.ProfileHeight : 0) +
+            8 <= fit.BottomHeight, "bottom fit");
     }
     // Compact (icon-only) mein hint nahi, phir bhi fit.
     Assert(UiLayout.SidebarFit(1016, 1.5, 11, compact: true).AllFit);

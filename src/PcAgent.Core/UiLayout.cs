@@ -86,6 +86,94 @@ public static class UiLayout
     public const int LiveMetricValuePt = 24;
     public const int ClosedAppRowHeight = 64;
 
+    // v0.9.0 Muse web layout same-to-same (user screenshots):
+    // bayein patli icon rail, upar back + chat naam wala gol pill,
+    // darmiyan bari chat, dayein avatar/status/Today panel, aur
+    // Settings darmiyan modal mein (bayein list, dayein content).
+    public const int RailWidth = 64;
+    public const int RailButtonSize = 44;
+    public const int RailIconSize = 22;
+    public const int RightPanelWidth = 300;
+    public const int RightPanelMinLogicalWidth = 1150;
+    public const int RightAvatarSize = 96;
+    public const int HeaderPillHeight = 40;
+    public const int SettingsModalWidth = 920;
+    public const int SettingsModalHeight = 640;
+    public const int SettingsListWidth = 240;
+    public const int SettingsMenuRowHeight = 44;
+
+    /// <summary>Rail ke icon Muse web wali tartib mein:
+    /// (id, icon, label, section). Har icon asal page kholta hai;
+    /// search/add/download/menu ke apne asal kaam hain (section
+    /// khali = khaas action).</summary>
+    public static readonly (string Id, string Icon, string Label,
+        string Section)[] RailItems =
+    {
+        ("chat", "chats", "Chats", "chats"),
+        ("search", "search", "Chats search karo", "chats"),
+        ("spaces", "book", "Home / Spaces", "home"),
+        ("ideas", "bulb", "Khyal / Ideas", "khyal"),
+        ("tasks", "tasks", "Kaam / Tasks", "kaam"),
+        ("connectors", "grid", "Connectors", "connectors"),
+        ("goals", "target", "Goals", "chats"),
+        ("library", "log", "Activity Log / Library", "log"),
+        ("add", "plus", "New chat", ""),
+        ("download", "download", "Update check karo", ""),
+        ("menu", "menu", "Settings", ""),
+    };
+
+    /// <summary>Settings modal ki bayein list Muse web wali
+    /// tartib/naamon mein; PC Agent ka asal kaam inhi jagahon par
+    /// map hai. Section khali = modal ke andar khaas panel.</summary>
+    public static readonly (string Id, string Label, string Icon,
+        string Section)[] SettingsMenuItems =
+    {
+        ("general", "General", "settings", "settings"),
+        ("browser", "Browser", "browser", ""),
+        ("connectors", "Connectors", "plug", "connectors"),
+        ("wallet", "Wallet", "wallet", ""),
+        ("secure", "Secure store", "security", "login"),
+        ("permissions", "Permissions", "ijazat", "ijazat"),
+        ("messaging", "Messaging channels", "chats", "chats"),
+        ("devices", "Devices", "pairing", "pairing"),
+        ("data", "Data controls", "data", "khyal"),
+        ("help", "Help & support", "help", ""),
+        ("legal", "Legal info", "legal", ""),
+    };
+
+    /// <summary>Ek window size par Muse shell ka hisaab (logical
+    /// px): rail hamesha, right panel sirf chauri window par,
+    /// darmiyan chat ko baaki saari jagah — kata kabhi nahi.</summary>
+    public readonly record struct ShellLayout(
+        int RailLogical, bool RightPanelVisible,
+        int RightPanelLogical, int CenterLogical);
+
+    public static ShellLayout ShellLayoutFor(int clientWidthPx,
+        double dpiScale)
+    {
+        var scale = Math.Clamp(dpiScale, 0.75, 3.0);
+        var logicalW = (int)Math.Round(clientWidthPx / scale);
+        var right = logicalW >= RightPanelMinLogicalWidth;
+        var rightW = right ? RightPanelWidth : 0;
+        return new ShellLayout(RailWidth, right, rightW,
+            Math.Max(0, logicalW - RailWidth - rightW));
+    }
+
+    /// <summary>Settings modal ka size: bari window par 920x640,
+    /// chhoti par kinaron se 24px saans ke saath andar fit —
+    /// 150% scaling par bhi kata nahi.</summary>
+    public static (int Width, int Height) SettingsModalSizeFor(
+        int clientWidthPx, int clientHeightPx, double dpiScale)
+    {
+        var scale = Math.Clamp(dpiScale, 0.75, 3.0);
+        var logicalW = clientWidthPx / scale;
+        var logicalH = clientHeightPx / scale;
+        return ((int)Math.Max(320,
+                    Math.Min(SettingsModalWidth, logicalW - 48)),
+            (int)Math.Max(320,
+                Math.Min(SettingsModalHeight, logicalH - 48)));
+    }
+
     /// <summary>Live metric cards kitne column mein: bari screen
     /// par paanchon ek row, darmiyani par 3+2, tang par 2, bohat
     /// tang par 1 — kata/overlap kabhi nahi.</summary>
@@ -142,7 +230,11 @@ public static class UiLayout
     public const int BrandTitleHeight = 32;       // 15pt Muse brand
     public const int BrandSubHeight = 24;         // 9.5pt
     public const int SidebarHintHeight = 24;      // 9pt x 1 line
-    public const int SidebarBottomHeight = 164;
+    public const int SidebarBottomHeight = 222;
+    // v0.8.1: floating gol button (56) + kinara margin (18) +
+    // saans (18) — page ke neeche itni khali jagah taake aakhri
+    // card/button orb ke neeche na dhake.
+    public const int ContentBottomSafePadding = 92;
     public const int SidebarBottomCompactHeight = 140;
     public const int CardHeaderHeight = 76;
     public const int CardHeaderNoSubHeight = 56;
@@ -238,37 +330,49 @@ public static class UiLayout
         int BrandHeight, int NavItemHeight, int NavMargin,
         int BottomHeight, int StopHeight, int ReenableHeight,
         int HintHeight, bool AllFit,
-        int SearchHeight = 0, int NewChatHostHeight = 0);
+        int SearchHeight = 0, int NewChatHostHeight = 0,
+        int ProfileHeight = 0, int NavTopPadding = 8);
 
     public static SidebarFitLayout SidebarFit(int clientHeightPx,
         double dpiScale, int itemCount = 12, bool compact = false)
     {
         var scale = Math.Clamp(dpiScale, 0.75, 3.0);
         var budget = clientHeightPx / scale;
-        // v0.8.0 Muse sidebar: brand, New chat, Search, nav list,
-        // phir chats list (scroll), neeche STOP + profile. Search
-        // bhi budget mein hai taake 150% par nav kata na kare;
-        // bohat tang height/compact par search chhup jata hai
-        // (chats page par list phir bhi hai), nav kabhi kata nahi.
-        var brand = budget < 660 ? 52 : budget < 760 ? 56 : BrandHeight;
+        // v0.8.1 user screenshot fix (1920x1080 150%, maximized
+        // client ~1040px = ~693 logical): purana hisaab navHost
+        // ki top padding aur bottom buttons ke margins ginna
+        // bhool gaya tha, is liye Activity Log aadha kata tha aur
+        // scroll karna parta tha. Ab har hissa asal margin/
+        // padding samet gina jata hai: brand, New chat, search,
+        // nav top padding, 12 nav, phir STOP/ON/profile bottom.
+        // Tang height par brand/search/bottom chhote ho jate hain
+        // taake nav hamesha bina scroll poora dikhe; chats list
+        // nav ke neeche scroll hoti hai (Muse sidebar jaisi).
+        var brand = budget < 620 ? 48 : budget < 760 ? 52 : BrandHeight;
+        var newChat = budget < 620 ? 40 : budget < 760 ? 44
+            : NewChatHeight + 8;
+        var search = compact || budget < 620
+            ? 0 : budget < 760 ? 40 : SidebarSearchHeight + 4;
+        var stop = budget < 620 ? 44 : budget < 760 ? 48
+            : StopButtonHeight;
+        var reenable = budget < 620 ? 40 : budget < 760 ? 44
+            : PrimaryButtonHeight;
+        var profile = compact || budget < 620 ? 0
+            : budget < 760 ? 44 : ProfileRowHeight;
         var hint = compact || budget < 760 ? 0 : SidebarHintHeight;
-        var stop = budget < 760 ? 48 : StopButtonHeight;
-        var reenable = budget < 760 ? 44 : PrimaryButtonHeight;
-        var profile = compact || budget < 660
-            ? 0 : ProfileRowHeight + 8;
-        var bottom = budget < 760
-            ? Math.Max(120, 2 + stop + 2 + reenable + 2 + profile + 6)
-            : 24 + stop + 8 + reenable + 8 + hint + profile;
-        var newChat = budget < 660 ? 36 : NewChatHeight + 8;
-        var search = compact || budget < 660
-            ? 0 : SidebarSearchHeight + 4;
-        var navAvail = budget - brand - bottom - 12 - newChat - search;
+        var bottom = (budget < 760 ? 2 : 8) + stop + 6 + reenable +
+            (hint > 0 ? 6 + hint : 0) +
+            (profile > 0 ? 6 + profile : 0) +
+            (budget < 760 ? 6 : 16);
+        const int navTopPadding = 8;
+        var navAvail = budget - brand - newChat - search - bottom -
+            navTopPadding;
         var perItem = itemCount > 0 ? navAvail / itemCount : 44;
-        var nav = (int)Math.Clamp(Math.Floor(perItem) - 2, 30, 44);
-        var allFit = brand + bottom + 12 + newChat + search +
-            itemCount * (nav + 2) <= budget + 0.5;
+        var nav = (int)Math.Clamp(Math.Floor(perItem) - 2, 28, 44);
+        var allFit = itemCount * (nav + 2) <= navAvail + 0.5;
         return new SidebarFitLayout(brand, nav, 1, bottom, stop,
-            reenable, hint, allFit, search, newChat);
+            reenable, hint, allFit, search, newChat, profile,
+            navTopPadding);
     }
 
     /// <summary>Har page ka hero: (id, icon, gradient-from, gradient-to).

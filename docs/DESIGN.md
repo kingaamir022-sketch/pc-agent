@@ -645,6 +645,26 @@ voice+clips CapCut mein set.
 - **Preview**: `docs/mockups/health-v075.png`
   (`docs/make-health-v075-mockup.py`).
 
+## v0.8.1 screenshot kata-text fix
+
+- User screenshot (1920x1080 150% maximized): Activity Log
+  aadha kata, PC Health hero subtitle + tiles ka text neeche
+  kata, floating orb content par charha.
+- Wajah 1: `SidebarFit` navHost top padding aur bottom
+  margins nahi ginta tha, aur test client height 1080 leta
+  tha jabke asal maximized client ~1040px hai. Ab har margin/
+  padding hisaab mein hai; tang height par brand/search/
+  bottom chhote, 12 nav hamesha bina scroll fit, chats list
+  nav ke neeche scroll (Muse sidebar).
+- Wajah 2: host se bahar cache page ke controls ka
+  `DeviceDpi` 96 milta tha, preferred height logical reh
+  jati thi. `Theme.AppScale` detached control ko asal app
+  scale deta hai; `ScaleControl` ab Dock Fill ki height bhi
+  scale karta hai; `RoundedButton` preferred height DPI par.
+- Floating orb 64 -> 56, margin 24 -> 18; har page ke neeche
+  `ContentBottomSafePadding` (92) taake aakhri card/button
+  orb ke neeche na dhake.
+
 ## v0.8.0 same-to-same Muse
 
 - User: "har button har feature har chat setting har ek chize
@@ -698,3 +718,28 @@ voice+clips CapCut mein set.
   jhoota dawa nahi. Checkpoint pehle, resume wahin step se,
   done steps repeat nahi. Wake halat health doc/status/boot
   payload mein save.
+
+## v0.9.0 Muse web layout same-to-same
+
+- User screenshots: fresh Muse open/login par layout jaisa hai,
+  PC Agent bilkul waisa. **Bayein patli icon rail** (64): logo,
+  chat, search, spaces, ideas, tasks, connectors, goals,
+  library, add (new chat), download (update check), neeche
+  STOP + menu (Settings). Har icon asal page/action kholta hai.
+- **Upar** gol back button + chat naam wala **gol pill**,
+  darmiyan bari chat (gol composer: + file, likhne ki jagah,
+  mic voice typing, gol send). Fresh open par chat screen.
+- **Dayein panel** (300, tang window par chhup jata hai): gol
+  avatar, PC Agent naam, status line, tabs (Kaam/Health/Log),
+  **Today** kaam ki list tartib se, Chats search + list,
+  neeche profile + bara STOP/Dobara ON.
+- **Settings modal** darmiyan mein: bayein list Muse web
+  walay naam/tartib mein (General, Browser, Connectors,
+  Wallet, Secure store, Permissions, Messaging channels,
+  Devices, Data controls, Help & support, Legal info, Log
+  out), dayein us setting ka asal content gol cards mein,
+  upar X band. PC Agent ke saaray features inhi jagahon par
+  map hain; koi feature gayab nahi.
+- 150% scaling par rail/right panel/modal sab fit, kuch
+  kata/overlap nahi (`UiLayout.ShellLayoutFor` +
+  `SettingsModalSizeFor` test pin).

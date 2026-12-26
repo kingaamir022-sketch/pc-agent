@@ -16,11 +16,11 @@ public static class FloatingAssistant
 {
     // Logical design px (96dpi). App DeviceDpi se scale karta hai,
     // is liye 150% scaling par bhi kuch kata nahi.
-    public const int BubbleSize = 64;
+    public const int BubbleSize = 56;
     public const int PanelWidth = 380;
     public const int PanelHeight = 540;
     public const int PanelRadius = 24;
-    public const int EdgeMargin = 24;
+    public const int EdgeMargin = 18;
     public const int PanelGap = 12;
     public const int DragThresholdPx = 5;
     /// <summary>Panel ke hisse (logical): header, status, composer,
