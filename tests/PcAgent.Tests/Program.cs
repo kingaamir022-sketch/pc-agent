@@ -794,9 +794,19 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.6.4)", () =>
+Test("version: assembly version comes from /VERSION file", () =>
 {
-    AssertEq("0.6.4", AppVersion.Current);
+    // Hardcode nahi: expected version repo root ki VERSION file se
+    // parho, taake har bump par test khud sahi rahe.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var expected = File.ReadAllText(
+        Path.Combine(dir!.FullName, "VERSION")).Trim();
+    Assert(expected.Length > 0, "VERSION file khali nahi");
+    AssertEq(expected, AppVersion.Current);
 });
 
 
