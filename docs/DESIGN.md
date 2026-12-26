@@ -763,3 +763,25 @@ voice+clips CapCut mein set.
 - Saboot: `startup.log` mein har step ka kul waqt + apna
   delta (`(+Nms)`), host/form/deferred/prebuild alag steps —
   asal PC par dair ki jagah wahin se saaf parhi jayegi.
+
+## v0.9.4 design safai (user video, 150% scaling)
+
+- Jad: page logical banta tha lekin build ke dauran
+  GetPreferredSize pehle hi physical height deta tha, phir
+  ScaleControl dobara 1.5x — tile/button/card 2.25x lambay
+  khali. Fix: `Theme.LogicalBuildScope` — build ke dauran
+  scale 1.0, ScaleControl sirf ek dafa; naapi hui text
+  height logical mein badalti hai.
+- Heights normal: primary 46, secondary 42, status tile 88,
+  live metric 168, care tile 252, page hero 100, hero 184,
+  quick card 88 (text-fit hisaab test-pin).
+- Settings khaas panel (Browser/Wallet/Help/Legal) logical
+  ban kar scale hota hai — heading kata/button patli lakeer
+  khatam. Tile label Disk/Temp, SettingRow control 55%.
+- Composer page ke neeche pin (Dock Bottom host), send/mic/
+  plus 44x44 gol; thread 320.
+- Today: RecentWork asal naam + waqt, GroupConsecutive gin
+  kar, zyada se zyada 6 row; right bottom 206 (Dobara ON
+  poora). PlainActivity har command type ka saaf naam.
+- Ghost/scroll: switch par PerformLayout + Invalidate(true),
+  page/right/thread scroll par repaint.

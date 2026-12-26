@@ -198,6 +198,19 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.9.4 — design safai (user video)
+
+- Tile/card/button ki khali lambai khatam: page ab ek hi dafa
+  scale hota hai (dohri scaling jad thi), heights normal.
+- Kuch kata nahi: tile label (Disk/Temp), Settings har tab ki
+  heading, Relay URL — sab poora.
+- Chat composer page ke neeche pin, hamesha nazar aata hai;
+  send/mic gol square, laal khali box khatam.
+- Right panel Today mein asal kaam ke naam + waqt, ek jaisay
+  kaam gin kar ek row; Dobara ON poora dikhta hai.
+- Page badalne/scroll par ghost, overlap aur khali safed
+  hisse khatam.
+
 ### v0.9.3 — fast open (loading dair fix)
 
 - Window **foran** khulti hai: fresh open par sirf Chats banta

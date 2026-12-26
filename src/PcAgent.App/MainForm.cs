@@ -47,11 +47,11 @@ public sealed class MainForm : Form
     private readonly LiveMetricCard _liveRam = new()
     { IconKind = "ram", MetricLabel = "RAM" };
     private readonly LiveMetricCard _liveDisk = new()
-    { IconKind = "disk", MetricLabel = "Disk khali" };
+    { IconKind = "disk", MetricLabel = "Disk" };
     private readonly LiveMetricCard _liveGpu = new()
     { IconKind = "gpu", MetricLabel = "GPU" };
     private readonly LiveMetricCard _liveTemp = new()
-    { IconKind = "temp", MetricLabel = "Temperature" };
+    { IconKind = "temp", MetricLabel = "Temp" };
     private readonly WrapLabel _editingModeLabel = new("", 11f);
     private readonly FlowLayoutPanel _closedAppsHost = new()
     {
@@ -355,6 +355,10 @@ public sealed class MainForm : Form
         BackColor = Theme.ContentBg;
         StartPosition = FormStartPosition.CenterScreen;
 
+        // v0.9.4: shell + pehla page logical size mein banta hai,
+        // Load par ScaleTree ek dafa physical karta hai (dohri
+        // scaling se tile/button khali lambay ho jate thay).
+        using var logicalBuild = new Theme.LogicalBuildScope();
         Controls.Add(BuildContent());
         Controls.Add(BuildRightPanel());
         Controls.Add(BuildSidebar());
@@ -1076,13 +1080,16 @@ public sealed class MainForm : Form
         };
         stack.Controls.Add(_chatsHost);
 
+        scroll.Scroll += (_, _) => scroll.Invalidate(true);
         scroll.Controls.Add(stack);
 
         // Neeche profile + bara STOP/Dobara ON hamesha saaf.
         var bottom = new BufferedPanel
         {
             Dock = DockStyle.Bottom,
-            Height = 176,
+            // Profile + STOP + Dobara ON + hint sab poora fit
+            // (v0.9.4 video: Dobara ON neeche kata tha).
+            Height = 206,
             BackColor = Theme.ContentBg,
             Padding = new Padding(20, 8, 20, 16),
         };
@@ -1201,26 +1208,19 @@ public sealed class MainForm : Form
             // ReadTail string[] deta hai; array par .Reverse() naye
             // compiler mein Span wale void method se bind ho jata hai
             // (CS1579). AsEnumerable() se LINQ wala Reverse pakka hai.
-            foreach (var line in _host.ActivityLog.ReadTail(6)
-                         .AsEnumerable().Reverse())
+            // Asal kaam ke naam + waqt, ek jaisay lagataar kaam
+            // ek row mein gin kar (v0.9.4 video: Today mein sirf
+            // "Ek kaam kiya / Haal hi mein hua" repeat hota tha).
+            var recent = _host.ActivityLog.RecentWork(14)
+                .Select(w => (w.PlainText, w.TimePkt, w.Ok))
+                .ToList();
+            foreach (var g in PlainActivity
+                         .GroupConsecutive(recent))
             {
-                try
-                {
-                    using var doc = System.Text.Json.JsonDocument
-                        .Parse(line);
-                    var root = doc.RootElement;
-                    var type = root.TryGetProperty("type",
-                        out var tp) ? tp.GetString() ?? "" : "";
-                    var ok = root.TryGetProperty("ok", out var okEl)
-                        && okEl.ValueKind ==
-                        System.Text.Json.JsonValueKind.True;
-                    var label = root.TryGetProperty("label",
-                        out var lb) ? lb.GetString() : null;
-                    rows.Add((PlainActivity.Describe(type, ok,
-                        label), "Haal hi mein hua", "log"));
-                }
-                catch { /* kharab line chhor dein */ }
-                if (rows.Count >= 8) break;
+                rows.Add((PlainActivity.WithCount(g.Text, g.Count),
+                    g.Time.Length > 0 ? g.Time : "Haal hi mein hua",
+                    "log"));
+                if (rows.Count >= 6) break;
             }
             if (rows.Count == 0)
                 rows.Add(("Abhi koi kaam nahi hai",
@@ -1239,7 +1239,7 @@ public sealed class MainForm : Form
                 var row = new BufferedPanel
                 {
                     Width = width,
-                    Height = (int)Math.Round(56 * scale),
+                    Height = (int)Math.Round(52 * scale),
                     BackColor = Theme.ContentBg,
                     Margin = new Padding(0, 0, 0, 4),
                     Cursor = Cursors.Hand,
@@ -1435,6 +1435,7 @@ public sealed class MainForm : Form
         // v0.9.3: modal pehle click par banta hai.
         if (!_settingsBuilt)
         {
+            using var logicalBuild = new Theme.LogicalBuildScope();
             BuildSettingsModal();
             _settingsBuilt = true;
             if (_treeScaled)
@@ -1505,8 +1506,18 @@ public sealed class MainForm : Form
             RefreshUi(item.Section);
             return;
         }
-        _settingsContent.Controls.Add(
-            BuildSettingsSpecialPanel(item.Id));
+        // Khaas panel (Browser/Wallet/Help/Legal) logical banta
+        // hai, phir ek dafa scale — pehle bina scale ke lagta tha,
+        // heading kata aur button patli lakeer ban jate thay
+        // (v0.9.4 video).
+        Panel special;
+        using (new Theme.LogicalBuildScope())
+            special = BuildSettingsSpecialPanel(item.Id);
+        if (_treeScaled)
+            ScaleControl(special, _appliedScale);
+        _settingsContent.Controls.Add(special);
+        special.PerformLayout();
+        special.Invalidate(true);
     }
 
     /// <summary>Modal ke khaas panels (Browser/Wallet/Help/Legal):
@@ -2062,6 +2073,11 @@ public sealed class MainForm : Form
             }
             // Ek hi synchronous paint har hisse ka — naya page
             // pehli nazar mein poora, khali dabay kabhi nahi.
+            // v0.9.4: layout pehle mukammal, phir poora page
+            // invalidate — purana ghost/overlap nahi rehta.
+            shown.PerformLayout();
+            shown.Invalidate(true);
+            _sectionHost.Invalidate(true);
             _sectionHost.Refresh();
             _header.Refresh();
             _sidebar.Refresh();
@@ -2404,6 +2420,9 @@ public sealed class MainForm : Form
         }
         page.Resize += (_, _) => Fit();
         page.VisibleChanged += (_, _) => { if (page.Visible) Fit(); };
+        // Scroll par khali safed hisse/ghost na ayein (v0.9.4
+        // video): composited panel scroll ke baad poora repaint.
+        page.Scroll += (_, _) => page.Invalidate(true);
         // Host mein add NAHI karna (v0.6.0 single-page host):
         // ShowSection maujooda page ko host mein lata hai.
         _sections[id] = page;
@@ -2564,8 +2583,8 @@ public sealed class MainForm : Form
             MinimumSize = new Size(0, UiLayout.SettingsRowHeight),
             Padding = new Padding(0, 8, 0, 8),
         };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
         row.Paint += (_, e) =>
         {
             using var pen = new Pen(Theme.CardBorder);
@@ -2580,6 +2599,8 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
         };
         texts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        texts.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        texts.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         texts.Controls.Add(new WrapLabel(title, 11f, bold: true)
             { Margin = new Padding(0) }, 0, 0);
         texts.Controls.Add(new WrapLabel(detail, 9.5f, muted: true)
@@ -2790,6 +2811,7 @@ public sealed class MainForm : Form
         _sectionHost.SuspendLayout();
         try
         {
+            using var logicalBuild = new Theme.LogicalBuildScope();
             switch (id)
             {
                 case "home": BuildHomeSafe(); break;
@@ -2929,7 +2951,7 @@ public sealed class MainForm : Form
         _heroOnline.Location = new Point(128, 22 + UiLayout.HeroDeviceHeight);
         _heroOnline.BackColor = Color.Transparent;
         _heroMeta.Font = Theme.Font(10f);
-        _heroMeta.ForeColor = Color.FromArgb(165, 200, 240);
+        _heroMeta.ForeColor = Theme.Muted; // cream par parhna asaan (v0.9.4 video: halka neela ghayab tha)
         _heroMeta.AutoSize = true;
         _heroMeta.MinimumSize = new Size(0, UiLayout.HeroMetaHeight);
         _heroMeta.Anchor = AnchorStyles.Top | AnchorStyles.Left |
@@ -5305,7 +5327,7 @@ public sealed class MainForm : Form
 
     private void BuildChats()
     {
-        var (_, stack) = NewSection("chats");
+        var (page, stack) = NewSection("chats");
 
         // Clean chat thread + composer (ChatGPT/Claude desktop pattern):
         // bubbles, bara rounded likhne ki jagah, bhejo button. Message is
@@ -5321,7 +5343,9 @@ public sealed class MainForm : Form
         _threadHost.FlowDirection = FlowDirection.TopDown;
         _threadHost.WrapContents = false;
         _threadHost.AutoScroll = true;
-        _threadHost.Height = 420;
+        _threadHost.Height = 320;
+        _threadHost.Scroll += (_, _) =>
+            _threadHost.Invalidate(true);
         _threadHost.BackColor = Theme.ContentBg;
         Row(thread, _threadHost);
         var composer = new ComposerPanel
@@ -5346,7 +5370,8 @@ public sealed class MainForm : Form
             Variant = "ghost",
             Radius = 20,
             Font = Theme.Font(16f, FontStyle.Bold),
-            Dock = DockStyle.Fill,
+            Size = new Size(44, 44),
+            Anchor = AnchorStyles.None,
             Margin = new Padding(0, 6, 6, 6),
         };
         _toolTip.SetToolTip(plus, "File ka rasta likho");
@@ -5383,7 +5408,8 @@ public sealed class MainForm : Form
             Text = "",
             IconKind = "send",
             Radius = 22,
-            Dock = DockStyle.Fill,
+            Size = new Size(44, 44),
+            Anchor = AnchorStyles.None,
             Margin = new Padding(0, 6, 0, 6),
         };
         _toolTip.SetToolTip(send, "Bhejo (Enter)");
@@ -5396,7 +5422,8 @@ public sealed class MainForm : Form
             IconKind = "mic",
             Variant = "ghost",
             Radius = 20,
-            Dock = DockStyle.Fill,
+            Size = new Size(44, 44),
+            Anchor = AnchorStyles.None,
             Margin = new Padding(0, 6, 6, 6),
         };
         _toolTip.SetToolTip(mic, "Bol kar likho (voice typing)");
@@ -5422,7 +5449,23 @@ public sealed class MainForm : Form
         composerGrid.Controls.Add(mic, 2, 0);
         composerGrid.Controls.Add(send, 3, 0);
         composer.Controls.Add(composerGrid);
-        Row(thread, composer);
+        // v0.9.4: composer page ke neeche pin — hamesha nazar
+        // aaye (video mein thread ke neeche chhupa tha, send
+        // button laal khali box ban gaya tha). Scroll sirf
+        // upar wali cards ka hai.
+        composer.Dock = DockStyle.Fill;
+        composer.Margin = new Padding(0);
+        var composerHost = new BufferedPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = UiLayout.ComposerHeight + 28,
+            BackColor = Theme.ContentBg,
+            Padding = new Padding(UiLayout.ContentPadding, 8,
+                UiLayout.ContentPadding, 16),
+            Margin = new Padding(0),
+        };
+        composerHost.Controls.Add(composer);
+        page.Controls.Add(composerHost);
 
         var card = Card(stack, "Chats, goals aur schedules",
             "Har kaam ki apni chat — kuch mix nahi hota", "target",
@@ -5625,8 +5668,9 @@ public sealed class MainForm : Form
             var chip = new FilterChip
             {
                 Text = label,
-                Width = TextRenderer.MeasureText(label,
-                    Theme.Font(10f, FontStyle.Bold)).Width + 36,
+                Width = Theme.LogicalFromMeasured(this,
+                    TextRenderer.MeasureText(label,
+                        Theme.Font(10f, FontStyle.Bold)).Width) + 36,
                 Active = id == _logFilter,
             };
             var filterId = id;

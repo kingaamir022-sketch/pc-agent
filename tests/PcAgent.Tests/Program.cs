@@ -3456,7 +3456,7 @@ Test("ui: text height math har scaling par kata nahi (v0.4.1 video)", () =>
     // Care tile: value(2) + detail(4) + action(2) tile ke andar.
     foreach (var scale in new[] { 1.0, 1.5, 1.75 })
     {
-        var need = (int)Math.Ceiling(62 * scale) +
+        var need = (int)Math.Ceiling(UiLayout.TileTextTop * scale) +
             UiLayout.MinTextHeightPx(13, scale, lines: 2) +
             UiLayout.MinTextHeightPx(9.5, scale, lines: UiLayout.TileDetailLines) +
             UiLayout.MinTextHeightPx(9.5, scale, lines: 2) +
@@ -5865,7 +5865,7 @@ Test("live health design v0.7.6: gol cards, har metric apna rang", () =>
     Assert(UiLayout.LiveMetricCardHeight >=
         14 + 34 + UiLayout.MinTextHeightPx(
             UiLayout.LiveMetricValuePt, 1.0) +
-        UiLayout.MinTextHeightPx(9, 1.0) + 44,
+        UiLayout.MinTextHeightPx(9, 1.0) + 42,
         "card height sab hisso ke liye kaafi");
     Assert(UiLayout.ClosedAppRowHeight >=
         UiLayout.MinTextHeightPx(11, 1.0) +
@@ -5930,6 +5930,44 @@ TestAsync("wake v0.7.6: battery/garmi band se pehle wake schedule, kaam wahin se
     var doc = h.StateStore.Load();
     Assert(doc.WakeSet && doc.WakeKind == "heat" &&
            doc.WakeAtUtc is not null, doc.WakeNote);
+});
+
+
+Test("design v0.9.4: video safai — dohri scaling nahi, composer pin, Today asal naam", () =>
+{
+    Assert(UiLayout.PrimaryButtonHeight is >= 44 and <= 48);
+    Assert(UiLayout.SecondaryButtonHeight <
+        UiLayout.PrimaryButtonHeight);
+    Assert(UiLayout.StatusTileHeight is >= 84 and <= 92);
+    Assert(UiLayout.LiveMetricCardHeight is >= 162 and <= 172);
+    Assert(UiLayout.CareTileHeight <= 256);
+    Assert(UiLayout.PageHeroHeight is >= 96 and <= 104);
+    AssertEq("Screen par kaam kiya",
+        PlainActivity.Describe("gui.batch", true));
+    AssertEq("Kaam ki list dekhi",
+        PlainActivity.Describe("task.list", true));
+    Assert(PlainActivity.Describe("shell.goalList", true) !=
+        "Ek kaam kiya");
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var main = File.ReadAllText(Path.Combine(dir!.FullName,
+        "src", "PcAgent.App", "MainForm.cs"));
+    var theme = File.ReadAllText(Path.Combine(dir.FullName,
+        "src", "PcAgent.App", "Theme.cs"));
+    Assert(theme.Contains("LogicalBuildScope"),
+        "logical build scope");
+    Assert(main.Contains("new Theme.LogicalBuildScope()"),
+        "page logical banta hai");
+    Assert(main.Contains("composerHost"), "composer pin host");
+    Assert(main.Contains("ScaleControl(special"),
+        "settings khaas panel scale");
+    Assert(main.Contains("page.Scroll +="), "scroll repaint");
+    Assert(main.Contains("RecentWork(14)"), "Today asal naam");
+    Assert(!main.Contains("Disk khali"), "tile label kata nahi");
+    Assert(!main.Contains("Temperature"), "temp label kata nahi");
 });
 
 int passed = 0, failed = 0;

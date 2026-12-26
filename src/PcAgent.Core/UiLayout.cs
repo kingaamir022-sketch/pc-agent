@@ -42,7 +42,7 @@ public static class UiLayout
     public const double BodyPt = 10.5;
     public const double CompactPageTitlePt = 17;
     public const double MinBodyPt = 10; // parhna asaan, is se chhota nahi
-    public const int PrimaryButtonHeight = 52;
+    public const int PrimaryButtonHeight = 46;
     public const int StopButtonHeight = 56;
     // World-reference patterns (2026-12-24, patterns only — no copied
     // art/branding): TeamViewer/RustDesk-style device identity hero card
@@ -50,8 +50,8 @@ public static class UiLayout
     // desktop-agent style clean chat thread + live step list in plain
     // words with stop at every checkpoint; Windows 11 Settings/Linear
     // left nav + cards + 8px grid (already above).
-    public const int HeroCardHeight = 196;
-    public const int QuickActionCardHeight = 100;
+    public const int HeroCardHeight = 184;
+    public const int QuickActionCardHeight = 88;
     public const int QuickActionColumns = 2;
     public const int StepRowHeight = 46;
     public const int MaxLiveSteps = 8;
@@ -76,11 +76,11 @@ public static class UiLayout
     public const int ContentMaxWidth = 1280;
     public const int InputHeight = 44;
     public const int CardHeaderIconTile = 40;
-    public const int StatusTileHeight = 96;
+    public const int StatusTileHeight = 88;
     // v0.7.6 live health best design: har cheez (CPU/RAM/Disk/GPU/
     // Temperature) ka apna gol card — bara number, chhota graph,
     // naram rang sirf halat par. Ek laal line + uljha graph khatam.
-    public const int LiveMetricCardHeight = 176;
+    public const int LiveMetricCardHeight = 168;
     public const int LiveMetricCardRadius = 16;
     public const int LiveMetricGap = 12;
     public const int LiveMetricValuePt = 24;
@@ -184,8 +184,8 @@ public static class UiLayout
     public const int StatusTileColumns = 4;
     public const int NumberInputWidth = 140;
     public const int SaveButtonWidth = 260;
-    public const int SecondaryButtonHeight = 48;
-    public const int DangerButtonHeight = 48;
+    public const int SecondaryButtonHeight = 42;
+    public const int DangerButtonHeight = 42;
     public const int ToggleSwitchWidth = 46;
     public const int ToggleSwitchHeight = 26;
     public const int TaskCardHeight = 84;
@@ -193,7 +193,7 @@ public static class UiLayout
     // Har page ka rang-daar hero banner (2026-12-24, user: "koi degine
     // nhi dya hy un mein" — har page par design nazar aana chahiye, sirf
     // Home par nahi). Sidebar unchanged.
-    public const int PageHeroHeight = 116;
+    public const int PageHeroHeight = 100;
     public const int PageHeroIconTile = 56;
     public const int CardAccentWidth = 5;
 
@@ -244,7 +244,7 @@ public static class UiLayout
     public const int HeroOnlineHeight = 30;       // 11.5pt
     public const int HeroMetaHeight = 28;         // 10pt
     public const int ChipHeight = 32;             // 9.5pt
-    public const int CareTileHeight = 268;
+    public const int CareTileHeight = 252;
     public const int FilterChipHeight = 38;       // 10pt
     public const int ToggleHeight = 44;           // 11pt
     public const int ListItemHeight = 36;         // 10.5pt
@@ -307,7 +307,7 @@ public static class UiLayout
 
     // v0.5.1 video fix: tile ke andar text ki jagah font line-height
     // se banti hai; value khali/"—" ho to saaf "Maloom nahi".
-    public const int TileTextTop = 62;
+    public const int TileTextTop = 58;
     public const int TileDetailLines = 4;
     public static string TileValueOrUnknown(string? value) =>
         string.IsNullOrWhiteSpace(value) || value.Trim() == "—"
@@ -816,6 +816,27 @@ public static class PlainActivity
             "voice.save" => "Voice file save ki",
             _ when type.StartsWith("channel.") => "Channel ka kaam kiya",
             _ when type.StartsWith("pipeline.") => "Video pipeline ka kaam kiya",
+            // v0.9.4: har asal command ka saaf naam — Today/Home
+            // mein generic "Ek kaam kiya" repeat na ho.
+            "gui.batch" => "Screen par kaam kiya",
+            _ when type.StartsWith("gui.") => "Screen par kaam kiya",
+            "task.list" => "Kaam ki list dekhi",
+            "task.cancel" => "Kaam cancel kiya",
+            _ when type.StartsWith("task.") => "Kaam ka record dekha",
+            _ when type.StartsWith("shell.") => "Chat/goals ka kaam kiya",
+            _ when type.StartsWith("window.") => "Window dekhi / samne layi",
+            _ when type.StartsWith("mouse.") => "Mouse chalaya",
+            _ when type.StartsWith("keyboard.") => "Keyboard se likha",
+            _ when type.StartsWith("clipboard.") => "Copy/paste wala kaam kiya",
+            _ when type.StartsWith("process.") => "Chal rahi apps dekhin",
+            _ when type.StartsWith("system.") => "PC ki maloomat lin",
+            _ when type.StartsWith("care.") => "PC ke khyal ka kaam kiya",
+            _ when type.StartsWith("health.") => "PC health ka kaam kiya",
+            _ when type.StartsWith("permission.") => "Ijazat ka kaam kiya",
+            _ when type.StartsWith("editing.") => "Editing Mode ka kaam kiya",
+            _ when type.StartsWith("update.") => "Update check kiya",
+            _ when type.StartsWith("pairing.") => "Pairing ka kaam kiya",
+            _ when type.StartsWith("voice.") => "Voice ka kaam kiya",
             _ => "Ek kaam kiya",
         };
         return ok ? what : what + " — nahi ho saka";

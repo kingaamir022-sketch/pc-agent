@@ -81,8 +81,39 @@ internal static class Theme
     /// apni screen ka asal DPI leta hai.</summary>
     public static double AppScale { get; set; } = 1.0;
 
+    // v0.9.4 design safai (user video): page logical size mein
+    // banta hai aur phir ScaleControl use ek dafa physical karta
+    // hai. Lekin build ke dauran GetPreferredSize Theme.Scale se
+    // pehle hi physical height de deta tha, phir ScaleControl use
+    // dobara 1.5x kar deta tha — tile/button/card 2.25x lambay
+    // khali (video: CPU/RAM tiles, baray khali button). Ab build
+    // ke dauran scale 1.0 (logical), ScaleControl sirf ek dafa.
+    private static int _logicalBuildDepth;
+    public static bool InLogicalBuild => _logicalBuildDepth > 0;
+
+    public sealed class LogicalBuildScope : IDisposable
+    {
+        public LogicalBuildScope() => _logicalBuildDepth++;
+        public void Dispose() =>
+            _logicalBuildDepth = Math.Max(0, _logicalBuildDepth - 1);
+    }
+
+    /// <summary>Font asal DPI par banta hai: logical build mein
+    /// naapi hui text height/width physical hoti hai, use logical
+    /// mein badalna parta hai warna ScaleControl dobara barha
+    /// deta hai.</summary>
+    public static double FontScale(Control control) =>
+        Math.Clamp(control.IsHandleCreated
+            ? control.DeviceDpi / 96.0 : AppScale, 0.75, 3.0);
+
+    public static int LogicalFromMeasured(Control control,
+        int measuredPx) => InLogicalBuild
+        ? (int)Math.Ceiling(measuredPx / FontScale(control))
+        : measuredPx;
+
     public static double Scale(Control control)
     {
+        if (InLogicalBuild) return 1.0;
         var attached = control.IsHandleCreated;
         for (var c = control.Parent; !attached && c is not null;
              c = c.Parent)
@@ -310,16 +341,21 @@ internal sealed class RoundedButton : Button
         var textRect = rect;
         if (IconKind is not null)
         {
+            // Icon + text ek group ban kar darmiyan mein (v0.9.4
+            // video: icon bayein, text dayein dhakela hua tha).
             var sc = Theme.Scale(this);
             var iconSize = (float)(22 * sc);
-            var tw = TextRenderer.MeasureText(Text, Font).Width;
-            var ix = Math.Max(Theme.Px(this, 16),
-                (Width - tw) / 2 - Theme.Px(this, 30));
+            var tw = Text.Length == 0 ? 0
+                : TextRenderer.MeasureText(Text, Font).Width;
+            var gap = tw > 0 ? Theme.Px(this, 8) : 0;
+            var groupW = (int)iconSize + gap + tw;
+            var ix = Math.Max(Theme.Px(this, 8),
+                (Width - groupW) / 2);
             Icons.Draw(g, IconKind,
                 new RectangleF(ix, (Height - iconSize) / 2f,
                     iconSize, iconSize), ink, (float)(2 * sc));
-            textRect = new Rectangle(ix + Theme.Px(this, 28), 0,
-                Width - ix - Theme.Px(this, 28), Height);
+            textRect = new Rectangle(ix + (int)iconSize + gap, 0,
+                Math.Max(10, tw + Theme.Px(this, 4)), Height);
         }
         TextRenderer.DrawText(g, Text, Font, textRect, ink,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
@@ -812,7 +848,8 @@ internal sealed class WrapLabel : Label
         var measured = TextRenderer.MeasureText(Text, Font,
             new Size(width, int.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-        Height = Math.Max(measured.Height, Font.Height) +
+        Height = Theme.LogicalFromMeasured(this,
+                Math.Max(measured.Height, Font.Height)) +
             Theme.Px(this, 10);
     }
 
@@ -824,7 +861,9 @@ internal sealed class WrapLabel : Label
             new Size(width, int.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
         return new Size(width,
-            Math.Max(measured.Height, Font.Height) + Theme.Px(this, 10));
+            Theme.LogicalFromMeasured(this,
+                Math.Max(measured.Height, Font.Height)) +
+            Theme.Px(this, 10));
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -1140,14 +1179,14 @@ internal sealed class StatusTile : Panel
         var valueH = UiLayout.MinTextHeightPx(13, sc, lines: 2);
         var detailH = UiLayout.MinTextHeightPx(9.5, sc, lines: UiLayout.TileDetailLines);
         TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
-            new Rectangle((int)(16 * sc), (int)(62 * sc), textW,
+            new Rectangle((int)(16 * sc), (int)(UiLayout.TileTextTop * sc), textW,
                 valueH), Theme.Ink,
             TextFormatFlags.Left | TextFormatFlags.Top |
             TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
         if (Detail.Length > 0)
             TextRenderer.DrawText(g, Detail, Theme.Font(9.5f),
                 new Rectangle((int)(16 * sc),
-                    (int)(62 * sc) + valueH + (int)(4 * sc), textW,
+                    (int)(UiLayout.TileTextTop * sc) + valueH + (int)(4 * sc), textW,
                     detailH), Theme.Muted,
                 TextFormatFlags.Left | TextFormatFlags.Top |
                 TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
@@ -1155,7 +1194,7 @@ internal sealed class StatusTile : Panel
             TextRenderer.DrawText(g, "Aap ko: " + UserAction,
                 Theme.Font(9.5f, FontStyle.Bold),
                 new Rectangle((int)(16 * sc),
-                    (int)(62 * sc) + valueH + detailH + (int)(8 * sc),
+                    (int)(UiLayout.TileTextTop * sc) + valueH + detailH + (int)(8 * sc),
                     textW, UiLayout.MinTextHeightPx(9.5, sc, lines: 2)),
                 ink,
                 TextFormatFlags.Left | TextFormatFlags.Top |
@@ -1251,8 +1290,8 @@ internal sealed class LiveMetricCard : Panel
         TextRenderer.DrawText(g,
             MetricLabel.ToUpperInvariant(),
             Theme.Font(8.5f, FontStyle.Bold),
-            new Rectangle(pad + Px(44), Px(14),
-                Math.Max(Px(30), Width - pad - Px(66)), Px(34)),
+            new Rectangle(pad + Px(42), Px(14),
+                Math.Max(Px(30), Width - pad - Px(58)), Px(34)),
             Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
@@ -1282,8 +1321,8 @@ internal sealed class LiveMetricCard : Panel
                 TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis);
         // Neeche apna chhota graph: naram bhara + saaf line.
-        var graph = new Rectangle(pad, Height - Px(44),
-            Math.Max(Px(30), Width - pad * 2), Px(30));
+        var graph = new Rectangle(pad, Height - Px(42),
+            Math.Max(Px(30), Width - pad * 2), Px(28));
         if (_points.Count >= 2)
         {
             var pts = _points.Select((v, i) => new PointF(
