@@ -1,6 +1,11 @@
 """Health monitor + Muse-like shell: controller policy mirror + CLI."""
 import unittest
 
+import os
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
 import policy
 from test_tasks import CliCapture
 
