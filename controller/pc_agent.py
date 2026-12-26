@@ -153,12 +153,46 @@ def _controller_token() -> str:
     return token
 
 
+def _read_body_chunks(response, into: bytearray) -> None:
+    """Body chunk chunk karke ``into`` mein jama karo. Rabta beech mein
+    kat jaye (IncompleteRead / reset) to jo bytes aa chuke hain woh
+    ``into`` mein mehfooz rehte hain aur exception upar jata hai, taake
+    caller Range se wahi se aage maang sake — shuru se nahi."""
+    while True:
+        try:
+            chunk = response.read(64 * 1024)
+        except http.client.IncompleteRead as exc:
+            if exc.partial:
+                into.extend(exc.partial)
+            raise
+        if not chunk:
+            return
+        into.extend(chunk)
+
+
+def _content_range_total(headers) -> int | None:
+    """Content-Range: bytes start-end/total se kul size, warna None."""
+    value = headers.get("Content-Range") if headers else None
+    if value and "/" in value:
+        total = value.rsplit("/", 1)[1].strip()
+        if total.isdigit():
+            return int(total)
+    return None
+
+
 def http_json(method: str, url: str, body: dict | None = None, *,
               use_token: bool = False, timeout: float = 30.0,
               retries: int = 4):
     """Returns (status, parsed_json_or_None).  Raises ControllerError on
     connection failure.  HTTP error statuses are returned, not raised, so
-    callers can distinguish e.g. 409 device_offline / 202 pending."""
+    callers can distinguish e.g. 409 device_offline / 202 pending.
+
+    Bari reply (screenshot result) egress par beech mein kat sakti hai
+    (IncompleteRead: 137429 bytes read, 6712 more expected). GET par jo
+    bytes aa chuke hon woh sambhal kar Range header se sirf baqi hissa
+    dobara maanga jata hai (relay results endpoint 206 deta hai); server
+    Range na maane (200) to body shuru se parhi jati hai. Har nakami par
+    thoda ruk kar dobara koshish hoti hai — ek koshish par fail nahi."""
     data = None
     # Cloudflare edge blocks the default Python-urllib user agent (403).
     headers = {"Accept": "application/json", "User-Agent": "PC-Agent-Controller/0.1"}
@@ -167,21 +201,64 @@ def http_json(method: str, url: str, body: dict | None = None, *,
         headers["Content-Type"] = "application/json"
     if use_token:
         headers["Authorization"] = "Bearer " + _controller_token()
-    # The egress path occasionally drops a connection without a response;
-    # retry idempotent reads and pairing creation a few times.
+    resumable = method.upper() == "GET"
+    # GET zyada koshishein: har koshish pichli se aage barhti hai.
+    attempts = max(1, retries) * (3 if resumable else 1)
+    partial = bytearray()
+    total_expected: int | None = None
     last_exc = None
-    for _attempt in range(max(1, retries)):
-        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    for attempt in range(attempts):
+        if not resumable:
+            partial = bytearray()
+            total_expected = None
+        attempt_headers = dict(headers)
+        if resumable and partial:
+            attempt_headers["Range"] = f"bytes={len(partial)}-"
+        request = urllib.request.Request(url, data=data,
+                                         headers=attempt_headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                raw = response.read()
-                return response.status, _parse_json(raw, url)
+                status = response.status
+                if resumable and partial and status == 200:
+                    # Server ne Range nahi mana: poori body dobara aa
+                    # rahi hai, purana hissa phenk do.
+                    partial = bytearray()
+                    total_expected = None
+                if status == 206:
+                    total_expected = _content_range_total(response.headers) \
+                        or total_expected
+                elif response.headers.get("Content-Length", "").isdigit():
+                    total_expected = int(response.headers["Content-Length"]) \
+                        + (len(partial) if status == 206 else 0)
+                _read_body_chunks(response, partial)
+                if total_expected is not None and len(partial) < total_expected:
+                    # Saaf band lekin body adhoori: baqi hissa maango.
+                    raise http.client.IncompleteRead(
+                        bytes(partial), total_expected - len(partial))
+                # Range resume ke baad poori body mil gayi: caller ke
+                # liye yah aam 200 hi hai.
+                return (200 if status == 206 else status), \
+                    _parse_json(bytes(partial), url)
         except urllib.error.HTTPError as exc:
-            raw = exc.read() if exc.fp else b""
-            return exc.code, _parse_json(raw, url, allow_empty=True)
+            if exc.code == 416 and partial and total_expected is not None \
+                    and len(partial) >= total_expected:
+                return 200, _parse_json(bytes(partial), url)
+            try:
+                raw = exc.read() if exc.fp else b""
+            except (http.client.IncompleteRead, OSError) as read_exc:
+                last_exc = read_exc
+                raw = None
+            if raw is not None:
+                return exc.code, _parse_json(raw, url, allow_empty=True)
         except (urllib.error.URLError, TimeoutError, OSError,
-                http.client.IncompleteRead) as exc:
+                http.client.HTTPException) as exc:
             last_exc = exc
+            if isinstance(exc, http.client.IncompleteRead) and not resumable:
+                # POST ki body kat jaye to dobara POST nahi (duplicate
+                # command); caller result poll karke le leta hai.
+                break
+        if attempt + 1 < attempts:
+            time.sleep(min(0.5 * (attempt + 1), 3.0))
     # Deliberately do not include headers/token in the message.
     raise ControllerError(f"connection error talking to {url}: {last_exc}")
 
@@ -496,9 +573,16 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
             while time.monotonic() < deadline:
                 time.sleep(args.poll_interval)
                 remaining = max(1.0, deadline - time.monotonic())
-                status, poll = http_json(
-                    "GET", f"{relay}/devices/{device_id}/results/{relay_command_id}",
-                    use_token=True, timeout=remaining + 5)
+                try:
+                    # Result relay par rehta hai: bari reply kat jaye
+                    # ya rabta gir jaye to fail nahi, deadline tak
+                    # dobara poll karo (http_json Range se resume
+                    # bhi karta hai).
+                    status, poll = http_json(
+                        "GET", f"{relay}/devices/{device_id}/results/{relay_command_id}",
+                        use_token=True, timeout=remaining + 5)
+                except ControllerError:
+                    continue
                 if status == 200 and isinstance(poll, dict):
                     if isinstance(poll.get("envelope"), dict):
                         result_envelope = poll["envelope"]
@@ -573,22 +657,109 @@ def _emit_result(args, result: dict, command_type: str | None = None) -> int:
         result = _save_evidence(result, evidence_path)
         data = result.get("data")
     save_path = getattr(args, "save_screenshot", None)
+    if (save_path and isinstance(data, dict)
+            and not data.get("imageBase64")
+            and isinstance(data.get("results"), list)):
+        # gui.batch: aakhri screenshot action ki tasveer save karo,
+        # baqi results mein imageBase64 hata kar path likh do.
+        for entry in reversed(data["results"]):
+            inner = entry.get("data") if isinstance(entry, dict) else None
+            if isinstance(inner, dict) and inner.get("imageBase64"):
+                data = dict(data, imageBase64=inner["imageBase64"],
+                            format=inner.get("format"))
+                result = dict(result, data=data)
+                break
     if save_path and isinstance(data, dict) and data.get("imageBase64"):
         try:
             image_bytes = base64.b64decode(data["imageBase64"], validate=True)
         except Exception:
             raise ControllerError("screenshot imageBase64 in result is invalid")
+        # Size/format verify: adhoori tasveer file mein na jaye.
+        fmt = str(data.get("format") or "").lower()
+        magic_ok = (
+            (fmt in ("jpeg", "jpg") and image_bytes[:3] == b"\xff\xd8\xff")
+            or (fmt == "png" and image_bytes[:8] == b"\x89PNG\r\n\x1a\n")
+            or (not fmt and len(image_bytes) > 0))
+        if not image_bytes or not magic_ok:
+            raise ControllerError(
+                "screenshot result adhoora hai (size/format match nahi); "
+                "dobara koshish karein")
         directory = os.path.dirname(os.path.abspath(save_path))
         os.makedirs(directory, exist_ok=True)
         with open(save_path, "wb") as handle:
             handle.write(image_bytes)
+        if os.path.getsize(save_path) != len(image_bytes):
+            raise ControllerError("screenshot file size verify nahi hua")
         data = dict(data)
         del data["imageBase64"]
         data["screenshotPath"] = save_path
+        data["screenshotBytes"] = len(image_bytes)
         result = dict(result)
         result["data"] = data
     _print_json(result)
     return EXIT_OK if result.get("ok") else EXIT_COMMAND_ERROR
+
+
+# --- v0.6.4 speed: gui.batch helpers ---
+# Ek command mein kai GUI actions, ek hi reply. mouse.click x/y ke
+# saath pehle se move+click ek hi command hai; batch us se aage hai:
+# click/type/hotkey/wait/screenshot sab ek round-trip mein.
+
+def gui_click(x: int, y: int, button: str = "left",
+              count: int = 1) -> dict:
+    return {"action": "click", "x": x, "y": y,
+            "button": button, "count": count}
+
+
+def gui_type(text: str) -> dict:
+    return {"action": "type", "text": text}
+
+
+def gui_key(key: str) -> dict:
+    return {"action": "key", "key": key}
+
+
+def gui_hotkey(*keys: str) -> dict:
+    return {"action": "hotkey", "keys": list(keys)}
+
+
+def gui_wait(ms: int) -> dict:
+    return {"action": "wait", "ms": ms}
+
+
+def gui_screenshot(fast: bool = True, **region) -> dict:
+    """fast=True: 960/q55 chhoti tez tasveer. region: x/y/width/
+    height de kar sirf woh hissa."""
+    action = {"action": "screenshot", "fast": fast}
+    action.update(region)
+    return action
+
+
+def build_gui_batch(actions: list[dict],
+                    task: str | None = None) -> dict:
+    if not actions or len(actions) > 50:
+        raise ControllerError("gui.batch actions 1-50 honay chahiyein")
+    params: dict = {"actions": actions}
+    if task:
+        params["task"] = task
+    return params
+
+
+def cmd_gui_batch(args) -> int:
+    try:
+        actions = json.loads(args.actions)
+    except json.JSONDecodeError as exc:
+        raise ControllerError(f"--actions is not valid JSON: {exc}")
+    if not isinstance(actions, list):
+        raise ControllerError("--actions must be a JSON array")
+    params = build_gui_batch(actions, task=args.task)
+    refusal = _policy_gate(args.task, "gui.batch", params,
+                           origin=getattr(args, "origin", "chat"))
+    if refusal is not None:
+        return refusal
+    config = load_config(config_path(args))
+    result = _send_and_wait(args, config, "gui.batch", params, None)
+    return _emit_result(args, result, command_type="gui.batch")
 
 
 def cmd_send(args, direct: tuple[str, int] | None = None) -> int:
@@ -838,6 +1009,29 @@ def build_parser() -> argparse.ArgumentParser:
     _add_send_options(p)
     p.add_argument("--relay", default=None, help="relay URL override")
     p.set_defaults(func=lambda a: cmd_send(a, direct=None))
+
+    p = sub.add_parser(
+        "gui-batch",
+        help="gui.batch: kai GUI actions ek command mein "
+             "(click/type/hotkey/wait/screenshot), ek reply")
+    p.add_argument("--actions", required=True,
+                   help='JSON array, masalan '
+                        '[{"action":"click","x":100,"y":200},'
+                        '{"action":"wait","ms":500},'
+                        '{"action":"screenshot","fast":true}]')
+    p.add_argument("--approved", action="store_true")
+    p.add_argument("--origin", choices=("chat", "voice"),
+                   default="chat")
+    p.add_argument("--task", default=None,
+                   help="user's task description, policy pre-check")
+    p.add_argument("--save-screenshot", default=None, metavar="PATH",
+                   help="batch ke aakhri screenshot ko yahan save karo")
+    p.add_argument("--save-evidence", default=None, metavar="PATH")
+    p.add_argument("--timeout", type=float, default=60.0)
+    p.add_argument("--poll-interval", type=float, default=1.0)
+    p.add_argument("--config", default=None)
+    p.add_argument("--relay", default=None, help="relay URL override")
+    p.set_defaults(func=cmd_gui_batch)
 
     p = sub.add_parser("direct", help="send a command over loopback HTTP")
     p.add_argument("--host", default=DEFAULT_DIRECT_HOST)

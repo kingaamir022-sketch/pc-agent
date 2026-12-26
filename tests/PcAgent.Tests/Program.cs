@@ -508,6 +508,8 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         ["keyboard.type"] = new { text = "hello" },
         ["keyboard.key"] = new { key = "enter" },
         ["keyboard.hotkey"] = new { keys = new[] { "ctrl", "s" } },
+        ["gui.batch"] = new { actions = new object[]
+            { new { action = "click", x = 1, y = 2 } } },
         ["clipboard.get"] = null,
         ["clipboard.set"] = new { text = "copied" },
         ["app.open"] = new { target = "notepad" },
@@ -792,9 +794,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.6.3)", () =>
+Test("version: assembly version comes from /VERSION (0.6.4)", () =>
 {
-    AssertEq("0.6.3", AppVersion.Current);
+    AssertEq("0.6.4", AppVersion.Current);
 });
 
 
@@ -4323,6 +4325,161 @@ TestAsync("update v0.6.3: 403/429 par release page fallback, headers pin", async
     AssertEq(UpdateState.UpToDate, same.State);
 });
 
+// ---------- v0.6.4 speed: gui.batch + fast screenshot ----------
+TestAsync("speed v0.6.4: gui.batch ek command, tartib, ek reply, fast screenshot", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var result = await dispatcher.DispatchAsync(CommandObj.Create(
+        "gui.batch", new
+        {
+            task = "CapCut mein video banao",
+            actions = new object[]
+            {
+                new { action = "click", x = 100, y = 200 },
+                new { action = "type", text = "Journey" },
+                new { action = "hotkey", keys = new[] { "ctrl", "s" } },
+                new { action = "wait", ms = 10 },
+                new { action = "screenshot" },
+            },
+        }));
+    Assert(result.Ok, result.Error?.Code + " " + result.Error?.Message);
+    var data = result.Data!.AsObject();
+    AssertEq(true, data["ok"]!.GetValue<bool>());
+    AssertEq(5, data["completed"]!.GetValue<int>());
+    AssertEq(5, data["total"]!.GetValue<int>());
+    AssertEq(5, data["results"]!.AsArray().Count);
+    // Tartib wahi jo bheji thi, ek hi command mein.
+    AssertEq("mouse.click,keyboard.type,keyboard.hotkey,screenshot",
+        string.Join(",", os.Calls));
+    // Batch screenshot default fast: 960 / quality 55.
+    AssertEq(960, os.LastScreenshotMaxWidth);
+    AssertEq(55, os.LastScreenshotOptions!.Quality);
+});
+
+TestAsync("speed v0.6.4: fast screenshot + region, click move+click ek command", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var fast = await dispatcher.DispatchAsync(CommandObj.Create(
+        "screen.screenshot", new { fast = true }));
+    Assert(fast.Ok);
+    AssertEq(960, os.LastScreenshotMaxWidth);
+    AssertEq(55, os.LastScreenshotOptions!.Quality);
+    var region = await dispatcher.DispatchAsync(CommandObj.Create(
+        "screen.screenshot",
+        new { fast = true, x = 10, y = 20, width = 400, height = 300 }));
+    Assert(region.Ok);
+    AssertEq((10, 20, 400, 300), os.LastScreenshotRegion);
+    // Aam screenshot pehle jaisa 1280/q70.
+    var normal = await dispatcher.DispatchAsync(
+        CommandObj.Create("screen.screenshot"));
+    Assert(normal.Ok);
+    AssertEq(1280, os.LastScreenshotMaxWidth);
+    AssertEq(70, os.LastScreenshotOptions!.Quality);
+    // mouse.click x/y ke saath move+click ek hi command hai
+    // (Windows layer ek hi Send mein move+down+up bhejta hai).
+    var click = await dispatcher.DispatchAsync(CommandObj.Create(
+        "mouse.click", new { x = 500, y = 600 }));
+    Assert(click.Ok);
+    AssertEq("mouse.click", os.Calls[^1]);
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var win = File.ReadAllText(Path.Combine(dir!.FullName, "src",
+        "PcAgent.App", "WindowsOsLayer.cs"));
+    Assert(win.Contains(
+        "Send(MouseAt(cx, cy, MouseMoveFlag), MouseAt(cx, cy, down)"),
+        "click = move+down+up ek Send");
+});
+
+TestAsync("speed v0.6.4: batch har action par Ijazat/policy check", async () =>
+{
+    // Action 2 ki category OFF: pehla chale, doosra rukay, teesra na chale.
+    var settings = new AgentSettings();
+    settings.SetPermission("video_editing", false);
+    var (dispatcher, os, _) = MakeDispatcher(settings: settings);
+    var result = await dispatcher.DispatchAsync(CommandObj.Create(
+        "gui.batch", new
+        {
+            actions = new object[]
+            {
+                new { action = "click", x = 1, y = 2 },
+                new { action = "type", text = "hello",
+                      permissionCategory = "video_editing" },
+                new { action = "click", x = 3, y = 4 },
+            },
+        }));
+    Assert(result.Ok, "partial reply data mein ata hai: " +
+        result.Error?.Code + " " + result.Error?.Message);
+    var data = result.Data!.AsObject();
+    AssertEq(false, data["ok"]!.GetValue<bool>());
+    AssertEq(1, data["completed"]!.GetValue<int>());
+    AssertEq(1, data["failedIndex"]!.GetValue<int>());
+    AssertEq(ErrorCodes.PermissionOff,
+        data["error"]!["code"]!.GetValue<string>());
+    AssertEq("mouse.click", string.Join(",", os.Calls));
+
+    // Custom mana-kaam batch ke andar bhi rukta hai.
+    var settings2 = new AgentSettings();
+    settings2.AddCustomForbidden("Game kholna", "game nahi", "gamekhol");
+    var (dispatcher2, os2, _) = MakeDispatcher(settings: settings2);
+    var result2 = await dispatcher2.DispatchAsync(CommandObj.Create(
+        "gui.batch", new
+        {
+            actions = new object[]
+            {
+                new { action = "click", x = 1, y = 2 },
+                new { action = "type", text = "gamekhol do" },
+            },
+        }));
+    // Custom mana batch-level par pehle hi rok deta hai (koi action
+    // nahi chalta) — per-action check is ke ilawa bhi hai.
+    Assert(!result2.Ok &&
+        result2.Error!.Code == ErrorCodes.PolicyRefused,
+        "custom mana batch se pehle");
+    AssertEq(0, os2.Calls.Count);
+
+    // Ghalat action / hadd se zyada actions saaf mana.
+    var (dispatcher3, _, _) = MakeDispatcher();
+    var bad = await dispatcher3.DispatchAsync(CommandObj.Create(
+        "gui.batch", new
+        {
+            actions = new object[] { new { action = "shell" } },
+        }));
+    AssertEq(false, bad.Data!.AsObject()["ok"]!.GetValue<bool>());
+    var many = await dispatcher3.DispatchAsync(CommandObj.Create(
+        "gui.batch", new
+        {
+            actions = Enumerable.Range(0, 51)
+                .Select(_ => new { action = "wait", ms = 0 })
+                .ToArray(),
+        }));
+    Assert(!many.Ok && many.Error!.Code == ErrorCodes.InvalidCommand,
+        "51 actions mana");
+});
+
+TestAsync("speed v0.6.4: STOP batch ke beech mein baqi rok de", async () =>
+{
+    var (dispatcher, os, stop) = MakeDispatcher();
+    os.OnCall = name => { if (name == "mouse.click") stop.Stop(); };
+    var result = await dispatcher.DispatchAsync(CommandObj.Create(
+        "gui.batch", new
+        {
+            actions = new object[]
+            {
+                new { action = "click", x = 1, y = 2 },
+                new { action = "type", text = "hello" },
+                new { action = "screenshot" },
+            },
+        }));
+    var data = result.Data!.AsObject();
+    AssertEq(false, data["ok"]!.GetValue<bool>());
+    AssertEq(1, data["completed"]!.GetValue<int>());
+    AssertEq(ErrorCodes.Stopped,
+        data["error"]!["code"]!.GetValue<string>());
+    AssertEq("mouse.click", string.Join(",", os.Calls));
+});
+
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)
 {
@@ -4346,6 +4503,7 @@ return failed == 0 ? 0 : 1;
 sealed class FakeOs : IOsLayer
 {
     public List<string> Calls { get; } = new();
+    public Action<string>? OnCall { get; set; }
     public string ScreenshotBase64 { get; set; } = Convert.ToBase64String(new byte[] { 1, 2, 3 });
     private string _clipboard = "";
     // Fake shell must exist on the test OS: /bin/sh on Linux, cmd.exe on
@@ -4356,17 +4514,19 @@ sealed class FakeOs : IOsLayer
             ? ("cmd.exe", new[] { "/c", "echo fake-shell-output" })
             : ("/bin/sh", new[] { "-c", "echo fake-shell-output" }));
 
-    private Task Done(string name) { Calls.Add(name); return Task.CompletedTask; }
-    private Task<T> Done<T>(string name, T value) { Calls.Add(name); return Task.FromResult(value); }
+    private Task Done(string name) { Calls.Add(name); OnCall?.Invoke(name); return Task.CompletedTask; }
+    private Task<T> Done<T>(string name, T value) { Calls.Add(name); OnCall?.Invoke(name); return Task.FromResult(value); }
 
     public ScreenSize GetScreenSize() => new(1920, 1080);
     public int? LastScreenshotMaxWidth { get; private set; }
     public ScreenshotOptions? LastScreenshotOptions { get; private set; }
+    public (int?, int?, int?, int?) LastScreenshotRegion { get; private set; }
     public Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? w, int? h, int? mw,
         ScreenshotOptions? options, CancellationToken ct)
     {
         LastScreenshotMaxWidth = mw;
         LastScreenshotOptions = options;
+        LastScreenshotRegion = (x, y, w, h);
         return Done("screenshot", new ScreenshotResult(
             options?.NormalizedFormat ?? "jpeg", mw ?? 1920, 1080, ScreenshotBase64));
     }

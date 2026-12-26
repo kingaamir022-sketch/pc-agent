@@ -126,6 +126,9 @@ public static class CommandTypes
     public const string KeyboardType = "keyboard.type";
     public const string KeyboardKey = "keyboard.key";
     public const string KeyboardHotkey = "keyboard.hotkey";
+    /// <summary>v0.6.4 speed: kai GUI actions ek hi command mein
+    /// (click/type/hotkey/wait/screenshot), ek hi reply.</summary>
+    public const string GuiBatch = "gui.batch";
     public const string ClipboardGet = "clipboard.get";
     public const string ClipboardSet = "clipboard.set";
     public const string AppOpen = "app.open";
@@ -220,7 +223,8 @@ public static class CommandTypes
     public static readonly IReadOnlySet<string> All = new HashSet<string>
     {
         StatusPing, Screenshot, MouseMove, MouseClick, MouseDrag, MouseScroll,
-        KeyboardType, KeyboardKey, KeyboardHotkey, ClipboardGet, ClipboardSet,
+        KeyboardType, KeyboardKey, KeyboardHotkey, GuiBatch,
+        ClipboardGet, ClipboardSet,
         AppOpen, WindowList, WindowFocus, ProcessList, ProcessKill, ShellRun,
         FileList, FileRead, FileWrite, FileCopy, FileMove, FileMkdir, FileDelete,
         FileZip, FileUnzip, FileSearch, SystemInfo, SystemStartup, SystemServices,

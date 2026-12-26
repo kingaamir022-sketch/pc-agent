@@ -29,15 +29,43 @@ const AUTH_TIMEOUT_MS = 10 * 1000;
 // above the 12 MiB envelope cap that logic.js enforces exactly.
 const MAX_BODY_BYTES = LIMITS.maxMessageBytes + 64 * 1024;
 
-function jsonResponse(status, body, extraHeaders = {}) {
-  return new Response(JSON.stringify(body), {
+function jsonResponse(status, body, extraHeaders = {}, rangeHeader = null) {
+  const bytes = new TextEncoder().encode(JSON.stringify(body));
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Accept-Ranges': 'bytes',
+    ...extraHeaders,
+  };
+  // Bari reply (screenshot result) raste mein kat jaye to controller
+  // Range: bytes=N- se sirf baqi hissa maangta hai; result yahin
+  // rehta hai, dobara command nahi bhejna padta.
+  const range = rangeHeader && /^bytes=(\d+)-(\d*)$/.exec(rangeHeader.trim());
+  if (range && status === 200) {
+    const start = Number.parseInt(range[1], 10);
+    if (start >= bytes.length) {
+      return new Response(null, {
+        status: 416,
+        headers: { ...headers, 'Content-Range': `bytes */${bytes.length}` },
+      });
+    }
+    const end = range[2]
+      ? Math.min(Number.parseInt(range[2], 10), bytes.length - 1)
+      : bytes.length - 1;
+    const slice = bytes.slice(start, end + 1);
+    return new Response(slice, {
+      status: 206,
+      headers: {
+        ...headers,
+        'Content-Range': `bytes ${start}-${end}/${bytes.length}`,
+        'Content-Length': String(slice.length),
+      },
+    });
+  }
+  return new Response(bytes, {
     status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      ...extraHeaders,
-    },
+    headers: { ...headers, 'Content-Length': String(bytes.length) },
   });
 }
 
@@ -186,7 +214,7 @@ export class RelayDO {
     m = /^\/devices\/([^/]+)\/results\/([^/]+)$/.exec(path);
     if (m && method === 'GET') {
       const result = this.core.getResult(decodeURIComponent(m[1]), decodeURIComponent(m[2]));
-      return jsonResponse(200, result);
+      return jsonResponse(200, result, {}, request.headers.get('range'));
     }
 
     // GET /devices/:id/login-status — app login snapshot the device

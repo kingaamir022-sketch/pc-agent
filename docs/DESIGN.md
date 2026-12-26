@@ -362,3 +362,18 @@ aur API rukay (403/429) to github.com release page ke redirect se
 version parh kar installer ka pata ban jata hai — API quota wahan
 nahi lagta. Dono ruk jayen to saaf Roman Urdu paigham: rate-limit
 hai, thodi dair baad dobara koshish karein.
+
+## v0.6.4 — Speed (gui.batch)
+
+User: "buht hi slow kam karta hy, itni dar mein to 5 videos bn jani
+thi" — har GUI qadam alag command + screenshot check tha, har
+round-trip mein waqt lagta tha.
+
+Fix: `gui.batch` ek command mein 1-50 actions (click/type/hotkey/
+wait/screenshot) tartib se, ek hi reply; screenshot `fast` option
+(960/q55) aur region; batch screenshot default fast; controller
+`gui-batch` helper + builders, batch ka aakhri screenshot file mein
+save. mouse.click x/y ke saath pehle se move+click ek command tha,
+pin kar diya. Har action par STOP/policy/Ijazat/custom mana/comment
+policy/voice check barqarar — beech mein STOP dabay to baqi actions
+nahi chalte, partial reply mein completed/total + wajah ati hai.

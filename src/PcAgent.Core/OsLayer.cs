@@ -11,6 +11,10 @@ public sealed record ScreenshotResult(string Format, int Width, int Height, stri
 public sealed record ScreenshotOptions(string Format = "jpeg", int Quality = 70, bool Full = false)
 {
     public const int DefaultMaxWidth = 1280;
+    /// <summary>v0.6.4 fast screenshot: chhoti tasveer, tez reply
+    /// (GUI check ke liye kaafi; detail chahiye to full/maxWidth).</summary>
+    public const int FastMaxWidth = 960;
+    public const int FastQuality = 55;
     public string NormalizedFormat =>
         string.Equals(Format, "png", StringComparison.OrdinalIgnoreCase) ? "png" : "jpeg";
     public int NormalizedQuality => Math.Clamp(Quality, 30, 95);

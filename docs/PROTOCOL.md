@@ -121,13 +121,26 @@ Command types (v1):
   screen:{width,height}} — allowed without OTP session (both origins)
 - `screen.screenshot` params {x?,y?,width?,height?, maxWidth?, format?
   ("jpeg"|"png", default jpeg), quality? (30-95, default 70), full?
-  (true = no downscale)} → {format, width, height, imageBase64}.
+  (true = no downscale), fast?} → {format, width, height, imageBase64}.
   Default maxWidth 1280 unless full or explicit maxWidth.
+  `fast:true` (v0.6.4) = maxWidth 960, quality 55 — chhoti tez tasveer
+  GUI check ke liye; x/y/width/height se sirf region bhi milta hai.
 - `mouse.move` {x,y} ; `mouse.click` {x?,y?,button:"left|right|middle",
-  count:1|2} ; `mouse.drag` {fromX,fromY,toX,toY,durationMs?} ;
-  `mouse.scroll` {x?,y?,deltaY,deltaX?}
+  count:1|2} (x/y ke saath move+click ek hi command) ; `mouse.drag`
+  {fromX,fromY,toX,toY,durationMs?} ; `mouse.scroll` {x?,y?,deltaY,deltaX?}
 - `keyboard.type` {text} (max 10000 chars); `keyboard.key` {key};
   `keyboard.hotkey` {keys:[...]}
+- `gui.batch` (v0.6.4 speed) params {actions:[...], task?, purpose?,
+  permissionCategory?, replyText?} — 1-50 GUI actions ek command mein
+  tartib se, ek hi reply. Action: {action:"click|move|drag|scroll|
+  type|key|hotkey|wait|screenshot", ...us action ke params}
+  (wait {ms}, kul wait max 30000ms; screenshot batch mein default
+  fast). Reply {ok, completed, total, results:[{index,action,ok,
+  data}]}; ek action rukay to baqi nahi chalte aur reply mein
+  {ok:false, completed, total, failedIndex, error:{code,message},
+  results} ata hai. Har action se pehle STOP + policy + custom
+  mana/ijazat + category Ijazat + comment policy + voice check
+  dobara hota hai — batch koi gate bypass nahi karta.
 - `clipboard.get` → {text}; `clipboard.set` {text}
 - `app.open` {target, args?} target = exe path, app name, file path or URL;
   friendly names (CapCut, Chrome, Edge, Notepad, ...) resolve via known

@@ -877,6 +877,12 @@ def classify_permission(command_type, params=None, task_text=None):
         # Shell sab se taqatwar rasta: pehchan na ho to pc_settings,
         # taake woh OFF ho to andha shell bhi band rahe.
         return "pc_settings"
+    if ctype == "gui.batch":
+        # Batch-level category purpose se; har action agent batch
+        # ke andar alag check karta hai.
+        if params.get("replyText") or params.get("commentReply"):
+            return "comment_reply"
+        return purpose_category
     if ctype.startswith(("mouse.", "keyboard.", "clipboard.")):
         if params.get("replyText") or params.get("commentReply"):
             return "comment_reply"

@@ -248,3 +248,34 @@ test('login routes: login-status forwarded, old OTP routes 410', async () => {
     assert.ok(err.message.includes('login'), err.message);
   }
 });
+
+test('result download Range se resume hota hai (206/416)', async () => {
+  const { relay } = makeRelay();
+  await relay.init();
+  const created = relay.core.createPairing();
+  relay.core.claimPairing(
+    { code: created.code, deviceId: DEVICE_ID, deviceName: 'Aamir-PC' },
+    new FakeSocket());
+  relay.core.postCommand(DEVICE_ID, commandEnvelope('cmd-range'));
+  relay.core.handleDeviceMessage(DEVICE_ID,
+    JSON.stringify({ type: 'result', envelope: resultEnvelope('cmd-range') }));
+
+  const full = await relay.fetch(req(`/devices/${DEVICE_ID}/results/cmd-range`));
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get('accept-ranges'), 'bytes');
+  const fullText = await full.text();
+  assert.equal(Number(full.headers.get('content-length')),
+    new TextEncoder().encode(fullText).length);
+
+  const cut = 40;
+  const part = await relay.fetch(req(`/devices/${DEVICE_ID}/results/cmd-range`,
+    { headers: { range: `bytes=${cut}-` } }));
+  assert.equal(part.status, 206);
+  assert.match(part.headers.get('content-range'),
+    new RegExp(`^bytes ${cut}-\\d+/${fullText.length}$`));
+  assert.equal(fullText.slice(0, cut) + await part.text(), fullText);
+
+  const beyond = await relay.fetch(req(`/devices/${DEVICE_ID}/results/cmd-range`,
+    { headers: { range: `bytes=${fullText.length + 10}-` } }));
+  assert.equal(beyond.status, 416);
+});

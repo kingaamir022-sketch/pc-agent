@@ -972,16 +972,25 @@ public sealed class CommandDispatcher
                 if (format is not ("jpeg" or "jpg" or "png"))
                     throw Invalid("format must be jpeg|png");
                 bool full = OptBool(p, "full") ?? false;
+                // v0.6.4 fast: chhoti tez tasveer (960/q55) GUI check
+                // ke liye; region x/y/width/height pehle se hai.
+                bool fast = (OptBool(p, "fast") ?? false) && !full;
                 var shotOptions = new ScreenshotOptions(
                     format == "jpg" ? "jpeg" : format,
-                    OptInt(p, "quality") ?? 70, full);
+                    OptInt(p, "quality") ??
+                        (fast ? ScreenshotOptions.FastQuality : 70), full);
                 int? maxWidth = OptInt(p, "maxWidth")
-                    ?? (full ? null : ScreenshotOptions.DefaultMaxWidth);
+                    ?? (full ? null : fast
+                        ? ScreenshotOptions.FastMaxWidth
+                        : ScreenshotOptions.DefaultMaxWidth);
                 return await os.ScreenshotAsync(
                     OptInt(p, "x"), OptInt(p, "y"), OptInt(p, "width"),
                     OptInt(p, "height"), maxWidth, shotOptions, ct)
                     .ConfigureAwait(false);
             }
+            case CommandTypes.GuiBatch:
+                return await ExecuteGuiBatchAsync(cmd, timeoutMs, ct)
+                    .ConfigureAwait(false);
             case CommandTypes.MouseMove:
                 await os.MouseMoveAsync(ReqInt(p, "x"), ReqInt(p, "y"), ct).ConfigureAwait(false);
                 return new { moved = true };
@@ -1719,6 +1728,221 @@ public sealed class CommandDispatcher
             });
         }
         return paths;
+    }
+
+    // ---- v0.6.4 speed: gui.batch ----
+    // Ek command mein kai GUI actions tartib se, ek hi reply. Har
+    // action se pehle STOP + policy + custom mana/ijazat + category
+    // Ijazat + comment policy + voice/sensitive check dobara hota
+    // hai — batch koi gate bypass nahi karta. Ek action rukay to
+    // baqi nahi chalte; reply mein completed/total + wajah + har
+    // action ka result (screenshot samet) ek saath ata hai.
+    public const int GuiBatchMaxActions = 50;
+    public const int GuiBatchMaxWaitMs = 30000;
+
+    private static readonly Dictionary<string, string> GuiActionTypes =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["click"] = CommandTypes.MouseClick,
+            ["mouse.click"] = CommandTypes.MouseClick,
+            ["move"] = CommandTypes.MouseMove,
+            ["mouse.move"] = CommandTypes.MouseMove,
+            ["drag"] = CommandTypes.MouseDrag,
+            ["mouse.drag"] = CommandTypes.MouseDrag,
+            ["scroll"] = CommandTypes.MouseScroll,
+            ["mouse.scroll"] = CommandTypes.MouseScroll,
+            ["type"] = CommandTypes.KeyboardType,
+            ["keyboard.type"] = CommandTypes.KeyboardType,
+            ["key"] = CommandTypes.KeyboardKey,
+            ["keyboard.key"] = CommandTypes.KeyboardKey,
+            ["hotkey"] = CommandTypes.KeyboardHotkey,
+            ["keyboard.hotkey"] = CommandTypes.KeyboardHotkey,
+            ["screenshot"] = CommandTypes.Screenshot,
+            ["screen.screenshot"] = CommandTypes.Screenshot,
+            ["wait"] = "wait",
+        };
+
+    private async Task<object> ExecuteGuiBatchAsync(CommandObj cmd,
+        int timeoutMs, CancellationToken ct)
+    {
+        var p = cmd.Params;
+        var actionsEl = Prop(p, "actions") ??
+            throw Invalid("gui.batch needs params.actions array");
+        if (actionsEl.ValueKind != JsonValueKind.Array)
+            throw Invalid("actions must be an array");
+        var actions = actionsEl.EnumerateArray().ToList();
+        if (actions.Count is 0 or > GuiBatchMaxActions)
+            throw Invalid(
+                $"actions must have 1-{GuiBatchMaxActions} entries");
+
+        var results = new List<object>();
+        int totalWaitMs = 0;
+        string? boundTaskTitle = OptString(p, "taskId") is { } tid
+            ? _opt.Tasks.Get(tid)?.Title : null;
+
+        object Partial(int failedIndex, string code, string message) => new
+        {
+            ok = false,
+            completed = results.Count,
+            total = actions.Count,
+            failedIndex,
+            error = new { code, message },
+            results,
+        };
+
+        for (int i = 0; i < actions.Count; i++)
+        {
+            var el = actions[i];
+            if (el.ValueKind != JsonValueKind.Object)
+                return Partial(i, ErrorCodes.InvalidCommand,
+                    $"actions[{i}] must be an object");
+            var name = OptString(el, "action") ?? OptString(el, "type");
+            if (name is null ||
+                !GuiActionTypes.TryGetValue(name.Trim(), out var actionType))
+                return Partial(i, ErrorCodes.InvalidCommand,
+                    $"actions[{i}] action maloom nahi: {name ?? "(khali)"}. " +
+                    "click/move/drag/scroll/type/key/hotkey/wait/" +
+                    "screenshot mein se ek dein.");
+
+            // STOP har action se pehle: beech mein STOP dabay to
+            // baqi actions nahi chalte.
+            if (_opt.Stop.IsStopped)
+            {
+                _opt.Tasks.PauseActive("emergency_stop");
+                _opt.Session.Revoke();
+                return Partial(i, ErrorCodes.Stopped,
+                    "Agent STOP mode mein hai. PC par app se dobara ON " +
+                    "karein. (Emergency stop is active.)");
+            }
+
+            if (actionType == "wait")
+            {
+                int ms = Math.Clamp(OptInt(el, "ms") ??
+                    OptInt(el, "waitMs") ?? 0, 0, 10000);
+                totalWaitMs += ms;
+                if (totalWaitMs > GuiBatchMaxWaitMs)
+                    return Partial(i, ErrorCodes.InvalidCommand,
+                        $"batch ka kul wait {GuiBatchMaxWaitMs} ms se zyada hai");
+                if (ms > 0) await Task.Delay(ms, ct).ConfigureAwait(false);
+                results.Add(new { index = i, action = name, ok = true,
+                    data = new { waitedMs = ms } });
+                continue;
+            }
+
+            // Synthetic command: action ke params + batch-level
+            // task/purpose/category/replyText (action wala jeetay).
+            var merged = new Dictionary<string, JsonElement>();
+            foreach (var key in new[] { "task", "purpose", "taskKind",
+                         "permissionCategory", "replyText",
+                         "commentReply", "taskId" })
+                if (Prop(p, key) is { } batchVal)
+                    merged[key] = batchVal.Clone();
+            foreach (var prop in el.EnumerateObject())
+                if (prop.Name is not ("action" or "type"))
+                    merged[prop.Name] = prop.Value.Clone();
+            // Screenshot batch mein default fast (960/q55), jab tak
+            // action khud maxWidth/quality/full na de.
+            if (actionType == CommandTypes.Screenshot &&
+                !merged.ContainsKey("fast") &&
+                !merged.ContainsKey("maxWidth") &&
+                !merged.ContainsKey("full"))
+                merged["fast"] = JsonDocument.Parse("true")
+                    .RootElement.Clone();
+            var actionParams = JsonSerializer.SerializeToElement(
+                merged, JsonUtil.Options);
+            var synthetic = new CommandObj
+            {
+                Id = cmd.Id + ":" + i,
+                Type = actionType,
+                Params = actionParams,
+                Approved = cmd.Approved,
+                Origin = cmd.Origin,
+                TimeoutMs = cmd.TimeoutMs,
+            };
+
+            // Har action par wahi gates jo akeli command par hain.
+            var policy = PolicyGuard.Evaluate(synthetic);
+            if (!policy.Allowed)
+                return Partial(i, ErrorCodes.PolicyRefused,
+                    policy.Message!);
+            var settingsNow = _opt.Settings();
+            var texts = PolicyGuard.ExtractTextFields(actionParams)
+                .Append(boundTaskTitle ?? "").ToList();
+            foreach (var text in texts)
+            {
+                var forbiddenHit = settingsNow.MatchCustomForbidden(text);
+                if (forbiddenHit is not null)
+                    return Partial(i, ErrorCodes.PolicyRefused,
+                        $"Yeh kaam aap ne khud mana kiya hua hai: " +
+                        $"\"{forbiddenHit.Label}\". Ijazat page se badal " +
+                        "sakte hain.");
+                var customHit = settingsNow.MatchCustomPermission(text);
+                if (customHit is not null && !customHit.Enabled)
+                    return Partial(i, ErrorCodes.PermissionOff,
+                        $"Yeh kaam abhi band hai: \"{customHit.Label}\" " +
+                        "ki ijazat Ijazat page par OFF hai.");
+            }
+            string? commentReplyText = null;
+            var categoryId = PermissionClassifier.CategoryFor(
+                synthetic, boundTaskTitle);
+            if (categoryId is not null)
+            {
+                var category = PermissionCatalog.Find(categoryId)!;
+                if (!settingsNow.IsPermissionEnabled(categoryId))
+                    return Partial(i, ErrorCodes.PermissionOff,
+                        PermissionClassifier.RefusalMessage(category));
+                if (categoryId == PermissionCatalog.CommentReply)
+                {
+                    commentReplyText =
+                        OptString(actionParams, "replyText") ??
+                        OptString(actionParams, "commentReply") ??
+                        (actionType == CommandTypes.KeyboardType
+                            ? OptString(actionParams, "text") : null);
+                    if (!string.IsNullOrWhiteSpace(commentReplyText))
+                    {
+                        var decision =
+                            _opt.CommentGuard.Check(commentReplyText);
+                        if (!decision.Allowed)
+                            return Partial(i, ErrorCodes.PolicyRefused,
+                                decision.Message!);
+                    }
+                }
+            }
+            if (CommandOrigins.Parse(cmd.Origin) == CommandOrigin.Voice)
+            {
+                var voiceCategory =
+                    OriginGate.VoiceRefusalCategory(synthetic);
+                if (voiceCategory is not null)
+                    return Partial(i, ErrorCodes.VoiceRefused,
+                        OriginGate.VoiceRefusalMessage(voiceCategory));
+            }
+            if (SensitiveGate.IsSensitive(synthetic, out var sensReason))
+                return Partial(i, ErrorCodes.ApprovalRequired,
+                    "Yeh sensitive kaam hai (" + sensReason +
+                    "), batch mein nahi hota; alag command + approval " +
+                    "chahiye.");
+
+            object? data;
+            try
+            {
+                data = await ExecuteAsync(synthetic, timeoutMs, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (AgentException ex)
+            {
+                return Partial(i, ex.Code, ex.Message);
+            }
+            if (!string.IsNullOrWhiteSpace(commentReplyText))
+                _opt.CommentGuard.Record(commentReplyText);
+            results.Add(new { index = i, action = name, ok = true, data });
+        }
+        return new
+        {
+            ok = true,
+            completed = results.Count,
+            total = actions.Count,
+            results,
+        };
     }
 
     // ---- param helpers (validation) ----

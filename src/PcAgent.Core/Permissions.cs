@@ -390,6 +390,14 @@ public static class PermissionClassifier
                 // to andha shell bhi band rahe.
                 return PermissionCatalog.PcSettings;
             }
+            case CommandTypes.GuiBatch:
+                // Batch-level category purpose se; har action ki
+                // category dispatcher batch ke andar alag check
+                // karta hai (ek action OFF category ka ho to wahi
+                // rukta hai, pehle wale ho chuke hote hain).
+                if (ParamText(p, "replyText", "commentReply") is not null)
+                    return PermissionCatalog.CommentReply;
+                return purposeCategory;
             case CommandTypes.MouseMove:
             case CommandTypes.MouseClick:
             case CommandTypes.MouseDrag:

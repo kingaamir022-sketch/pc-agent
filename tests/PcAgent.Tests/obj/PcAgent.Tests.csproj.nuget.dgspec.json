@@ -5,7 +5,7 @@
   },
   "projects": {
     "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj": {
-      "version": "0.6.3",
+      "version": "0.6.4",
       "restore": {
         "projectUniqueName": "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj",
         "projectName": "PcAgent.Core",
@@ -63,7 +63,7 @@
       }
     },
     "/home/hatch/workspace/pc-agent/tests/PcAgent.Tests/PcAgent.Tests.csproj": {
-      "version": "0.6.3",
+      "version": "0.6.4",
       "restore": {
         "projectUniqueName": "/home/hatch/workspace/pc-agent/tests/PcAgent.Tests/PcAgent.Tests.csproj",
         "projectName": "PcAgent.Tests",
