@@ -353,3 +353,12 @@ pohanchta hai; khamosh socket online nahi dikhta; doosri copy jagah
 le (4000) to 20s ruk kar takrao band; screenshot cap 500 KiB;
 controller command se pehle online honay ka intezar karta hai aur
 duplicate par result poll karta hai.
+
+## v0.6.3 — Update check 403
+
+GitHub API 403 (rate-limit) par update check fail ho jata tha. Ab
+check aur download dono par sahi User-Agent + Accept headers hain,
+aur API rukay (403/429) to github.com release page ke redirect se
+version parh kar installer ka pata ban jata hai — API quota wahan
+nahi lagta. Dono ruk jayen to saaf Roman Urdu paigham: rate-limit
+hai, thodi dair baad dobara koshish karein.

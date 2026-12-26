@@ -69,26 +69,45 @@ public sealed class UpdateChecker
     public const string Repo = "kingaamir022-sketch/pc-agent";
     public static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(15);
 
+    // GitHub API bina User-Agent ke 403 deta hai, aur bina token ke
+    // rate-limit (403/429) bhi aam hai — dono par sahi headers lazmi
+    // hain, phir bhi rukay to release page wala fallback chalta hai.
+    public static string UserAgentValue => "PcAgent/" + AppVersion.Current;
+    public const string ApiAccept = "application/vnd.github+json";
+    public const string ApiVersion = "2022-11-28";
+    public const string DownloadAccept = "application/octet-stream";
+
     /// <summary>Returns (HTTP status, body). Status 0 = network failure.</summary>
     private readonly Func<CancellationToken, Task<(int Status, string Body)>> _fetch;
+    /// <summary>Fallback: (status, Location header). Status 0 = network fail.</summary>
+    private readonly Func<CancellationToken, Task<(int Status, string Location)>> _fallback;
     private readonly Func<DateTimeOffset> _clock;
     private UpdateCheckResult? _cache;
 
     public UpdateChecker(
         Func<CancellationToken, Task<(int, string)>>? fetch = null,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        Func<CancellationToken, Task<(int, string)>>? fallback = null)
     {
         _fetch = fetch ?? DefaultFetchAsync;
+        _fallback = fallback ?? DefaultFallbackAsync;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+    }
+
+    private static HttpClient NewHttp()
+    {
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgentValue);
+        http.DefaultRequestHeaders.Accept.ParseAdd(ApiAccept);
+        http.DefaultRequestHeaders.Add("X-GitHub-Api-Version", ApiVersion);
+        return http;
     }
 
     private static async Task<(int, string)> DefaultFetchAsync(CancellationToken ct)
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("PcAgent/" + AppVersion.Current);
-            http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            using var http = NewHttp();
             using var resp = await http.GetAsync(
                 $"https://api.github.com/repos/{Repo}/releases/latest", ct).ConfigureAwait(false);
             var bytes = await resp.Content
@@ -104,6 +123,67 @@ public sealed class UpdateChecker
         }
     }
 
+    /// <summary>
+    /// API ruk jaye (403/429 rate-limit) to github.com ka release page:
+    /// /releases/latest seedha /releases/tag/vX.Y.Z par redirect karta
+    /// hai — wahan se version parh kar installer ka pata ban jata hai.
+    /// API quota is par nahi lagta.
+    /// </summary>
+    private static async Task<(int, string)> DefaultFallbackAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgentValue);
+            http.DefaultRequestHeaders.Accept.ParseAdd("text/html");
+            using var resp = await http.GetAsync(
+                $"https://github.com/{Repo}/releases/latest", ct).ConfigureAwait(false);
+            return ((int)resp.StatusCode,
+                resp.Headers.Location?.ToString() ?? "");
+        }
+        catch
+        {
+            return (0, "");
+        }
+    }
+
+    /// <summary>Release page ke redirect se version, warna null.</summary>
+    public static string? VersionFromReleaseLocation(string? location)
+    {
+        if (string.IsNullOrWhiteSpace(location)) return null;
+        const string marker = "/releases/tag/";
+        int at = location.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return null;
+        var tag = location[(at + marker.Length)..]
+            .Split('/', '?', '#')[0];
+        tag = Uri.UnescapeDataString(tag).Trim().TrimStart('v', 'V');
+        return SemVer.TryParse(tag, out _) ? tag : null;
+    }
+
+    public static string InstallerUrlFor(string version) =>
+        $"https://github.com/{Repo}/releases/download/v{version}/PC-Agent-{version}-Setup.exe";
+
+    private async Task<UpdateCheckResult?> FallbackAsync(
+        string current, DateTimeOffset now, CancellationToken ct)
+    {
+        try
+        {
+            var (_, location) = await _fallback(ct).ConfigureAwait(false);
+            var latest = VersionFromReleaseLocation(location);
+            if (latest is null) return null;
+            return SemVer.Compare(latest, current) > 0
+                ? new UpdateCheckResult(UpdateState.UpdateAvailable, current, latest,
+                    InstallerUrlFor(latest), $"PC-Agent-{latest}-Setup.exe",
+                    $"Naya version {latest} available hai.", now, false)
+                : new UpdateCheckResult(UpdateState.UpToDate, current, latest,
+                    InstallerUrlFor(latest), $"PC-Agent-{latest}-Setup.exe",
+                    "Aap ke paas sab se naya version hai.", now, false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return null; }
+    }
+
     public async Task<UpdateCheckResult> CheckAsync(string currentVersion,
         bool forceFresh = false, CancellationToken ct = default)
     {
@@ -115,16 +195,34 @@ public sealed class UpdateChecker
         try
         {
             var (status, body) = await _fetch(ct).ConfigureAwait(false);
-            result = status switch
+            // 403/429 = GitHub rate-limit (bina token hadd chhoti hai):
+            // release page se version parho, woh bhi na chale to saaf
+            // batao ke thodi dair baad dobara koshish karein.
+            if (status is 403 or 429)
             {
-                200 => ParseRelease(currentVersion, body, now),
-                404 => Failed(currentVersion, now,
-                    "Abhi koi release publish nahi hui (GitHub 404). No release published yet."),
-                0 => Failed(currentVersion, now,
-                    "Internet nahi mila, update check nahi ho saka. Offline — could not check."),
-                _ => Failed(currentVersion, now,
-                    $"Update check fail hua (GitHub HTTP {status})."),
-            };
+                result = await FallbackAsync(currentVersion, now, ct)
+                    .ConfigureAwait(false)
+                    ?? Failed(currentVersion, now,
+                        "GitHub ne abhi update check rok diya hai " +
+                        "(rate-limit). Thodi dair baad dobara " +
+                        "koshish karein.");
+            }
+            else
+            {
+                result = status switch
+                {
+                    200 => ParseRelease(currentVersion, body, now),
+                    404 => Failed(currentVersion, now,
+                        "Abhi koi release publish nahi hui (GitHub 404). No release published yet."),
+                    0 => Failed(currentVersion, now,
+                        "Internet nahi mila, update check nahi ho saka. Offline — could not check."),
+                    _ => await FallbackAsync(currentVersion, now, ct)
+                            .ConfigureAwait(false)
+                        ?? Failed(currentVersion, now,
+                            $"Update check fail hua (GitHub HTTP {status}). " +
+                            "Thodi dair baad dobara koshish karein."),
+                };
+            }
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)

@@ -807,8 +807,12 @@ public sealed class AgentHost : IDisposable
             ".exe");
         using var http = new HttpClient
             { Timeout = TimeSpan.FromMinutes(10) };
+        // GitHub bina User-Agent ke 403 deta hai — download par bhi
+        // wahi sahi headers jo update check par hain.
         http.DefaultRequestHeaders.UserAgent.ParseAdd(
-            "PcAgent/" + AppVersion.Current);
+            UpdateChecker.UserAgentValue);
+        http.DefaultRequestHeaders.Accept.ParseAdd(
+            UpdateChecker.DownloadAccept);
         using var resp = await http.GetAsync(uri,
             HttpCompletionOption.ResponseHeadersRead);
         resp.EnsureSuccessStatusCode();

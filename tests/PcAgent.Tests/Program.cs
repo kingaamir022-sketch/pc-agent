@@ -792,9 +792,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.6.2)", () =>
+Test("version: assembly version comes from /VERSION (0.6.3)", () =>
 {
-    AssertEq("0.6.2", AppVersion.Current);
+    AssertEq("0.6.3", AppVersion.Current);
 });
 
 
@@ -4254,6 +4254,73 @@ Test("rabta v0.6.2: pong deadline, ack-resend, replaced par rukna", () =>
            controller.Contains("duplicate_command") &&
            controller.Contains("retries=1"),
         "controller online intezar + duplicate poll");
+});
+
+// ---------- v0.6.3 update check 403 ----------
+TestAsync("update v0.6.3: 403/429 par release page fallback, headers pin", async () =>
+{
+    // Headers: GitHub bina User-Agent ke 403 deta hai.
+    Assert(UpdateChecker.UserAgentValue.StartsWith("PcAgent/"),
+        "User-Agent PcAgent/version");
+    AssertEq("application/vnd.github+json", UpdateChecker.ApiAccept);
+    AssertEq("2022-11-28", UpdateChecker.ApiVersion);
+    AssertEq("application/octet-stream", UpdateChecker.DownloadAccept);
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    string Read(params string[] parts) =>
+        File.ReadAllText(Path.Combine(new[] { root }.Concat(parts)
+            .ToArray()));
+    var checker = Read("src", "PcAgent.Core", "UpdateChecker.cs");
+    Assert(checker.Contains("UserAgent.ParseAdd(UserAgentValue)") &&
+           checker.Contains("Accept.ParseAdd(ApiAccept)") &&
+           checker.Contains("X-GitHub-Api-Version"),
+        "check par UA + Accept + api version");
+    var host = Read("src", "PcAgent.App", "AgentHost.cs");
+    Assert(host.Contains("UpdateChecker.UserAgentValue") &&
+           host.Contains("UpdateChecker.DownloadAccept"),
+        "download par bhi wahi headers");
+
+    // Redirect se version parhna.
+    AssertEq("0.6.2", UpdateChecker.VersionFromReleaseLocation(
+        "https://github.com/kingaamir022-sketch/pc-agent/releases/tag/v0.6.2"));
+    Assert(UpdateChecker.VersionFromReleaseLocation(
+        "https://github.com/login") is null, "ghalat jagah null");
+    Assert(UpdateChecker.VersionFromReleaseLocation("") is null,
+        "khali null");
+    AssertEq("https://github.com/kingaamir022-sketch/pc-agent/releases/download/v0.6.2/PC-Agent-0.6.2-Setup.exe",
+        UpdateChecker.InstallerUrlFor("0.6.2"));
+
+    // API 403, fallback chal gaya: update mil gaya.
+    var got = await new UpdateChecker(
+        _ => Task.FromResult((403, "")),
+        fallback: _ => Task.FromResult((302,
+            "https://github.com/kingaamir022-sketch/pc-agent/releases/tag/v0.6.2")))
+        .CheckAsync("0.6.1", forceFresh: true);
+    AssertEq(UpdateState.UpdateAvailable, got.State);
+    AssertEq("0.6.2", got.LatestVersion);
+    Assert(got.InstallerUrl!.EndsWith("PC-Agent-0.6.2-Setup.exe"),
+        "fallback installer pata");
+
+    // 429 aur fallback bhi band: saaf rate-limit paigham.
+    var limited = await new UpdateChecker(
+        _ => Task.FromResult((429, "")),
+        fallback: _ => Task.FromResult((0, "")))
+        .CheckAsync("0.6.1", forceFresh: true);
+    AssertEq(UpdateState.CheckFailed, limited.State);
+    Assert(limited.Message.Contains("rate-limit") &&
+           limited.Message.Contains("dobara koshish"),
+        "rate-limit saaf paigham");
+
+    // Fallback par wahi version: up-to-date, jhoota update nahi.
+    var same = await new UpdateChecker(
+        _ => Task.FromResult((403, "")),
+        fallback: _ => Task.FromResult((302,
+            "https://github.com/kingaamir022-sketch/pc-agent/releases/tag/v0.6.3")))
+        .CheckAsync("0.6.3", forceFresh: true);
+    AssertEq(UpdateState.UpToDate, same.State);
 });
 
 int passed = 0, failed = 0;
