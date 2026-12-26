@@ -154,7 +154,8 @@ def _controller_token() -> str:
 
 
 def http_json(method: str, url: str, body: dict | None = None, *,
-              use_token: bool = False, timeout: float = 30.0):
+              use_token: bool = False, timeout: float = 30.0,
+              retries: int = 4):
     """Returns (status, parsed_json_or_None).  Raises ControllerError on
     connection failure.  HTTP error statuses are returned, not raised, so
     callers can distinguish e.g. 409 device_offline / 202 pending."""
@@ -169,7 +170,7 @@ def http_json(method: str, url: str, body: dict | None = None, *,
     # The egress path occasionally drops a connection without a response;
     # retry idempotent reads and pairing creation a few times.
     last_exc = None
-    for _attempt in range(4):
+    for _attempt in range(max(1, retries)):
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -377,6 +378,33 @@ def _policy_gate(task: str | None, command_type: str, params: dict,
     return EXIT_POLICY
 
 
+
+def _wait_device_online(relay: str, device_id: str, deadline: float,
+                        max_wait: float = 15.0) -> bool:
+    """Device online honay ka thodi der intezar (rabta flap par command
+    zaya na ho). Online ho jaye to True; waqt khatam ho to False —
+    phir bhi command bheja jata hai, relay use queue kar leta hai."""
+    wait_until = min(deadline - 1.0, time.monotonic() + max_wait)
+    while True:
+        try:
+            status, devices = http_json("GET", f"{relay}/devices",
+                                        use_token=True, timeout=10)
+        except ControllerError:
+            return False
+        if status == 200 and isinstance(devices, list):
+            for device in devices:
+                if (isinstance(device, dict)
+                        and device.get("deviceId") == device_id):
+                    if device.get("online"):
+                        return True
+                    break
+            else:
+                return False  # device hi nahi, intezar bekaar
+        if time.monotonic() >= wait_until:
+            return False
+        time.sleep(0.5)
+
+
 def _send_and_wait(args, config: dict, command_type: str, params: dict,
                    direct: tuple[str, int] | None) -> dict:
     """Build envelope, deliver via relay or direct HTTP, return result object."""
@@ -418,25 +446,49 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
             raise ControllerError("agent response did not contain a result envelope")
     else:
         relay = _relay_base(config, getattr(args, "relay", None))
-        # The device socket can flap for a second or two (live finding);
-        # a 409 means NOT delivered, so resending the same envelope is
-        # safe. Retry a few times with short waits before giving up.
+        # Rabta stability (v0.6.2): pehle device ke online honay ka
+        # thodi der intezar karo (socket flap ho raha ho to command
+        # khala mein na jaye), phir bhejo. Relay khud bhi offline
+        # command 60s queue rakhta hai aur reconnect par pohanchata
+        # hai, is liye 202 queued par result poll hota rehta hai.
+        _wait_device_online(relay, device_id, deadline)
         status, response = None, None
-        for wait in (0, 0.5, 1, 2, 3, 5):
-            if wait:
-                if time.monotonic() + wait >= deadline:
-                    break
-                time.sleep(wait)
+        offline_since = None
+        while True:
             remaining = max(1.0, deadline - time.monotonic())
-            status, response = http_json(
-                "POST", f"{relay}/devices/{device_id}/commands",
-                {"envelope": envelope}, use_token=True, timeout=remaining)
+            try:
+                # POST ki andhi retry nahi: jawab kho jaye to wahi
+                # envelope dobara bhejna duplicate_command deta tha
+                # aur asal result kabhi poll hi nahi hota tha.
+                status, response = http_json(
+                    "POST", f"{relay}/devices/{device_id}/commands",
+                    {"envelope": envelope}, use_token=True,
+                    timeout=remaining, retries=1)
+            except ControllerError:
+                # Command shayad relay tak pohanch gaya ho: result
+                # poll karke dekho, foran fail mat karo.
+                status, response = 202, {"commandId": command_id}
+                break
             if status != 409:
                 break
-        if status == 409:
-            raise ControllerError(
-                "device_offline: the PC Agent is not connected. Check the PC "
-                "is on, online, and the app is running.")
+            code = ((response or {}).get("error") or {}).get("code")
+            if code == "duplicate_command":
+                # Pehle wala POST pohanch chuka tha: result poll karo.
+                status, response = 202, {"commandId": command_id}
+                break
+            if code != "device_offline":
+                break
+            # Purana relay offline par 409 deta hai: online honay ka
+            # intezar karke phir bhejo (kul ~25s tak).
+            now = time.monotonic()
+            offline_since = offline_since or now
+            if now - offline_since > 25 or now + 1 >= deadline:
+                raise ControllerError(
+                    "device_offline: the PC Agent is not connected. "
+                    "Check the PC is on, online, and the app is running.")
+            time.sleep(1.0)
+            _wait_device_online(relay, device_id, deadline,
+                                max_wait=5.0)
         if isinstance(response, dict) and isinstance(response.get("envelope"), dict):
             result_envelope = response["envelope"]
         elif status in (200, 201, 202) and isinstance(response, dict):

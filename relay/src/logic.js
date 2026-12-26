@@ -34,6 +34,14 @@ export const LIMITS = Object.freeze({
   maxResultsPerDevice: 100,
   resultRetentionMs: 10 * 60 * 1000,
   commandWaitMs: 25 * 1000,
+  // Rabta stability (v0.6.2): device pal bhar offline ho to command
+  // phenka nahi jata — itni der queue mein rehta hai aur reconnect
+  // par pohanch jata hai. Envelope ki replay hadd 120s hai, is liye
+  // queue us se chhoti rakhi hai.
+  offlineQueueMs: 60 * 1000,
+  // App har 5s ping bhejti hai; itni der koi message na aye to
+  // socket mara hua (half-open) samjho, online mat dikhao.
+  socketStaleMs: 25 * 1000,
   // Housekeeping: pairing records are kept a while after they finish so the
   // controller can still poll their final status, then pruned.
   pairingRecordRetentionMs: 24 * 60 * 60 * 1000,
@@ -562,6 +570,24 @@ export class RelayCore {
     this.sockets.set(deviceId, socket);
     const device = this.devices[deviceId];
     if (device) device.lastSeenAt = this.now();
+    // Offline queue mein pare commands ab pohancha do (tartib se).
+    // Jo pehle pohanch chuka tha woh dobara nahi jata: agent ki
+    // replay hifazat use rad kar deti aur result bhi na milta —
+    // result kho jaye to app khud ack na milne par dobara bhejti hai.
+    const pendingForDevice = this.pending[deviceId] ?? {};
+    const queued = Object.values(pendingForDevice)
+      .filter((entry) => !entry.delivered)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    for (const entry of queued) {
+      if (this.now() - entry.createdAt >= this.limits.offlineQueueMs) continue;
+      try {
+        socket.send(JSON.stringify({ type: 'command', envelope: entry.envelope }));
+        entry.delivered = true;
+      } catch {
+        this.detachSocket(deviceId, socket);
+        break;
+      }
+    }
   }
 
   detachSocket(deviceId, socket) {
@@ -574,6 +600,18 @@ export class RelayCore {
     // readyState: 1 = OPEN (WebSocket spec). Undefined in simple fakes = open.
     if (socket.readyState !== undefined && socket.readyState !== 1) {
       this.sockets.delete(deviceId);
+      return null;
+    }
+    // Half-open socket: kagaz par open, asal mein mara hua (NAT/DO
+    // restart/sleep). App har 5s ping bhejti hai, is liye 25s khamoshi
+    // ka matlab rabta khatam — online dikhana jhoot hoga aur command
+    // khala mein chala jayega. Band karke offline mano; command
+    // queue mein rahega aur reconnect par pohanch jayega.
+    const device = this.devices[deviceId];
+    if (device?.lastSeenAt &&
+        this.now() - device.lastSeenAt > this.limits.socketStaleMs) {
+      this.sockets.delete(deviceId);
+      try { socket.close(4000, 'stale connection'); } catch { /* gone */ }
       return null;
     }
     return socket;
@@ -591,9 +629,12 @@ export class RelayCore {
   // -- commands / results ---------------------------------------------------
 
   /**
-   * Controller posts a command envelope. Offline devices are rejected
-   * (409 device_offline) rather than queued — per spec. Online: the
-   * envelope is recorded as pending and pushed over the device socket.
+   * Controller posts a command envelope. Online: recorded as pending
+   * and pushed over the device socket. Offline (v0.6.2): the command
+   * is QUEUED for up to offlineQueueMs and delivered the moment the
+   * device reconnects — a socket that flaps for a few seconds no
+   * longer fails every other command with device_offline. The
+   * controller polls for the result either way.
    */
   postCommand(deviceId, envelope) {
     this.prune();
@@ -602,10 +643,6 @@ export class RelayCore {
     this.#rateCheck(`commands:${deviceId}`, this.limits.commandsPerMinutePerDevice, 'commands');
     this.#validateEnvelope(envelope, 'command', deviceId);
 
-    const socket = this.#liveSocket(deviceId);
-    if (!socket) {
-      throw new RelayError(409, 'device_offline', 'Device is offline. The PC and agent app must be on and connected.');
-    }
     const pendingForDevice = (this.pending[deviceId] ??= {});
     if (pendingForDevice[envelope.id] || this.results[deviceId]?.[envelope.id]) {
       throw new RelayError(409, 'duplicate_command', 'A command with this id already exists.');
@@ -613,19 +650,27 @@ export class RelayCore {
     if (Object.keys(pendingForDevice).length >= this.limits.maxPendingPerDevice) {
       throw new RelayError(429, 'queue_full', `Device already has ${this.limits.maxPendingPerDevice} pending commands.`);
     }
-    pendingForDevice[envelope.id] = {
+    const entry = {
       commandId: envelope.id,
       envelope,
       createdAt: this.now(),
+      delivered: false,
     };
+    pendingForDevice[envelope.id] = entry;
+    const socket = this.#liveSocket(deviceId);
+    if (!socket) {
+      return { commandId: envelope.id, queued: true };
+    }
     try {
       socket.send(JSON.stringify({ type: 'command', envelope }));
+      entry.delivered = true;
     } catch {
-      delete pendingForDevice[envelope.id];
+      // Bhejte hue rabta toota: command queue mein rehne do,
+      // reconnect par pohanch jayega (phenka nahi).
       this.detachSocket(deviceId, socket);
-      throw new RelayError(409, 'device_offline', 'Device connection dropped while sending.');
+      return { commandId: envelope.id, queued: true };
     }
-    return { commandId: envelope.id };
+    return { commandId: envelope.id, queued: false };
   }
 
   /**
@@ -701,7 +746,10 @@ export class RelayCore {
 
     switch (msg.type) {
       case 'ping':
-        return { type: 'ping' };
+        // Pong lazmi hai (v0.6.2): pehle relay jawab hi nahi deta
+        // tha, is liye app ko pata hi nahi chalta tha ke rabta mar
+        // gaya hai — woh online samajhti rehti, relay offline.
+        return { type: 'ping', reply: { type: 'pong' } };
 
       case 'result': {
         this.#validateEnvelope(msg.envelope, 'result', deviceId);
@@ -725,7 +773,11 @@ export class RelayCore {
           this.waiters.delete(key);
           for (const resolve of resolvers) resolve(msg.envelope);
         }
-        return { type: 'result', commandId };
+        // Ack (v0.6.2): app result ko tab tak sambhalti hai jab tak
+        // ack na mile; rabta beech mein toote to reconnect par
+        // dobara bhej deti hai — screenshot jaisi bari reply bhi
+        // flap mein zaya nahi hoti.
+        return { type: 'result', commandId, reply: { type: 'result_ack', commandId } };
       }
 
       case 'hello': {
@@ -902,7 +954,13 @@ export class RelayCore {
     }
     for (const [deviceId, pendingForDevice] of Object.entries(this.pending)) {
       for (const [commandId, entry] of Object.entries(pendingForDevice)) {
-        if (t - entry.createdAt >= this.limits.resultRetentionMs) {
+        // Queue mein para (na pohancha) command offlineQueueMs ke
+        // baad khatam: envelope ki replay hadd 120s hai, us ke baad
+        // pohanchana bhi bekaar aur hairan-kun hoga.
+        const expired = entry.delivered
+          ? t - entry.createdAt >= this.limits.resultRetentionMs
+          : t - entry.createdAt >= this.limits.offlineQueueMs;
+        if (expired) {
           delete pendingForDevice[commandId];
           const key = `${deviceId}\n${commandId}`;
           const resolvers = this.waiters.get(key);

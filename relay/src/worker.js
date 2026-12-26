@@ -166,7 +166,7 @@ export class RelayDO {
     if (m && method === 'POST') {
       const deviceId = decodeURIComponent(m[1]);
       const body = await this.readJsonBody(request);
-      const { commandId } = this.core.postCommand(deviceId, body.envelope);
+      const { commandId, queued } = this.core.postCommand(deviceId, body.envelope);
       const configuredWait = Number.parseInt(this.env.COMMAND_WAIT_MS, 10);
       const waitMs = Math.min(
         LIMITS.commandWaitMs,
@@ -176,7 +176,10 @@ export class RelayDO {
       if (envelope) {
         return jsonResponse(200, { commandId, status: 'done', envelope });
       }
-      return jsonResponse(202, { commandId, status: 'pending' });
+      // queued=true: device is waqt offline tha, command queue mein
+      // hai aur reconnect par pohanch jayega (60s hadd) — controller
+      // result poll karta rahe, fail na samjhe.
+      return jsonResponse(202, { commandId, status: 'pending', queued: queued === true });
     }
 
     // GET /devices/:id/results/:commandId
@@ -285,10 +288,14 @@ export class RelayDO {
         }
 
         const outcome = this.core.handleDeviceMessage(deviceId, event.data);
+        if (outcome.reply) {
+          // pong (rabta zinda hai is ka saboot) aur result_ack
+          // (result pohanch gaya, app dobara na bheje).
+          try { server.send(JSON.stringify(outcome.reply)); } catch { /* gone */ }
+        }
         if (outcome.type === 'hello' || outcome.type === 'login_status') {
           await this.persist();
         }
-        // ping/result need no reply (spec defines no pong/ack).
       } catch (err) {
         sendError(err);
         if (!authenticated) {

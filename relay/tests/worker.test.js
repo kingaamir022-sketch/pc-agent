@@ -113,7 +113,8 @@ test('full HTTP flow: claim via core, payload, command 202, result poll, delete'
     method: 'POST', body: { envelope: commandEnvelope('cmd-1') },
   }));
   assert.equal(res.status, 202);
-  assert.deepEqual(await res.json(), { commandId: 'cmd-1', status: 'pending' });
+  assert.deepEqual(await res.json(),
+    { commandId: 'cmd-1', status: 'pending', queued: false });
   assert.equal(socket.lastOfType('command').envelope.id, 'cmd-1');
 
   res = await relay.fetch(req(`/devices/${DEVICE_ID}/results/cmd-1`));
@@ -153,7 +154,7 @@ test('command answered during wait -> 200 done with envelope', async () => {
   assert.equal(body.envelope.id, 'cmd-fast');
 });
 
-test('offline device command -> 409 device_offline over HTTP', async () => {
+test('rabta v0.6.2: offline device command queue -> 202 queued over HTTP', async () => {
   const { relay } = makeRelay();
   await relay.init();
   const created = relay.core.createPairing();
@@ -165,8 +166,10 @@ test('offline device command -> 409 device_offline over HTTP', async () => {
   const res = await relay.fetch(req(`/devices/${DEVICE_ID}/commands`, {
     method: 'POST', body: { envelope: commandEnvelope('cmd-1') },
   }));
-  assert.equal(res.status, 409);
-  assert.equal((await res.json()).error.code, 'device_offline');
+  assert.equal(res.status, 202);
+  const body = await res.json();
+  assert.equal(body.status, 'pending');
+  assert.equal(body.queued, true);
 });
 
 test('unknown routes/devices/results and bad JSON get clean errors', async () => {

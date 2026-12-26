@@ -162,7 +162,10 @@ class TestCareLoginGate(unittest.TestCase):
     def test_care_status_skips_login_check(self):
         captured = {}
 
-        def fake_http(method, url, body=None, use_token=False, timeout=30.0):
+        def fake_http(method, url, body=None, use_token=False,
+                      timeout=30.0, retries=4):
+            if method == "GET":  # online check (v0.6.2)
+                return 200, [{"deviceId": "dev-1", "online": True}]
             captured["envelope_id"] = body["envelope"]["id"]
             return 200, {"envelope": {"id": captured["envelope_id"]}}
 

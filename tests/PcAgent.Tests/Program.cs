@@ -792,9 +792,9 @@ TestAsync("activity log: recent work plain words, newest first", async () =>
     AssertEq(2, log.RecentWork(2).Count);
 });
 
-Test("version: assembly version comes from /VERSION (0.6.1)", () =>
+Test("version: assembly version comes from /VERSION (0.6.2)", () =>
 {
-    AssertEq("0.6.1", AppVersion.Current);
+    AssertEq("0.6.2", AppVersion.Current);
 });
 
 
@@ -3957,7 +3957,7 @@ Test("audit v0.5.3: tray order, save-settings built-only, relay/loopback hadd", 
         "windows shutdown par cancel nahi");
     var relay = Read("src", "PcAgent.App", "RelayClient.cs");
     Assert(relay.Contains("CancelAfter(TimeSpan.FromSeconds(15))") &&
-           relay.Contains("CancelAfter(TimeSpan.FromSeconds(20))") &&
+           relay.Contains("timeoutSec") &&
            relay.Contains("_queuedCommands"),
         "relay connect/send hadd + queue hadd");
     var loopback = Read("src", "PcAgent.App", "LoopbackServer.cs");
@@ -4208,6 +4208,52 @@ Test("dictionary v0.6.1: har list/option tartib mein", () =>
     Assert(payload.IndexOf("Band kaam", StringComparison.Ordinal) <
            payload.IndexOf("Yeh mana", StringComparison.Ordinal),
         "custom mana dictionary tartib");
+});
+
+// ---------- v0.6.2 rabta stability ----------
+Test("rabta v0.6.2: pong deadline, ack-resend, replaced par rukna", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    string Read(params string[] parts) =>
+        File.ReadAllText(Path.Combine(new[] { root }.Concat(parts)
+            .ToArray()));
+    var relay = Read("src", "PcAgent.App", "RelayClient.cs");
+    // Pong na mile to mara rabta khud band + reconnect.
+    Assert(relay.Contains("case \"pong\"") &&
+           relay.Contains("_lastInboundTicks") &&
+           relay.Contains("TimeSpan.FromSeconds(20)") &&
+           relay.Contains("TimeSpan.FromSeconds(5)"),
+        "ping 5s, pong deadline 20s");
+    // Result ack tak sambhala, reconnect par dobara.
+    Assert(relay.Contains("case \"result_ack\"") &&
+           relay.Contains("_unackedResults") &&
+           relay.Contains("ResendUnackedAsync"),
+        "result ack + resend");
+    // Doosri copy jagah le to takrao band, backoff dair chale rabte par.
+    Assert(relay.Contains("closeCode == 4000 ? 20_000") &&
+           relay.Contains("TimeSpan.FromSeconds(60)"),
+        "replaced 20s rukna, backoff reset 60s");
+    // Bari reply ko size ke hisaab se waqt, ping queue mein nahi.
+    Assert(relay.Contains("tryOnly: true") &&
+           relay.Contains("bytes.Length / (64 * 1024) * 2"),
+        "send timeout size se, ping tryOnly");
+    var os = Read("src", "PcAgent.App", "WindowsOsLayer.cs");
+    Assert(os.Contains("500 * 1024"), "screenshot cap 500 KiB");
+    var logic = Read("relay", "src", "logic.js");
+    Assert(logic.Contains("offlineQueueMs") &&
+           logic.Contains("socketStaleMs") &&
+           logic.Contains("reply: { type: 'pong' }") &&
+           logic.Contains("result_ack"),
+        "relay queue + stale + pong + ack");
+    var controller = Read("controller", "pc_agent.py");
+    Assert(controller.Contains("_wait_device_online") &&
+           controller.Contains("duplicate_command") &&
+           controller.Contains("retries=1"),
+        "controller online intezar + duplicate poll");
 });
 
 int passed = 0, failed = 0;

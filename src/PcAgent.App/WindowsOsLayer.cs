@@ -56,7 +56,10 @@ public sealed class WindowsOsLayer : IOsLayer
             // flapped the relay socket live. PNG/full stays available via
             // params, still capped so one result cannot kill the socket.
             bool jpeg = options.NormalizedFormat == "jpeg";
-            long cap = jpeg ? 900 * 1024 : 6 * 1024 * 1024;
+            // 500 KiB cap (v0.6.2): base64+envelope ke baad bhi reply
+            // ~700 KiB rehti hai aur slow uplink par bhi pohanch jati
+            // hai; 900 KiB wali reply flap mein bar bar zaya hoti thi.
+            long cap = jpeg ? 500 * 1024 : 6 * 1024 * 1024;
             int quality = options.NormalizedQuality;
             while (true)
             {

@@ -335,3 +335,21 @@ alerts, approvals, schedules) waqt ki tartib mein hain; ek hi
 waqt walay naam dictionary tartib mein. Sidebar nav kaam ki
 ahmiyat se hai (Home pehle) — jaan boojh kar nahi badli, warna
 roz ka kaam dhoondhna mushkil ho jata.
+
+## v0.6.2 — Rabta stability
+
+Live test (2026-12-25): login/permissions/system.info/folder theek,
+lekin device bar bar offline/online, screenshot 5 koshishon mein
+nahi aya. Wajah: relay ping ka pong jawab hi nahi deta tha, is liye
+mara hua (half-open) rabta app ko online lagta rehta aur relay ko
+offline; offline command phenk diya jata tha; bari reply ki 20s
+send-hadd slow uplink par socket gira deti thi; controller ki POST
+retry duplicate_command ko device_offline samajh leti thi.
+
+Fix: relay pong + result_ack deta hai; app 5s ping, 20s jawab na
+aye to khud reconnect; result ack tak sambhala, reconnect par
+dobara; offline command relay par 60s queue, reconnect par
+pohanchta hai; khamosh socket online nahi dikhta; doosri copy jagah
+le (4000) to 20s ruk kar takrao band; screenshot cap 500 KiB;
+controller command se pehle online honay ka intezar karta hai aur
+duplicate par result poll karta hai.

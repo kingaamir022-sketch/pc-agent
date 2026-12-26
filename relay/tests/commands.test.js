@@ -35,15 +35,50 @@ test('waitForResult times out to null (controller then polls)', async () => {
   assert.equal(core.getResult(DEVICE_ID, 'cmd-slow').status, 'pending');
 });
 
-test('offline device: command rejected 409 device_offline, nothing queued', () => {
+test('rabta v0.6.2: offline command queue mein, reconnect par pohanchta hai', () => {
   const { core } = makeCore();
-  const { socket } = pairDevice(core);
+  const { claimed, socket } = pairDevice(core);
   core.detachSocket(DEVICE_ID, socket);
   assert.equal(core.listDevices()[0].online, false);
-  assertRelayError(assert,
-    () => core.postCommand(DEVICE_ID, commandEnvelope('cmd-1')),
-    'device_offline', 409);
-  assert.equal(core.pendingCount(DEVICE_ID), 0);
+  const out = core.postCommand(DEVICE_ID, commandEnvelope('cmd-1'));
+  assert.deepEqual(out, { commandId: 'cmd-1', queued: true });
+  assert.equal(core.pendingCount(DEVICE_ID), 1);
+  // Reconnect (auth) par queued command foran pohanchta hai.
+  const s2 = new FakeSocket();
+  core.authDevice({ deviceId: DEVICE_ID, deviceToken: claimed.deviceToken }, s2);
+  assert.equal(s2.lastOfType('command').envelope.id, 'cmd-1');
+});
+
+test('rabta v0.6.2: queue hadd (60s) guzar jaye to command khatam', () => {
+  const { core, clock } = makeCore();
+  const { claimed, socket } = pairDevice(core);
+  core.detachSocket(DEVICE_ID, socket);
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-old'));
+  clock.advance(LIMITS.offlineQueueMs + 1000);
+  const s2 = new FakeSocket();
+  core.authDevice({ deviceId: DEVICE_ID, deviceToken: claimed.deviceToken }, s2);
+  assert.equal(s2.lastOfType('command'), undefined);
+  assertRelayError(assert, () => core.getResult(DEVICE_ID, 'cmd-old'),
+    'result_not_found', 404);
+});
+
+test('rabta v0.6.2: khamosh socket online nahi, command queue mein', () => {
+  const { core, clock } = makeCore();
+  pairDevice(core);
+  clock.advance(LIMITS.socketStaleMs + 1000); // ping ana band
+  assert.equal(core.isOnline(DEVICE_ID), false);
+  assert.equal(core.listDevices()[0].online, false);
+  const out = core.postCommand(DEVICE_ID, commandEnvelope('cmd-1'));
+  assert.equal(out.queued, true);
+});
+
+test('rabta v0.6.2: result par ack milta hai', () => {
+  const { core } = makeCore();
+  pairDevice(core);
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-1'));
+  const out = core.handleDeviceMessage(DEVICE_ID,
+    JSON.stringify({ type: 'result', envelope: resultEnvelope('cmd-1') }));
+  assert.deepEqual(out.reply, { type: 'result_ack', commandId: 'cmd-1' });
 });
 
 test('unknown device rejected everywhere', () => {
@@ -144,7 +179,8 @@ test('ping refreshes lastSeen; any message counts as alive', () => {
   pairDevice(core);
   const before = core.listDevices()[0].lastSeenAtMs;
   clock.advance(30_000);
-  assert.deepEqual(core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'ping' })), { type: 'ping' });
+  assert.deepEqual(core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'ping' })),
+    { type: 'ping', reply: { type: 'pong' } });
   assert.equal(core.listDevices()[0].lastSeenAtMs, before + 30_000);
 });
 
@@ -161,14 +197,13 @@ test('delete device: socket closed, registry/pending/results cleared, auth dead'
     'unknown_device', 401);
 });
 
-test('socket send failure during command -> 409 and pending rolled back', () => {
+test('rabta v0.6.2: bhejte hue rabta toote to command queue mein rehta hai', () => {
   const { core } = makeCore();
   const { socket } = pairDevice(core);
   socket.failSend = true;
-  assertRelayError(assert,
-    () => core.postCommand(DEVICE_ID, commandEnvelope('cmd-1')),
-    'device_offline', 409);
-  assert.equal(core.pendingCount(DEVICE_ID), 0);
+  const out = core.postCommand(DEVICE_ID, commandEnvelope('cmd-1'));
+  assert.deepEqual(out, { commandId: 'cmd-1', queued: true });
+  assert.equal(core.pendingCount(DEVICE_ID), 1);
   assert.equal(core.isOnline(DEVICE_ID), false);
 });
 

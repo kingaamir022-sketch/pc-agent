@@ -222,10 +222,11 @@ additionally enforces, and logs every refusal:
     deviceId → controller polls `GET /pairing/:id` → sends payload →
     device replies hello → controller polls `GET /pairing/:id` for hello.)
   - `GET /devices` → [{deviceId, deviceName, online, lastSeenAt}]
-  - `POST /devices/:id/commands` {envelope} → {commandId} (queued if
-    offline? No: if device offline return 409 device_offline; if online,
+  - `POST /devices/:id/commands` {envelope} → {commandId} (online:
     deliver over WS and wait up to 25 s for result, else 202 with
-    commandId for polling)
+    commandId for polling. Offline, v0.6.2: command 60 s queue mein
+    rehta hai, reconnect par pohanchta hai, jawab 202 {queued:true};
+    purana relay 409 device_offline deta tha)
   - `GET /devices/:id/results/:commandId` → {status:"pending|done", envelope?}
   - `POST /devices/:id/otp/request` → emails OTP to the locally-set
     address; {sent, maskedEmail, expiresAt} (never the code);
@@ -242,13 +243,17 @@ additionally enforces, and logs every refusal:
   it DPAPI-protected) — OR `{type:"claim", code, deviceId, deviceName,
   appVersion}` for first pairing. Then messages:
   relay→device `{type:"command", envelope}`, `{type:"pairing_payload",
-  payload}`, `{type:"otp_sent", maskedEmail, expiresAt}`,
+  payload}`, `{type:"pong"}` (ping ka jawab, v0.6.2),
+  `{type:"result_ack", commandId}` (result pohanch gaya),
+  `{type:"otp_sent", maskedEmail, expiresAt}`,
   `{type:"otp_session", session}`, `{type:"otp_error", code, message}`,
   `{type:"otp_session_revoked"}`; device→relay `{type:"result", envelope}`,
   `{type:"hello", envelope, helloSignature}`, `{type:"ping"}` heartbeat,
   `{type:"otp_email_register", email}` (locally-set address only),
   `{type:"otp_request"}`, `{type:"otp_verify", code}` (app UI only),
-  `{type:"otp_session_revoke"}`
+  `{type:"otp_session_revoke"}`; ping har 5 s, 20 s pong/message na
+  aye to app khud reconnect karti hai; result ack milne tak app ke
+  paas rehta hai aur reconnect par dobara jata hai
   every 30 s. Relay caps message size 12 MiB, one socket per device
   (new socket replaces old), command queue per device max 20 pending,
   results kept 10 minutes.
