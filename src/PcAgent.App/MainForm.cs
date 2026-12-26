@@ -1129,8 +1129,11 @@ public sealed class MainForm : Form
             foreach (var x in _host.Shell.ListSchedules().Take(4))
                 rows.Add((x.Title,
                     $"{x.Kind} {x.TimePkt} PKT", "chats"));
+            // ReadTail string[] deta hai; array par .Reverse() naye
+            // compiler mein Span wale void method se bind ho jata hai
+            // (CS1579). AsEnumerable() se LINQ wala Reverse pakka hai.
             foreach (var line in _host.ActivityLog.ReadTail(6)
-                         .Reverse())
+                         .AsEnumerable().Reverse())
             {
                 try
                 {
