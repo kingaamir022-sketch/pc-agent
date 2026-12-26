@@ -2898,11 +2898,11 @@ Test("design v0.6.9: Muse-jaisa halka design pin", () =>
 {
     // Halki cream satah, halka sidebar, gol konay, garam ink,
     // terracotta accent — previews docs/mockups/design-v069/.
-    AssertEq("#FAF9F5", UiLayout.ContentBg);
-    AssertEq("#F0EEE6", UiLayout.SidebarTop);
-    AssertEq("#FFFEFB", UiLayout.CardBg);
-    AssertEq("#1F1E1B", UiLayout.Ink);
-    AssertEq("#C15F3C", UiLayout.Primary);
+    AssertEq("#F6F8FC", UiLayout.ContentBg);
+    AssertEq("#EEF1F8", UiLayout.SidebarTop);
+    AssertEq("#FFFFFF", UiLayout.CardBg);
+    AssertEq("#16213A", UiLayout.Ink);
+    AssertEq("#4F46E5", UiLayout.Primary);
     AssertEq(18, UiLayout.CardRadius);
     AssertEq(18, UiLayout.BubbleRadius);
     Assert(UiLayout.Luminance(UiLayout.SoftSurface) > 0.8,
@@ -3194,8 +3194,17 @@ Test("floating v0.7.1: gol button, panel, halat aur jagah pin", () =>
 
 Test("ui: every section has a drawn vector icon kind (no font glyphs)", () =>
 {
+    // Section id aur icon kind alag ho sakte hain (otp->login,
+    // connectors->plug): har section ka hero/nav icon drawn hai.
     foreach (var sec in UiLayout.Sections)
-        Assert(UiLayout.IconKinds.Contains(sec.Id), sec.Id);
+    {
+        var icon = sec.Id switch
+        {
+            "otp" => "login", "connectors" => "plug",
+            _ => sec.Id,
+        };
+        Assert(UiLayout.IconKinds.Contains(icon), sec.Id);
+    }
     Assert(UiLayout.IconKinds.Contains("stop"));
     AssertEq(UiLayout.IconKinds.Length,
         UiLayout.IconKinds.Distinct().Count());
@@ -5968,6 +5977,57 @@ Test("design v0.9.4: video safai — dohri scaling nahi, composer pin, Today asa
     Assert(main.Contains("RecentWork(14)"), "Today asal naam");
     Assert(!main.Contains("Disk khali"), "tile label kata nahi");
     Assert(!main.Contains("Temperature"), "temp label kata nahi");
+});
+
+Test("design v0.9.5: icons sahi + best indigo colour pin", () =>
+{
+    // Best colour: indigo primary, slate ink, halki thandi satah,
+    // safed card — contrast saaf, text parhna asaan.
+    AssertEq("#4F46E5", UiLayout.Primary);
+    AssertEq("#4338CA", UiLayout.PrimaryDark);
+    AssertEq("#16213A", UiLayout.Ink);
+    Assert(UiLayout.Luminance(UiLayout.Ink) < 0.2, "ink gehra");
+    Assert(UiLayout.Luminance(UiLayout.Muted) < 0.45,
+        "muted parhna asaan");
+    Assert(UiLayout.Luminance(UiLayout.ContentBg) > 0.85);
+    Assert(UiLayout.Luminance(UiLayout.AccentBg) > 0.75,
+        "icon tile halki indigo");
+    // Har icon sahi matlab wala, koi khali gol daira nahi:
+    // login hero/tile key/login, battery, firewall, disk, temp.
+    AssertEq("login", UiLayout.PageHero("otp").Icon);
+    AssertEq("key", UiLayout.LoginTiles
+        .First(x => x.Id == "session").Icon);
+    AssertEq("battery", UiLayout.CareTiles
+        .First(x => x.Id == "battery").Icon);
+    AssertEq("disk", UiLayout.CareTiles
+        .First(x => x.Id == "disk").Icon);
+    AssertEq("temp", UiLayout.CareTiles
+        .First(x => x.Id == "temperature").Icon);
+    AssertEq("firewall", UiLayout.SecurityTiles
+        .First(x => x.Id == "firewall").Icon);
+    foreach (var kind in new[] { "key", "battery", "firewall",
+                 "gauge", "wrench", "rocket", "copy", "video" })
+        Assert(UiLayout.IconKinds.Contains(kind), kind + " icon list");
+    Assert(!UiLayout.IconKinds.Contains("otp"),
+        "otp khali icon khatam");
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var icons = File.ReadAllText(Path.Combine(dir!.FullName,
+        "src", "PcAgent.App", "Icons.cs"));
+    foreach (var kind in UiLayout.IconKinds)
+        Assert(icons.Contains($"case \"{kind}\":"),
+            kind + " icon draw hota hai");
+    // 150% par kuch kata nahi.
+    Assert(UiLayout.FitsWithoutCutoff(1920, 1.5));
+    // Logo pura gol circle, background box nahi (user tasveer).
+    var logoCs = File.ReadAllText(Path.Combine(dir.FullName,
+        "src", "PcAgent.App", "Logo.cs"));
+    Assert(logoCs.Contains("path.AddEllipse(rect)"),
+        "logo gol circle");
+    Assert(!logoCs.Contains("RoundedF(rect"),
+        "logo square background khatam");
 });
 
 int passed = 0, failed = 0;

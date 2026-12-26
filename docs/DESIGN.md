@@ -785,3 +785,21 @@ voice+clips CapCut mein set.
   poora). PlainActivity har command type ka saaf naam.
 - Ghost/scroll: switch par PerformLayout + Invalidate(true),
   page/right/thread scroll par repaint.
+
+## v0.9.5 icons + best colour
+
+- Best colour: logo ke indigo/violet orb se milta professional
+  indigo `#4F46E5` primary, gehra slate ink `#16213A`, halki
+  thandi satah `#F6F8FC`, safed card, halki indigo icon tile
+  `#E6E8FD`, selected/user bubble `#E8EBFA`. Cream/terracotta
+  poori app se khatam (Theme/MainForm/Floating hardcoded rang
+  bhi slate/indigo), contrast zyada, text saaf.
+- Icons: har icon ek style (1.9 stroke, round caps, 20 box),
+  sahi matlab wala — login/code = chabi (key), battery, firewall
+  (eent deewar), disk, temp, gauge (RAM/CPU), wrench (drivers),
+  rocket (startup), copy, video naye; gear daant wala saaf.
+  `otp` khali gol daira khatam. Test pin: IconKinds ka har
+  icon Icons.cs mein draw hota hai.
+- Logo: background box khatam, pura gol circle (bahar
+  transparent), app/tray/floating/taskbar sab jagah gol saaf;
+  Assets PNG/ICO bhi gol transparent dobara banaye.

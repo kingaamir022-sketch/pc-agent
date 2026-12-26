@@ -149,7 +149,7 @@ public static class ChannelRules
     /// ka apna — naam se pakka (wahi naam, wahi rang hamesha).</summary>
     public static readonly string[] AvatarPalette =
     {
-        "#C15F3C", "#2F6F5E", "#3E5C9A", "#7A4E8C",
+        "#4F46E5", "#2F6F5E", "#3E5C9A", "#7A4E8C",
         "#9A6B2F", "#2E7D8C", "#8C3E5A", "#4E7A2F",
     };
 

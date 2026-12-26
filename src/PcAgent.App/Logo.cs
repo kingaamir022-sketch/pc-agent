@@ -5,9 +5,11 @@ namespace PcAgent.App;
 
 /// <summary>
 /// Original PC Agent logo (v0.3.0, user ne logo-option-4 chuna),
-/// vector drawing in code (koi copyrighted art nahi): gehri navy
-/// rounded square, chamakta glass AI orb (cyan se banafshi gradient,
-/// safed core), gird do orbit rings aur cyan/banafshi node. Same
+/// vector drawing in code (koi copyrighted art nahi): v0.9.5
+/// user order — background box khatam, pura gol circle (bahar
+/// transparent, safed/kala box nahi), andar chamakta glass AI
+/// orb (cyan se banafshi gradient, safed core), gird do orbit
+/// rings aur cyan/banafshi node, sab circle ke andar. Same
 /// artwork as docs/logo-options/logo-option-4.png aur
 /// Assets/pc-agent-*.png/.ico, taake window, tray, taskbar aur
 /// installer sab ek jaisay lagain.
@@ -42,13 +44,16 @@ internal static class Logo
         float u = size / 1024f;
         float S(float v) => v * u;
 
-        // Gehri navy rounded-square background + halki roshni
+        // Pura gol circle background (v0.9.5): bahar transparent,
+        // koi safed/kala box nahi — tray/taskbar/floating sab
+        // jagah gol saaf nazar aata hai.
         var rect = new RectangleF(0, 0, size - 1, size - 1);
-        using (var path = RoundedF(rect, S(225)))
+        using (var path = new GraphicsPath())
         using (var grad = new LinearGradientBrush(rect,
-                   Color.FromArgb(10, 18, 52), Color.FromArgb(5, 8, 30),
+                   Color.FromArgb(30, 27, 75), Color.FromArgb(5, 8, 30),
                    LinearGradientMode.ForwardDiagonal))
         {
+            path.AddEllipse(rect);
             g.FillPath(grad, path);
             g.SetClip(path);
         }
@@ -86,9 +91,9 @@ internal static class Logo
 
         // Orbit node: cyan bayein, banafshi dayein, safed chhota
         using (var cyan = new SolidBrush(Color.FromArgb(34, 211, 238)))
-            g.FillEllipse(cyan, S(92), S(588), S(44), S(44));
+            g.FillEllipse(cyan, S(128), S(588), S(44), S(44));
         using (var violet = new SolidBrush(Color.FromArgb(192, 132, 252)))
-            g.FillEllipse(violet, S(888), S(382), S(40), S(40));
+            g.FillEllipse(violet, S(852), S(382), S(40), S(40));
         if (size >= 48)
             using (var white = new SolidBrush(Color.White))
                 g.FillEllipse(white, S(788), S(724), S(26), S(26));
@@ -122,17 +127,6 @@ internal static class Logo
         finally { DestroyIcon(handle); }
     }
 
-    private static GraphicsPath RoundedF(RectangleF r, float radius)
-    {
-        var path = new GraphicsPath();
-        var d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
-        path.AddArc(r.X, r.Y, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr handle);

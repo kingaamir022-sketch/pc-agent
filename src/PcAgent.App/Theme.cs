@@ -171,7 +171,7 @@ internal static class Theme
         {
             box.Tag = "styled";
             box.Enter += (_, _) =>
-                box.BackColor = Color.FromArgb(250, 246, 240);
+                box.BackColor = Color.FromArgb(238, 242, 255);
             box.Leave += (_, _) => box.BackColor = Color.White;
         }
     }
@@ -328,8 +328,8 @@ internal sealed class RoundedButton : Button
         // hover nahi — halat ek nazar mein samajh aaye.
         if (!Enabled)
         {
-            fill = Color.FromArgb(237, 233, 223);
-            ink = Color.FromArgb(168, 162, 150);
+            fill = Color.FromArgb(226, 232, 246);
+            ink = Color.FromArgb(148, 163, 184);
             border = Theme.CardBorder;
         }
         using var path = Theme.Rounded(rect, Radius);
@@ -393,7 +393,7 @@ internal sealed class PageHero : Panel
         Theme.Erase(g, this);
         var shadow = new Rectangle(0, 3, Width - 1, Height - 3);
         using (var sp = Theme.Rounded(shadow, UiLayout.CardRadius))
-        using (var sb = new SolidBrush(Color.FromArgb(16, 31, 30, 27)))
+        using (var sb = new SolidBrush(Color.FromArgb(16, 22, 33, 58)))
             g.FillPath(sb, sp);
         var rect = new Rectangle(0, 0, Width - 2, Height - 4);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
@@ -463,7 +463,7 @@ internal sealed class CardPanel : Panel
         Theme.Erase(g, this);
         var shadow = new Rectangle(0, 3, Width - 1, Height - 3);
         using (var sp = Theme.Rounded(shadow, UiLayout.CardRadius))
-        using (var sb = new SolidBrush(Color.FromArgb(16, 31, 30, 27)))
+        using (var sb = new SolidBrush(Color.FromArgb(16, 22, 33, 58)))
             g.FillPath(sb, sp);
         var rect = new Rectangle(0, 0, Width - 2, Height - 4);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
@@ -600,13 +600,13 @@ internal sealed class NavButton : Button
             // hover: halki cream satah.
             using var path = Theme.Rounded(rect, 12);
             using var brush = new SolidBrush(Selected
-                ? Theme.SlateBg : Color.FromArgb(70, 237, 233, 223));
+                ? Theme.SlateBg : Color.FromArgb(70, 203, 213, 245));
             g.FillPath(brush, path);
             if (Selected)
                 using (var pen = new Pen(Theme.CardBorder, 1f))
                     g.DrawPath(pen, path);
         }
-        var ink = Selected ? Theme.Ink : Color.FromArgb(74, 70, 62);
+        var ink = Selected ? Theme.Ink : Color.FromArgb(62, 74, 99);
         // Paint metrics DPI ke mutabik (physical px mein draw hota hai).
         var scale = DeviceDpi / 96f;
         var icon = UiLayout.NavIconSize * scale;
@@ -675,7 +675,7 @@ internal sealed class RailButton : Button
                 Math.Min(Width, Height) / 2);
             using var brush = new SolidBrush(Selected
                 ? Theme.SlateBg
-                : Color.FromArgb(90, 237, 233, 223));
+                : Color.FromArgb(90, 203, 213, 245));
             g.FillPath(brush, path);
         }
         var sc = Theme.Scale(this);
@@ -684,7 +684,7 @@ internal sealed class RailButton : Button
             new RectangleF((Width - icon) / 2f,
                 (Height - icon) / 2f, icon, icon),
             IconColor ?? (Selected ? Theme.Ink
-                : Color.FromArgb(74, 70, 62)),
+                : Color.FromArgb(62, 74, 99)),
             (float)(1.9 * sc));
     }
 }
@@ -738,11 +738,11 @@ internal sealed class SettingsMenuButton : Button
                 (int)(12 * sc));
             using var brush = new SolidBrush(Selected
                 ? Theme.CardBg
-                : Color.FromArgb(90, 237, 233, 223));
+                : Color.FromArgb(90, 203, 213, 245));
             g.FillPath(brush, path);
             if (Selected)
                 using (var pen = new Pen(
-                           Color.FromArgb(37, 99, 235),
+                           Color.FromArgb(79, 70, 229),
                            (float)(1.8 * sc)))
                     g.DrawPath(pen, path);
         }
@@ -750,7 +750,7 @@ internal sealed class SettingsMenuButton : Button
         Icons.Draw(g, _iconKind,
             new RectangleF((float)(14 * sc), (Height - icon) / 2f,
                 icon, icon),
-            Selected ? Theme.Ink : Color.FromArgb(74, 70, 62),
+            Selected ? Theme.Ink : Color.FromArgb(62, 74, 99),
             (float)(1.8 * sc));
         TextRenderer.DrawText(g, Text, Font,
             new Rectangle((int)(44 * sc), 0,
@@ -804,7 +804,7 @@ internal sealed class SidebarChatRow : Button
             using var path = Theme.Rounded(rect, 10);
             using var brush = new SolidBrush(Selected
                 ? Theme.SlateBg
-                : Color.FromArgb(70, 237, 233, 223));
+                : Color.FromArgb(70, 203, 213, 245));
             g.FillPath(brush, path);
             if (Selected)
                 using (var pen = new Pen(Theme.CardBorder, 1f))
@@ -818,7 +818,7 @@ internal sealed class SidebarChatRow : Button
         TextRenderer.DrawText(g, Text, Font,
             new Rectangle((int)(40 * sc), 0,
                 Math.Max(10, Width - (int)(48 * sc)), Height),
-            Selected ? Theme.Ink : Color.FromArgb(74, 70, 62),
+            Selected ? Theme.Ink : Color.FromArgb(62, 74, 99),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
     }
@@ -1267,7 +1267,7 @@ internal sealed class LiveMetricCard : Panel
         using (var sp = Theme.Rounded(shadow,
                    UiLayout.LiveMetricCardRadius))
         using (var sb = new SolidBrush(
-                   Color.FromArgb(14, 31, 30, 27)))
+                   Color.FromArgb(14, 22, 33, 58)))
             g.FillPath(sb, sp);
         var rect = new Rectangle(0, 0, Width - Px(2),
             Height - Px(6));
@@ -1474,8 +1474,8 @@ internal sealed class ToggleSwitch : CheckBox
         var track = new Rectangle(0, (Height - trackH) / 2, trackW, trackH);
         using var path = Theme.Rounded(track, trackH / 2);
         using (var brush = new SolidBrush(!Enabled
-                   ? Color.FromArgb(216, 210, 196)
-                   : Checked ? Theme.Primary : Color.FromArgb(190, 183, 168)))
+                   ? Color.FromArgb(203, 213, 235)
+                   : Checked ? Theme.Primary : Color.FromArgb(170, 182, 205)))
             g.FillPath(brush, path);
         var knobSize = (int)(20 * sc);
         var knobX = Checked ? track.Right - knobSize - (int)(3 * sc)
@@ -1550,7 +1550,7 @@ internal sealed class TaskCard : Panel
         var rect = new Rectangle(0, 0, Width - 2, Height - 2);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
         using (var brush = new SolidBrush(SelectedCard
-                   ? Color.FromArgb(250, 246, 240) : Theme.CardBg))
+                   ? Color.FromArgb(238, 242, 255) : Theme.CardBg))
             g.FillPath(brush, path);
         using (var pen = new Pen(SelectedCard || _hover
                    ? Theme.Primary : Theme.CardBorder,
@@ -1715,7 +1715,7 @@ internal sealed class ComposerPanel : Panel
         using (var sp = Theme.Rounded(
                    new Rectangle(rect.X, rect.Y + 3, rect.Width,
                        rect.Height), UiLayout.ComposerRadius))
-        using (var sb = new SolidBrush(Color.FromArgb(22, 31, 30, 27)))
+        using (var sb = new SolidBrush(Color.FromArgb(22, 22, 33, 58)))
             g.FillPath(sb, sp);
         using var path = Theme.Rounded(rect, UiLayout.ComposerRadius);
         using (var brush = new SolidBrush(Theme.CardBg))

@@ -5,11 +5,13 @@ namespace PcAgent.App;
 /// <summary>
 /// Hand-drawn vector line icons (System.Drawing paths only — no font glyphs,
 /// so nothing can render as a missing-glyph "tofu" box on any Windows).
-/// Consistent 1.8px stroke, round caps/joins, drawn in a 20x20 box.
+/// v0.9.5: har icon ek hi style — 1.9px stroke, round caps/joins,
+/// 20x20 box, sahi matlab wala nishan (otp/key, battery, firewall
+/// waghera alag). Koi icon khali gol daira nahi.
 /// </summary>
 internal static class Icons
 {
-    public static void Draw(Graphics g, string kind, RectangleF box, Color color, float stroke = 1.8f)
+    public static void Draw(Graphics g, string kind, RectangleF box, Color color, float stroke = 1.9f)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float s = box.Width / 20f;
@@ -124,13 +126,14 @@ internal static class Icons
                 Lines((7, 14), (7, 17.5f), (11, 14));
                 Dot(7.2f, 9, 0.9f); Dot(10, 9, 0.9f); Dot(12.8f, 9, 0.9f);
                 break;
-            case "settings": // gear
-                Circle(10, 10, 2.8f);
+            case "settings": // gear — daant + darmiyan gol
+                Circle(10, 10, 2.7f);
+                Circle(10, 10, 4.4f);
                 for (int i = 0; i < 8; i++)
                 {
                     double a = i * Math.PI / 4;
-                    Line(10 + 4.6f * (float)Math.Cos(a), 10 + 4.6f * (float)Math.Sin(a),
-                         10 + 6.6f * (float)Math.Cos(a), 10 + 6.6f * (float)Math.Sin(a));
+                    Line(10 + 4.4f * (float)Math.Cos(a), 10 + 4.4f * (float)Math.Sin(a),
+                         10 + 6.8f * (float)Math.Cos(a), 10 + 6.8f * (float)Math.Sin(a));
                 }
                 break;
             case "log": // list
@@ -430,6 +433,64 @@ internal static class Icons
             case "close":
                 Line(5.5f, 5.5f, 14.5f, 14.5f);
                 Line(14.5f, 5.5f, 5.5f, 14.5f);
+                break;
+            case "key": // chabi — login/code/hifazat
+                Circle(7, 7, 3.6f);
+                Line(9.6f, 9.6f, 16.5f, 16.5f);
+                Line(13.5f, 13.5f, 16, 11);
+                Line(15.8f, 15.8f, 17.8f, 13.8f);
+                break;
+            case "battery":
+                RoundRect(2.8f, 7, 13.5f, 6.5f, 1.8f);
+                Line(18.6f, 9.4f, 18.6f, 11.1f);
+                Lines((10.8f, 8.2f), (8.6f, 10.8f), (10.4f, 10.8f),
+                    (9.2f, 13.4f));
+                break;
+            case "firewall": // eent wali deewar
+                RoundRect(3, 5, 14, 11, 1.5f);
+                Line(3, 8.7f, 17, 8.7f);
+                Line(3, 12.4f, 17, 12.4f);
+                Line(7.7f, 5, 7.7f, 8.7f); Line(12.3f, 5, 12.3f, 8.7f);
+                Line(10, 8.7f, 10, 12.4f);
+                Line(7.7f, 12.4f, 7.7f, 16); Line(12.3f, 12.4f, 12.3f, 16);
+                break;
+            case "gauge": // speed meter — RAM/CPU bojh
+                using (var path = new GraphicsPath())
+                {
+                    path.AddArc(X(3), Y(3.5f), 14 * s, 14 * s, 180, 180);
+                    g.DrawPath(pen, path);
+                }
+                Line(10, 13.5f, 13.8f, 8.6f);
+                Dot(10, 13.5f, 1.2f);
+                Line(4.5f, 16.8f, 15.5f, 16.8f);
+                break;
+            case "wrench": // drivers/repair
+                using (var path = new GraphicsPath())
+                {
+                    path.AddArc(X(3.2f), Y(3.2f), 8.6f * s, 8.6f * s,
+                        45, 270);
+                    g.DrawPath(pen, path);
+                }
+                Lines((9.8f, 9.8f), (16.6f, 16.6f));
+                Line(14.6f, 14.6f, 16.8f, 16.8f);
+                break;
+            case "rocket": // startup
+                Lines((10, 2.8f), (13.4f, 7), (13.4f, 12.5f),
+                    (10, 15), (6.6f, 12.5f), (6.6f, 7), (10, 2.8f));
+                Circle(10, 8.6f, 1.9f);
+                Lines((6.6f, 11), (4, 14.5f), (6.8f, 14.8f));
+                Lines((13.4f, 11), (16, 14.5f), (13.2f, 14.8f));
+                Line(10, 15.4f, 10, 17.6f);
+                break;
+            case "copy":
+                RoundRect(7, 7, 10, 10, 2);
+                Lines((13, 7), (13, 4.8f), (11, 3), (5, 3), (3, 5),
+                    (3, 13), (5, 13));
+                break;
+            case "video": // play wala dabba
+                RoundRect(3, 5.5f, 14, 9.5f, 2.5f);
+                Lines((8.6f, 8.2f), (12.6f, 10.2f), (8.6f, 12.4f),
+                    (8.6f, 8.2f));
                 break;
             default:
                 Circle(10, 10, 6);

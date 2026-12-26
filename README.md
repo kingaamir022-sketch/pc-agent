@@ -198,6 +198,16 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.9.5 — icons + best colour
+
+- Har icon saaf, sahi matlab wala, ek hi style; login/code
+  chabi, battery, firewall, disk, temp alag pehchan.
+- Best professional colour: indigo + slate, halki thandi
+  satah, safed card, text saaf parha jata hai.
+
+- Logo pura gol circle mein, background box nahi — app, tray,
+  floating, taskbar sab jagah saaf.
+
 ### v0.9.4 — design safai (user video)
 
 - Tile/card/button ki khali lambai khatam: page ab ek hi dafa

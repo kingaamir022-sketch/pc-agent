@@ -727,7 +727,7 @@ internal sealed class FloatingAssistantForm : Form
         // Halka saaya + safed gol satah + rang wala kinara:
         // STOP par kinara laal (laal nishan door se nazar aye).
         using (var shadow = new SolidBrush(
-                   Color.FromArgb(38, 31, 30, 27)))
+                   Color.FromArgb(38, 22, 33, 58)))
             g.FillEllipse(shadow, Px(2), Px(4),
                 size - Px(4), size - Px(4));
         using (var face = new SolidBrush(Theme.CardBg))

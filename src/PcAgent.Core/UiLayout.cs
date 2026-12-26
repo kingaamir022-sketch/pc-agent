@@ -402,23 +402,23 @@ public static class UiLayout
     public static readonly (string Id, string Icon, string From, string To)[]
         PageHeroes =
     {
-        ("pairing", "pairing", "#F6E7DE", "#EDE9DF"),
-        ("otp", "otp", "#F6E7DE", "#EDE9DF"),
-        ("health", "health", "#F6E7DE", "#EDE9DF"),
-        ("khyal", "khyal", "#F6E7DE", "#EDE9DF"),
-        ("ijazat", "ijazat", "#F6E7DE", "#EDE9DF"),
-        ("connectors", "plug", "#F6E7DE", "#EDE9DF"),
-        ("security", "security", "#F6E7DE", "#EDE9DF"),
-        ("kaam", "kaam", "#F6E7DE", "#EDE9DF"),
-        ("chats", "chats", "#F6E7DE", "#EDE9DF"),
-        ("settings", "settings", "#F6E7DE", "#EDE9DF"),
-        ("log", "log", "#F6E7DE", "#EDE9DF"),
+        ("pairing", "pairing", "#E6E8FD", "#E8EBFA"),
+        ("otp", "login", "#E6E8FD", "#E8EBFA"),
+        ("health", "health", "#E6E8FD", "#E8EBFA"),
+        ("khyal", "khyal", "#E6E8FD", "#E8EBFA"),
+        ("ijazat", "ijazat", "#E6E8FD", "#E8EBFA"),
+        ("connectors", "plug", "#E6E8FD", "#E8EBFA"),
+        ("security", "security", "#E6E8FD", "#E8EBFA"),
+        ("kaam", "kaam", "#E6E8FD", "#E8EBFA"),
+        ("chats", "chats", "#E6E8FD", "#E8EBFA"),
+        ("settings", "settings", "#E6E8FD", "#E8EBFA"),
+        ("log", "log", "#E6E8FD", "#E8EBFA"),
     };
 
     public static (string Icon, string From, string To) PageHero(string id)
     {
         var h = PageHeroes.FirstOrDefault(p => p.Id == id);
-        return h.Id is null ? ("info", "#F6E7DE", "#EDE9DF")
+        return h.Id is null ? ("info", "#E6E8FD", "#E8EBFA")
             : (h.Icon, h.From, h.To);
     }
 
@@ -452,7 +452,7 @@ public static class UiLayout
         // Dictionary tartib (v0.6.1).
         ("bsod", "Blue screen", "alert"),
         ("defender", "Defender", "security"),
-        ("firewall", "Firewall", "security"),
+        ("firewall", "Firewall", "firewall"),
         ("halat", "Halat", "health"),
     };
 
@@ -462,17 +462,17 @@ public static class UiLayout
     {
         // Dictionary tartib (v0.6.1).
         ("backup", "Backup", "save"),
-        ("battery", "Battery", "power"),
+        ("battery", "Battery", "battery"),
         ("crashes", "Crashes", "alert"),
         ("protection", "Defender / Firewall", "security"),
-        ("disk", "Disk", "folder"),
+        ("disk", "Disk", "disk"),
         ("cleanup", "Disk safai", "trash"),
-        ("drivers", "Drivers", "plug"),
+        ("drivers", "Drivers", "wrench"),
         ("internet", "Internet", "wifi"),
         ("kaam", "Kaam ki hifazat", "kaam"),
-        ("ram_cpu", "RAM / CPU", "target"),
-        ("startup", "Startup bojh", "power"),
-        ("temperature", "Temperature", "health"),
+        ("ram_cpu", "RAM / CPU", "gauge"),
+        ("startup", "Startup bojh", "rocket"),
+        ("temperature", "Temperature", "temp"),
         ("windows_update", "Windows Update", "refresh"),
     };
 
@@ -480,14 +480,14 @@ public static class UiLayout
     public static readonly (string Id, string Label, string Icon)[] SecurityTiles =
     {
         ("defender", "Defender", "security"),
-        ("firewall", "Firewall", "security"),
+        ("firewall", "Firewall", "firewall"),
         ("realtime", "Real-time protection", "eye"),
     };
 
     /// <summary>Pairing page status tiles: (id, label, icon).</summary>
     public static readonly (string Id, string Label, string Icon)[] PairingTiles =
     {
-        ("code", "Code", "clock"),
+        ("code", "Code", "key"),
         ("hifazat", "Hifazat", "security"),
         ("pairing", "Pairing", "pairing"),
         ("relay", "Relay", "wifi"),
@@ -500,7 +500,7 @@ public static class UiLayout
         ("baqi", "Baqi waqt", "clock"),
         ("email", "Gmail", "mail"),
         ("code", "Hifazat", "security"),
-        ("session", "Login session", "otp"),
+        ("session", "Login session", "key"),
     };
 
     /// <summary>Pre-login name of LoginTiles, kept for app callers.</summary>
@@ -686,38 +686,44 @@ public static class UiLayout
         ("log", "Activity Log"),
     };
 
-    // Palette (hex) v0.6.9 Muse-jaisa design (user: "pc agent ko
-    // same apni trha design do"): halki cream satah, halka sidebar
-    // saaf list, gol konay, naram saaye, terracotta accent, garam
-    // ink. Patterns only — koi copied art/branding nahi.
-    public const string SidebarTop = "#F0EEE6";
-    public const string SidebarBottom = "#E9E6DA";
-    public const string ContentBg = "#FAF9F5";
-    public const string CardBg = "#FFFEFB";
-    public const string CardBorder = "#E6E1D5";
-    public const string Ink = "#1F1E1B";
-    public const string Muted = "#6B675E";
-    public const string Primary = "#C15F3C";
-    public const string PrimaryDark = "#A34E2F";
-    public const string Success = "#16803D";
+    // Palette (hex) v0.9.5 best colour (user: "icons thek lago
+    // sab ky ur koi best colour bi do"): logo ke indigo/violet
+    // orb se milta professional indigo + slate scheme — halki
+    // thandi satah, safed card, gehra slate ink (contrast zyada,
+    // text saaf), indigo primary. Cream/terracotta khatam.
+    public const string SidebarTop = "#EEF1F8";
+    public const string SidebarBottom = "#E2E8F5";
+    public const string ContentBg = "#F6F8FC";
+    public const string CardBg = "#FFFFFF";
+    public const string CardBorder = "#DCE3EF";
+    public const string Ink = "#16213A";
+    public const string Muted = "#55637A";
+    public const string Primary = "#4F46E5";
+    public const string PrimaryDark = "#4338CA";
+    public const string Success = "#15803D";
     public const string Danger = "#DC2626";
     public const string WarningBg = "#FEF3C7";
     public const string WarningInk = "#92400E";
-    public const string Accent = "#C15F3C";
-    public const string SidebarInk = "#1F1E1B";
-    public const string SidebarMuted = "#6B675E";
-    public const string InputBorder = "#D8D2C4";
-    /// <summary>Selected nav / user chat bubble ki naram cream satah.</summary>
-    public const string SoftSurface = "#EDE9DF";
-    /// <summary>Icon tile ki halki terracotta satah.</summary>
-    public const string AccentBg = "#F6E7DE";
+    public const string Accent = "#4F46E5";
+    public const string SidebarInk = "#16213A";
+    public const string SidebarMuted = "#55637A";
+    public const string InputBorder = "#C3CCDE";
+    /// <summary>Selected nav / user chat bubble ki naram indigo satah.</summary>
+    public const string SoftSurface = "#E8EBFA";
+    /// <summary>Icon tile ki halki indigo satah.</summary>
+    public const string AccentBg = "#E6E8FD";
     /// <summary>Vector icon kind per section id (drawn, never font glyphs).</summary>
     public static readonly string[] IconKinds =
-        { "home", "pairing", "otp", "health", "khyal", "ijazat", "connectors", "security", "kaam", "chats",
+        { "home", "pairing", "login", "health", "khyal", "ijazat", "plug", "security", "kaam", "chats",
           "settings", "log", "stop", "capcut", "chrome", "camera", "send",
           "check", "clock", "alert", "mail", "refresh", "trash", "save",
           "folder", "target", "calendar", "eye", "power", "info", "wifi",
-          "plug", "pause", "archive", "swap", "file", "bell", "user" };
+          "pause", "archive", "swap", "file", "bell", "user", "mic",
+          "cpu", "ram", "disk", "gpu", "temp", "edit", "search",
+          "update", "bulb", "tasks", "grid", "book", "plus",
+          "download", "menu", "browser", "wallet", "data", "help",
+          "legal", "logout", "back", "close", "key", "battery",
+          "firewall", "gauge", "wrench", "rocket", "copy", "video" };
 
     /// <summary>
     /// Usable card content width for a window client width at a DPI scale

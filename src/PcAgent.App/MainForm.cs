@@ -1285,7 +1285,7 @@ public sealed class MainForm : Form
     {
         _settingsOverlay = new BufferedPanel
         {
-            BackColor = Color.FromArgb(120, 31, 30, 27),
+            BackColor = Color.FromArgb(120, 22, 33, 58),
             Visible = false,
         };
         _settingsCard = new CardPanel
@@ -2366,7 +2366,7 @@ public sealed class MainForm : Form
         if (id != "home")
         {
             var (heroIcon, from, to) = id == "login"
-                ? ("login", "#F6E7DE", "#EDE9DF")
+                ? ("login", "#E6E8FD", "#E8EBFA")
                 : UiLayout.PageHero(id);
             var hero = new PageHero(heroIcon, Theme.C(from), Theme.C(to),
                 NavItems.First(n => n.Id == id).Title,
@@ -2917,7 +2917,7 @@ public sealed class MainForm : Form
             Theme.Erase(g, hero);
             var shadow = new Rectangle(0, 3, hero.Width - 1, hero.Height - 3);
             using (var sp = Theme.Rounded(shadow, UiLayout.CardRadius))
-            using (var sb = new SolidBrush(Color.FromArgb(16, 31, 30, 27)))
+            using (var sb = new SolidBrush(Color.FromArgb(16, 22, 33, 58)))
                 g.FillPath(sb, sp);
             var rect = new Rectangle(0, 0, hero.Width - 2, hero.Height - 4);
             using var path = Theme.Rounded(rect, UiLayout.CardRadius);
