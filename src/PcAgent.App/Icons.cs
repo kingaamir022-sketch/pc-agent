@@ -293,6 +293,16 @@ internal static class Icons
                     g.DrawPath(pen, path);
                 }
                 break;
+            case "mic": // microphone (direct voice)
+                RoundRect(7.5f, 2.5f, 5, 9, 2.5f);
+                using (var path = new GraphicsPath())
+                {
+                    path.AddArc(X(4.5f), Y(6), 11 * s, 9 * s, 0, 180);
+                    g.DrawPath(pen, path);
+                }
+                Line(10, 15, 10, 17.5f);
+                Line(7, 17.5f, 13, 17.5f);
+                break;
             default:
                 Circle(10, 10, 6);
                 break;

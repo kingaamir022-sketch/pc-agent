@@ -588,3 +588,39 @@ User: "ok thek hy lakin ur best karo isy" + folder tartib order.
   lazmi — jhoota free-commercial dawa kahin nahi.
 - **Preview**: `docs/mockups/channels-v073.png`
   (`docs/make-channels-v073-mockup.py`).
+
+## v0.7.4 — Direct voice system
+
+User: AnyVoiceLab page par direct voice banane jaye; har
+channel alag Gmail/profile; 50,000 characters jitni voice,
+video script ke mutabiq utni bari; clips mein voice nahi,
+voice+clips CapCut mein set.
+
+- **Button**: Connectors channel card mein script box
+  (characters/hisse/takreeban duration label) +
+  "Voice Banao — Direct Page" (mic icon) — channel lazmi,
+  channel ke AnyVoiceLab account label (masked) note ke
+  saath direct page khulta hai, script ka agla hissa
+  clipboard mein copy (50,000 se zyada = hisso mein, har
+  click agla hissa, script badle to pehle hisse se).
+  Login agent kabhi nahi dalti.
+- **Core `DirectVoice`**: URL, 50,000 hadd, script hisse
+  (paragraph/jumla/lafz hadd), takreeban minutes
+  (833 characters/minute, site ka 50K=1 ghanta), plan
+  (channel/Gmail note, voice naam, video duration note,
+  voice.mp3 jagah, clips-bina-voice note, CapCut tartib,
+  terms note), `SaveVoiceFile`/`VerifyVoiceFile`
+  (channel/tarikh folder, galat folder `channel_mismatch`
+  rok, overwrite bina tasdeeq rok, khali/ghalat file rok).
+- **Commands**: `voice.directPlan {channel, script?,
+  uploadDate?, includeChunks?}` aur `voice.save {channel,
+  sourcePath, destinationRoot, uploadDate?, overwrite?}`;
+  voice-origin par mana (connector/channel jaisa).
+  Controller: `voice-plan`, `voice-save`.
+- **Pipeline**: clips step mein saaf "clips mein voice
+  NAHI"; voice step direct page/button/clipboard/hisse/
+  voice.mp3; assembly step voice track pehle, clips voice
+  ke hisaab se trim/sync + mute, animation/effects, export
+  duration voice ke barabar verify.
+- **Preview**: `docs/mockups/voice-v074.png`
+  (`docs/make-voice-v074-mockup.py`).

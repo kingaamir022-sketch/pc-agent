@@ -503,10 +503,28 @@ New command types (same envelope/origin/OTP gates as section 4):
   channelFolderCheck (PC/Drive naam+count verify). Folder
   tartib `Channel Naam/tarikh/` dono jagah; galat tarikh folder
   mein save bhi `channel_mismatch` rok hai.
+- Direct voice (v0.7.4): `voice.directPlan {channel,
+  script?, uploadDate?, includeChunks?}` channel lazmi;
+  reply mein buttonLabel, url (AnyVoiceLab long-form),
+  channelName, accountLabelMasked/accountNote (isi channel
+  ka Gmail/profile, login user khud), voiceName,
+  maxCharacters (50000), scriptCharacters, chunkCount,
+  chunkCharacters (includeChunks par chunks bhi),
+  estimatedVoiceMinutes, videoDurationNote (video voice
+  jitni, script ke mutabiq), voiceFileRelativePath
+  (`Channel/tarikh/voice.mp3`), clipsNote (clips mein
+  voice nahi), capCutSteps (voice track pehle, clips
+  trim/sync), termsNote. `voice.save {channel, sourcePath,
+  destinationRoot, uploadDate?, overwrite?}` download ki
+  hui voice ko `destinationRoot/Channel/tarikh/voice.mp3`
+  save + verify karta hai; galat folder `channel_mismatch`,
+  maujooda voice.mp3 overwrite bina tasdeeq rok. Dono
+  voice-origin par refused.
 - Controller CLI equivalents: `task-create`, `task-checkpoint`,
   `task-list`, `task-resume`, `task-complete`, `task-pause`, `task-cancel`,
   `workspace-create/list/switch/archive`, `connector-add/list/use/catalog/choose/test`,
-  `channel-list [--search]`, `channel-calendar
+  `channel-list [--search]`, `channel-calendar`,
+  `voice-plan [--script-file]`, `voice-save`
   [--production-date]`, `pipeline-create [--upload-date]
   [--confirm-channel]` (channel wale commands par
   `--channel "Channel Naam"`; all with `--origin`, `--approved`,

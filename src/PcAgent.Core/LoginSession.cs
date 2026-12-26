@@ -161,7 +161,8 @@ public static class OriginGate
         // Connector changes/use (credits, external accounts) and workspace
         // archive are settings/spending work: chat + login only, never voice.
         if (type.StartsWith("connector.", StringComparison.OrdinalIgnoreCase) ||
-            type.StartsWith("channel.", StringComparison.OrdinalIgnoreCase))
+            type.StartsWith("channel.", StringComparison.OrdinalIgnoreCase) ||
+            type.StartsWith("voice.", StringComparison.OrdinalIgnoreCase))
             return "voice_connector";
         if (type is CommandTypes.ShellApprovalApprove or
             CommandTypes.ShellApprovalDeny)

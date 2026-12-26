@@ -580,6 +580,7 @@ def check_voice(command_type: str | None, params: dict | None) -> PolicyDecision
     if ctype.startswith("security.") or ctype.startswith(_LOCAL_ONLY_PREFIXES) \
             or ctype.startswith("connector.") \
             or ctype.startswith("channel.") \
+            or ctype.startswith("voice.") \
             or ctype in ("workspace.archive", "task.cancel") \
             or _is_sensitive(ctype, params):
         return _refusal("voice_security_refused", ctype)
@@ -795,6 +796,7 @@ _PERMISSION_NONE = {
     "connector.disconnect", "connector.test", "connector.choose",
     "channel.list", "channel.create", "channel.rename",
     "channel.delete", "channel.select", "channel.calendar",
+    "voice.directPlan", "voice.save",
     "care.backupConfigure",
 }
 def _permission_text_category(text):

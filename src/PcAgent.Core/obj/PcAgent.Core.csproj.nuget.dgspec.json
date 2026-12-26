@@ -5,7 +5,7 @@
   },
   "projects": {
     "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj": {
-      "version": "0.7.3",
+      "version": "0.7.4",
       "restore": {
         "projectUniqueName": "/home/hatch/workspace/pc-agent/src/PcAgent.Core/PcAgent.Core.csproj",
         "projectName": "PcAgent.Core",
@@ -53,18 +53,17 @@
           ],
           "assetTargetFallback": true,
           "warn": true,
-          "downloadDependencies": [
-            {
-              "name": "Microsoft.WindowsDesktop.App.Ref",
-              "version": "[8.0.34, 8.0.34]"
-            }
-          ],
           "frameworkReferences": {
             "Microsoft.NETCore.App": {
               "privateAssets": "all"
             }
           },
           "runtimeIdentifierGraphPath": "/home/hatch/.dotnet/sdk/8.0.428/PortableRuntimeIdentifierGraph.json"
+        }
+      },
+      "runtimes": {
+        "win-x64": {
+          "#import": []
         }
       }
     }

@@ -102,3 +102,28 @@ class TestChannelsV073(unittest.TestCase):
              "--upload-date", "2027-01-10", "--confirm-channel"])
         self.assertEqual("2027-01-10", args.upload_date)
         self.assertTrue(args.confirm_channel)
+
+
+class TestDirectVoiceV074(unittest.TestCase):
+    def test_voice_commands_remote_ok_voice_origin_mana(self):
+        for ctype in ("voice.directPlan", "voice.save"):
+            self.assertTrue(policy.check_secret_in_chat(
+                "voice banao", ctype, {}).allowed, ctype)
+            self.assertFalse(
+                policy.check_voice(ctype, {}).allowed, ctype)
+        self.assertIsNone(policy.classify_permission(
+            "voice.directPlan", {}, None))
+
+    def test_cli_voice_options(self):
+        parser = pc_agent.build_parser()
+        args = parser.parse_args(
+            ["voice-plan", "--channel", "Quiz Channel",
+             "--upload-date", "2027-01-10", "--include-chunks"])
+        self.assertEqual("Quiz Channel", args.channel)
+        self.assertTrue(args.include_chunks)
+        args = parser.parse_args(
+            ["voice-save", "--channel", "Quiz Channel",
+             "--source-path", "C:/Downloads/voice.mp3",
+             "--destination-root", "C:/Videos",
+             "--upload-date", "2027-01-10"])
+        self.assertEqual("C:/Videos", args.destination_root)

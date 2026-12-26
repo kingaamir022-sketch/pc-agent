@@ -1452,6 +1452,54 @@ public sealed class CommandDispatcher
                            "videos, har ek apni folder mein.",
                 };
             }
+            case CommandTypes.VoiceDirectPlan:
+            {
+                // v0.7.4 direct voice: channel lazmi, usi
+                // channel ke Gmail/profile label ke saath
+                // AnyVoiceLab direct page plan. Script hisso
+                // mein (50,000 tak), clipboard copy-ready.
+                var voiceChannel = ResolveChannel(p,
+                    "voice direct plan");
+                var record = _opt.Connectors.List(
+                        ConnectorPlatforms.AnyVoiceLab,
+                        voiceChannel.ChannelId).FirstOrDefault();
+                var script = OptString(p, "script") ?? "";
+                var plan = DirectVoice.Plan(voiceChannel.Name,
+                    record?.AccountLabelMasked ?? "",
+                    voiceChannel.VoiceName, script,
+                    OptString(p, "uploadDate") ?? "");
+                var includeChunks =
+                    OptBool(p, "includeChunks") ?? false;
+                return new
+                {
+                    plan.ButtonLabel, plan.Url,
+                    channelId = voiceChannel.ChannelId,
+                    plan.ChannelName, plan.AccountLabelMasked,
+                    plan.AccountNote, plan.VoiceName,
+                    plan.MaxCharacters, plan.ScriptCharacters,
+                    plan.ChunkCount, plan.ChunkCharacters,
+                    chunks = includeChunks
+                        ? DirectVoice.SplitScript(script)
+                        : new List<string>(),
+                    plan.EstimatedVoiceMinutes,
+                    plan.VideoDurationNote,
+                    plan.VoiceFileRelativePath, plan.ClipsNote,
+                    plan.CapCutSteps, plan.TermsNote, plan.Note,
+                };
+            }
+            case CommandTypes.VoiceSave:
+            {
+                // Download ki hui voice channel/tarikh folder
+                // mein voice.mp3 save + verify; galat folder
+                // ya overwrite bina tasdeeq rok.
+                var saveChannel = ResolveChannel(p, "voice save");
+                return DirectVoice.SaveVoiceFile(
+                    ReqString(p, "sourcePath"),
+                    ReqString(p, "destinationRoot"),
+                    saveChannel.Name,
+                    OptString(p, "uploadDate") ?? "",
+                    OptBool(p, "overwrite") ?? false);
+            }
             case CommandTypes.ConnectorCatalog:
             {
                 // Is channel ke catalog connectors + halat. Channel

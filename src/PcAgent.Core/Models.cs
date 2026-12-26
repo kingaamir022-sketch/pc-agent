@@ -212,6 +212,11 @@ public static class CommandTypes
     /// <summary>v0.7.3 calendar/schedule view (halat dekhna
     /// remote; voice par channel mana rehta hai).</summary>
     public const string ChannelCalendar = "channel.calendar";
+    // v0.7.4 direct voice: AnyVoiceLab direct page plan
+    // (channel lazmi) + voice.mp3 channel/tarikh folder mein
+    // save/verify. Login agent kabhi nahi dalti.
+    public const string VoiceDirectPlan = "voice.directPlan";
+    public const string VoiceSave = "voice.save";
     public const string PipelineCreate = "pipeline.create";
     public const string HealthStatus = "health.status";
     public const string HealthAlertAck = "health.alertAck";
@@ -274,6 +279,7 @@ public static class CommandTypes
         ConnectorDisconnect, ConnectorTest, ConnectorChoose,
         ChannelList, ChannelCreate, ChannelRename, ChannelDelete,
         ChannelSelect, ChannelCalendar,
+        VoiceDirectPlan, VoiceSave,
         PipelineCreate,
         HealthStatus, HealthAlertAck, HealthSettings, HealthRepairApprove,
         CareStatus, CareCheck, CareReport, CareFolderReport,

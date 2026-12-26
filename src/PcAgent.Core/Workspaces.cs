@@ -1037,7 +1037,8 @@ public static class VideoPipelineTemplate
             {
                 Title = "Clips prompts tartib se clip generator ko bhejo",
                 Detail = "Har scene ka clip prompt tartib se clip " +
-                         "generator ko bhejo, clips banwao. Paid/" +
+                         "generator ko bhejo, clips banwao. " +
+                         DirectVoice.ClipsNoVoiceNote + " Paid/" +
                          "credits ho to kharcha pehle dikha kar " +
                          "approval (paid-approval gate); free ho to " +
                          "note mein free likho.",
@@ -1098,8 +1099,23 @@ public static class VideoPipelineTemplate
                              ? "Credits kharch se pehle approval " +
                                "(paid-approval gate). Account " +
                                "rotation/limit evasion mana hai."
-                             : "AnyVoiceLab free long-form TTS " +
-                               "(50,000 characters, login nahi). " +
+                             : "AnyVoiceLab direct page (" +
+                               DirectVoice.Url + ") — app mein " +
+                               "\"" + DirectVoice.ButtonLabel +
+                               "\" button isi channel ke Gmail/" +
+                               "profile label ke saath direct page " +
+                               "kholega (naya channel ho to bhi " +
+                               "yahi page; login user khud, agent " +
+                               "kabhi nahi dalegi). Script clipboard " +
+                               "mein copy-ready: 50,000 characters " +
+                               "se zyada ho to hisso mein, har " +
+                               "hissa paste karke voice banao. " +
+                               "Video script ke mutabiq utni hi " +
+                               "bari hogi jitni voice hai (50,000 " +
+                               "characters takreeban 60 minute). " +
+                               "Download ki hui voice channel/" +
+                               "tarikh folder mein voice.mp3 save " +
+                               "+ verify karo. " +
                                "DHYAN — terms check 2026-12-26: " +
                                "site ke mutabiq Free plan par " +
                                "commercial use mana hai; YouTube " +
@@ -1127,7 +1143,7 @@ public static class VideoPipelineTemplate
                          "clips tartib se (scene number naam mein) " +
                          "clips folder mein, aur script.txt/" +
                          "title.txt/caption.txt/thumbnail.jpg/" +
-                         "voice/music isi tarikh folder mein save " +
+                         "voice.mp3/music isi tarikh folder mein save " +
                          "kare — video ka saara material ek jagah, " +
                          "doosre channel/tarikh se mix nahi. " +
                          "Count + size verify karke outputPath likho.",
@@ -1138,11 +1154,20 @@ public static class VideoPipelineTemplate
             new()
             {
                 Title = "CapCut on karke script ke mutabiq editing + export",
-                Detail = "CapCut kholo, clips script ki tartib se " +
-                         "lagao, voice sync, captions, music, " +
-                         "animation/effect jo kuch lagna ho sab " +
-                         "lagao (zoom/pan, transitions). Export ke " +
-                         "baad verify: duration, resolution, audio.",
+                Detail = "CapCut kholo. Tartib: pehle voice.mp3 " +
+                         "timeline ki audio track par lagao — " +
+                         "video ki kul duration voice ki " +
+                         "duration jitni, script ke mutabiq. " +
+                         "Phir clips (bina voice wale) script ki " +
+                         "tartib se voice ke upar lagao, har clip " +
+                         "us scene ki voice ke hisaab se trim/" +
+                         "sync karo, clips ki apni audio mute. " +
+                         "Captions voice se sync, music halka " +
+                         "background, animation/effect jo kuch " +
+                         "lagna ho sab lagao (zoom/pan, " +
+                         "transitions). Export ke baad verify: " +
+                         "duration voice ke barabar, resolution, " +
+                         "voice saaf sunai de.",
                 CommandType = "pipeline.assembly",
                 Source = "capcut",
                 ConnectorPurpose = ConnectorPurposes.Edit,

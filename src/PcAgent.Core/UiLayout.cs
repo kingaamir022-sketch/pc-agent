@@ -665,6 +665,8 @@ public static class PlainActivity
             "channel.delete" => "Channel delete kiya",
             "channel.select" => "Channel chuna",
             "channel.calendar" => "Channel calendar dekha",
+            "voice.directPlan" => "Direct voice ka plan banaya",
+            "voice.save" => "Voice file save ki",
             _ when type.StartsWith("channel.") => "Channel ka kaam kiya",
             _ when type.StartsWith("pipeline.") => "Video pipeline ka kaam kiya",
             _ => "Ek kaam kiya",

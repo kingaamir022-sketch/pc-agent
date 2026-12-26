@@ -103,6 +103,12 @@ public sealed class MainForm : Form
     private readonly TextBox _channelVoiceNameBox = new();
     private readonly WrapLabel _channelVoiceLabel = new("", 11f,
         bold: true);
+    // v0.7.4 direct voice: script box + hisso ki halat.
+    private readonly TextBox _voiceScriptBox = new();
+    private readonly WrapLabel _voiceScriptLabel = new("", 10.5f,
+        muted: true);
+    private int _voiceChunkIndex;
+    private string _voiceScriptHash = "";
     private readonly Dictionary<string, TextBox> _connectorAccount =
         new();
     private bool _syncingChannels;
@@ -3341,6 +3347,34 @@ public sealed class MainForm : Form
         };
         Row(channelCard, ButtonRow(saveVoice));
 
+        // v0.7.4 direct voice: script yahan likho/paste karo,
+        // button AnyVoiceLab direct page kholega aur script
+        // clipboard mein copy-ready hoga (50,000 se zyada ho
+        // to hisso mein, har click agla hissa).
+        Theme.StyleTextBox(_voiceScriptBox);
+        _voiceScriptBox.Multiline = true;
+        _voiceScriptBox.ScrollBars = ScrollBars.Vertical;
+        _voiceScriptBox.Height = 110;
+        _voiceScriptBox.PlaceholderText =
+            "Video ki script yahan paste karein — voice isi " +
+            "script ke mutabiq banegi, video bhi utni hi bari";
+        _voiceScriptBox.TextChanged += (_, _) =>
+            UpdateVoiceScriptLabel();
+        Row(channelCard, FormRow("Script (voice ke liye)",
+            _voiceScriptBox));
+        Row(channelCard, _voiceScriptLabel);
+        UpdateVoiceScriptLabel();
+        var directVoice = Primary(DirectVoice.ButtonLabel,
+            icon: "mic");
+        directVoice.Click += async (_, _) =>
+            await OpenDirectVoiceAsync();
+        Row(channelCard, ButtonRow(directVoice));
+        Row(channelCard, new WrapLabel(
+            DirectVoice.ClipsNoVoiceNote + " Voice download " +
+            "karke channel/tarikh folder mein voice.mp3 save " +
+            "hogi; CapCut mein voice track pehle, clips voice " +
+            "ke hisaab se trim/sync.", 10.5f, muted: true));
+
         // v0.7.3 calendar/schedule: kis channel ki kis tarikh
         // ko konsi video upload, kitni tayyar/baqi.
         var calendarCard = Card(stack, "Upload calendar",
@@ -3444,6 +3478,89 @@ public sealed class MainForm : Form
             Row(card, ButtonRow(test, disconnect));
         }
         RefreshConnectorsUi();
+    }
+
+    /// <summary>v0.7.4 script characters/hisse/duration label.</summary>
+    private void UpdateVoiceScriptLabel()
+    {
+        var script = _voiceScriptBox.Text.Trim();
+        var chunks = DirectVoice.SplitScript(script);
+        _voiceScriptLabel.Text = script.Length == 0
+            ? "Script khali hai — paste karein to characters, " +
+              "hisse aur takreeban duration yahan dikhega."
+            : "Script: " + script.Length + " characters, " +
+              chunks.Count + " hissa/hisse (har hissa " +
+              DirectVoice.MaxCharacters + " tak), takreeban " +
+              DirectVoice.EstimatedMinutes(script.Length) +
+              " minute voice — video bhi script ke mutabiq " +
+              "utni hi bari hogi.";
+    }
+
+    /// <summary>
+    /// v0.7.4 "Voice Banao — Direct Page": isi channel ke
+    /// Gmail/profile label note ke saath AnyVoiceLab direct
+    /// page kholo (naya channel ho to bhi yahi page), script
+    /// ka agla hissa clipboard mein copy karo taake page par
+    /// paste ho jaye. Login user khud — agent kuch type
+    /// nahi karti.
+    /// </summary>
+    private async Task OpenDirectVoiceAsync()
+    {
+        var channel = SelectedChannel();
+        if (channel is null)
+        {
+            _connectorPageStatus.Text =
+                "Pehle channel ka naam likh kar channel " +
+                "banayen/chunein — voice usi channel ki hogi, " +
+                "galat channel se nahi banegi.";
+            RefreshUi();
+            return;
+        }
+        var script = _voiceScriptBox.Text.Trim();
+        var chunks = DirectVoice.SplitScript(script);
+        var hash = script.Length + ":" +
+            (script.Length > 0 ? script.GetHashCode() : 0);
+        if (hash != _voiceScriptHash)
+        {
+            _voiceScriptHash = hash;
+            _voiceChunkIndex = 0;
+        }
+        var record = _host.Connectors.List(
+                ConnectorPlatforms.AnyVoiceLab,
+                channel.ChannelId).FirstOrDefault();
+        var plan = DirectVoice.Plan(channel.Name,
+            record?.AccountLabelMasked ?? "", channel.VoiceName,
+            script);
+        var copied = "";
+        if (chunks.Count > 0)
+        {
+            if (_voiceChunkIndex >= chunks.Count)
+                _voiceChunkIndex = 0;
+            Clipboard.SetText(chunks[_voiceChunkIndex]);
+            copied = " Script ka hissa " +
+                (_voiceChunkIndex + 1) + "/" + chunks.Count +
+                " (" + chunks[_voiceChunkIndex].Length +
+                " characters) clipboard mein copy ho gaya — " +
+                "page par paste karein" +
+                (chunks.Count > 1
+                    ? "; agla hissa chahiye to yahi button " +
+                      "dobara dabayen." : ".");
+            _voiceChunkIndex++;
+        }
+        var result = await _host.Dispatcher.DispatchAsync(
+            CommandObj.Create("app.open",
+                new { target = DirectVoice.Url },
+                origin: "local"), local: true);
+        _connectorPageStatus.Text = (result.Ok
+            ? "AnyVoiceLab direct page khul gaya. "
+            : "Direct page nahi khula: " +
+              result.Error?.Message + " ") +
+            plan.AccountNote +
+            (plan.VoiceName.Length > 0
+                ? " Channel ki select voice: \"" +
+                  plan.VoiceName + "\"." : "") +
+            copied + " " + plan.TermsNote;
+        RefreshUi();
     }
 
     /// <summary>Connect button: browser (ya CapCut app) kholo.

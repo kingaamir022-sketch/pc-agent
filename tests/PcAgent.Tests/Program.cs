@@ -498,6 +498,8 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         "task.create", new { title = "Seed task", workspaceId = seedWsId,
                              steps = new[] { "one", "two" } }));
     var seedTaskId = DataString(seedTask, "taskId")!;
+    File.WriteAllBytes(Path.Combine(dir, "seed-voice.mp3"),
+        new byte[] { 1, 2, 3 });
     var cases = new Dictionary<string, object?>
     {
         ["status.ping"] = null,
@@ -577,6 +579,12 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         ["channel.delete"] = new { channelId = seedChannel.ChannelId },
         ["channel.select"] = new { channelId = seedChannel.ChannelId },
         ["channel.calendar"] = null,
+        ["voice.directPlan"] = new { channel = "Seed Channel",
+            script = "salam duniya" },
+        ["voice.save"] = new { channel = "Seed Channel",
+            sourcePath = Path.Combine(dir, "seed-voice.mp3"),
+            destinationRoot = Path.Combine(dir, "voice-save"),
+            uploadDate = "2027-01-10" },
         ["health.status"] = null,
         ["health.alertAck"] = new { response = "watching" },
         ["health.settings"] = null,
@@ -646,6 +654,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
             !type.StartsWith("task.") && !type.StartsWith("workspace.") &&
             !type.StartsWith("connector.") && !type.StartsWith("pipeline.") &&
             !type.StartsWith("channel.") &&
+            !type.StartsWith("voice.") &&
             !type.StartsWith("health.") && !type.StartsWith("shell.") &&
             !type.StartsWith("care.") && !type.StartsWith("permission."))
             Assert(os.Calls.Count > 0, type + " did not reach OS layer");
@@ -5344,6 +5353,133 @@ TestAsync("channels v0.7.3: avatar/search/counts/warning, folder tartib, schedul
         "Quiz Channel",
         ChannelSchedule.FirstUploadDate(
             ChannelSchedule.TodayPkt(DateTimeOffset.UtcNow))));
+});
+
+
+
+TestAsync("voice v0.7.4: direct page, script hisse, voice.mp3 save, clips bina voice", async () =>
+{
+    // Script hisse: 50,000 hadd, tartib wahi, jumla hadd.
+    var para = string.Join(" ", Enumerable.Repeat(
+        "Yeh ek jumla hai jo script mein hai.", 3000));
+    var chunks = DirectVoice.SplitScript(para);
+    Assert(chunks.Count >= 2, "lambi script hisso mein");
+    Assert(chunks.All(c => c.Length <= DirectVoice.MaxCharacters));
+    AssertEq(1, DirectVoice.SplitScript("Chhoti script.").Count);
+    AssertEq(0, DirectVoice.SplitScript("").Count);
+    Assert(DirectVoice.EstimatedMinutes(50000) is > 59 and < 61);
+    AssertEq("Quiz Channel/2027-01-10/voice.mp3",
+        DirectVoice.VoiceFileRelativePath("Quiz Channel",
+            "2027-01-10"));
+
+    // Plan: button, direct URL, channel/Gmail note, duration.
+    var plan = DirectVoice.Plan("Quiz Channel", "qu***@gmail.com",
+        "Quiz Voice", para, "2027-01-10");
+    AssertEq("Voice Banao — Direct Page", plan.ButtonLabel);
+    AssertEq(DirectVoice.Url, plan.Url);
+    Assert(plan.AccountNote.Contains("qu***@gmail.com") &&
+           plan.AccountNote.Contains("agent password/OTP kabhi"),
+        plan.AccountNote);
+    Assert(plan.VideoDurationNote.Contains("script ke mutabiq"));
+    Assert(plan.ClipsNote.Contains("voice NAHI"));
+    Assert(plan.CapCutSteps[1].Contains("voice.mp3") &&
+           plan.CapCutSteps[2].Contains("trim/sync"));
+    Assert(plan.TermsNote.Contains("commercial use mana"));
+
+    // Commands: channel lazmi, plan + save/verify, rok.
+    var dir = TempDir("voice-v074");
+    var connectors = MakeConnectors(dir);
+    var (dispatcher, _, _) = MakeDispatcher(
+        session: LoggedInSession(), connectors: connectors);
+    var noChannel = await dispatcher.DispatchAsync(
+        CommandObj.Create("voice.directPlan", new { script = "x" }));
+    Assert(!noChannel.Ok, DataJson(noChannel));
+    var quiz = connectors.CreateChannel("Quiz Channel");
+    connectors.MarkConnected("anyvoicelab", quiz, "quiz@gmail.com");
+    connectors.SetChannelVoice(quiz.ChannelId, "anyvoicelab",
+        "Quiz Voice");
+    var planned = await dispatcher.DispatchAsync(
+        CommandObj.Create("voice.directPlan",
+            new { channel = "Quiz Channel", script = para,
+                  uploadDate = "2027-01-10",
+                  includeChunks = true }));
+    Assert(planned.Ok, DataJson(planned));
+    AssertEq(DirectVoice.Url,
+        planned.Data!["url"]!.GetValue<string>());
+    Assert(planned.Data!["chunkCount"]!.GetValue<int>() >= 2);
+    AssertEq(planned.Data!["chunkCount"]!.GetValue<int>(),
+        planned.Data!["chunks"]!.AsArray().Count);
+    AssertEq("Quiz Channel/2027-01-10/voice.mp3",
+        planned.Data!["voiceFileRelativePath"]!
+            .GetValue<string>());
+    Assert(planned.Data!["accountLabelMasked"]!
+        .GetValue<string>().Contains("***"));
+
+    // Voice save: channel/tarikh folder mein voice.mp3.
+    var download = Path.Combine(dir, "download.mp3");
+    File.WriteAllBytes(download, new byte[] { 1, 2, 3, 4 });
+    var root = Path.Combine(dir, "save");
+    var saved = await dispatcher.DispatchAsync(
+        CommandObj.Create("voice.save",
+            new { channel = "Quiz Channel",
+                  sourcePath = download,
+                  destinationRoot = root,
+                  uploadDate = "2027-01-10" }));
+    Assert(saved.Ok, DataJson(saved));
+    var voicePath = Path.Combine(root, "Quiz Channel",
+        "2027-01-10", "voice.mp3");
+    Assert(File.Exists(voicePath));
+    Assert(saved.Data!["verified"]!.GetValue<bool>());
+    // Overwrite bina tasdeeq rok, tasdeeq se chale.
+    var again = await dispatcher.DispatchAsync(
+        CommandObj.Create("voice.save",
+            new { channel = "Quiz Channel",
+                  sourcePath = download,
+                  destinationRoot = root,
+                  uploadDate = "2027-01-10" }));
+    Assert(!again.Ok, DataJson(again));
+    var overwritten = await dispatcher.DispatchAsync(
+        CommandObj.Create("voice.save",
+            new { channel = "Quiz Channel",
+                  sourcePath = download,
+                  destinationRoot = root,
+                  uploadDate = "2027-01-10",
+                  overwrite = true }));
+    Assert(overwritten.Ok, DataJson(overwritten));
+    // Galat channel folder verify rok.
+    var wrongErr = "";
+    try
+    {
+        DirectVoice.VerifyVoiceFile(voicePath, "History Channel",
+            "2027-01-10");
+    }
+    catch (AgentException ex) { wrongErr = ex.Code; }
+    AssertEq(ErrorCodes.ChannelMismatch, wrongErr);
+    // Voice-origin par mana.
+    var voiceOrigin = await dispatcher.DispatchAsync(
+        CommandObj.Create("voice.directPlan",
+            new { channel = "Quiz Channel" }, origin: "voice"));
+    Assert(!voiceOrigin.Ok, DataJson(voiceOrigin));
+
+    // Pipeline tartib: clips bina voice, voice direct page,
+    // assembly voice pehle + trim/sync.
+    var steps = VideoPipelineTemplate.Steps("", "niche", "",
+        "", "Quiz Channel", "2027-01-10", "anyvoicelab",
+        "Quiz Voice");
+    var clips = steps.Single(st =>
+        st.CommandType == "pipeline.clips");
+    Assert(clips.Detail.Contains("voice NAHI"), clips.Detail);
+    var voice = steps.Single(st =>
+        st.CommandType == "pipeline.voice");
+    Assert(voice.Detail.Contains(DirectVoice.Url) &&
+           voice.Detail.Contains("clipboard") &&
+           voice.Detail.Contains("voice.mp3"), voice.Detail);
+    var assembly = steps.Single(st =>
+        st.CommandType == "pipeline.assembly");
+    Assert(assembly.Detail.Contains("pehle voice.mp3") &&
+           assembly.Detail.Contains("trim/") &&
+           assembly.Detail.Contains("duration voice ke barabar"),
+        assembly.Detail);
 });
 
 

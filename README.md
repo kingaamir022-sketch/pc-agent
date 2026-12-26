@@ -156,6 +156,27 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   YouTube monetization/ads/business ke liye Premium lazmi
   hai. Paid option **ElevenLabs** bhi rehta hai.
 
+### v0.7.4 — direct voice system
+
+- Connectors page par channel card mein **"Voice Banao —
+  Direct Page"** button: AnyVoiceLab long-form page direct
+  khulta hai, isi channel ke Gmail/profile label note ke
+  saath (naya channel ho to bhi yahi page; login aap khud,
+  agent password/OTP kabhi nahi dalegi).
+- Script box mein script paste karein: characters, hisse
+  (har hissa 50,000 tak) aur takreeban duration dikhta hai.
+  Button script ka hissa **clipboard mein copy** karta hai
+  taake page par paste ho jaye; zyada lambi script ho to
+  har click agla hissa.
+- **Video script ke mutabiq utni hi bari** hogi jitni voice
+  hai (50,000 characters takreeban 60 minute).
+- **Clips mein voice nahi hogi** — clips sirf visuals; voice
+  download karke channel/tarikh folder mein **voice.mp3**
+  save + verify hoti hai. CapCut mein voice track pehle,
+  clips voice ke hisaab se trim/sync, animation/effects sab.
+- Terms wahi: AnyVoiceLab free plan par commercial use mana,
+  monetization ke liye Premium lazmi.
+
 App ke **Connectors** page par har platform ka card hai: Canva,
 CapCut, ChatGPT, Claude (Cloud AI), ElevenLabs, Facebook, Gemini,
 Google Drive, Ideogram, Leonardo, Pexels, Pixabay, Suno, Udio,

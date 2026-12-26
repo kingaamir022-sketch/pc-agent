@@ -302,6 +302,7 @@ public static class PermissionClassifier
             case CommandTypes.ConnectorGet:
             case CommandTypes.ConnectorRemove:
             case CommandTypes.CareBackupConfigure:
+            case CommandTypes.VoiceDirectPlan:
                 return null;
             case CommandTypes.PipelineCreate:
                 return PermissionCatalog.VideoEditing;
@@ -322,6 +323,7 @@ public static class PermissionClassifier
             case CommandTypes.FileSearch:
             case CommandTypes.CareBackupRun:
             case CommandTypes.SecurityEvidenceExport:
+            case CommandTypes.VoiceSave:
                 return PermissionCatalog.FilesFolders;
             case CommandTypes.SystemInfo:
             case CommandTypes.SystemStartup:

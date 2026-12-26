@@ -1475,6 +1475,59 @@ def build_parser() -> argparse.ArgumentParser:
                             "channel": a.channel}.items()
           if v is not None}))
 
+    p = sub.add_parser("voice-plan",
+                       help="voice.directPlan: AnyVoiceLab direct "
+                            "page plan is channel ke liye (script "
+                            "50,000 ke hisso mein, voice.mp3 "
+                            "jagah, CapCut tartib)")
+    _add_typed_options(p)
+    p.add_argument("--channel", default=None,
+                   help="channel ka naam/id LAZMI")
+    p.add_argument("--script", default=None,
+                   help="script text (characters/hisse ginne ke liye)")
+    p.add_argument("--script-file", default=None,
+                   help="script file ka rasta (PC par nahi, yahin se parha jayega)")
+    p.add_argument("--upload-date", default=None,
+                   help="upload tarikh 2027-01-10")
+    p.add_argument("--include-chunks", action="store_true",
+                   help="script ke hisse bhi wapas lo (clipboard paste ke liye)")
+    def _voice_plan(a):
+        script = a.script
+        if script is None and a.script_file:
+            with open(a.script_file, encoding="utf-8") as fh:
+                script = fh.read()
+        return cmd_typed(a, "voice.directPlan", {
+            k: v for k, v in {"channel": a.channel,
+                              "script": script,
+                              "uploadDate": a.upload_date,
+                              "includeChunks": a.include_chunks or None,
+                              }.items() if v is not None})
+    p.set_defaults(func=_voice_plan)
+
+    p = sub.add_parser("voice-save",
+                       help="voice.save: download ki hui voice "
+                            "channel/tarikh folder mein voice.mp3 "
+                            "save + verify")
+    _add_typed_options(p)
+    p.add_argument("--channel", default=None,
+                   help="channel ka naam/id LAZMI")
+    p.add_argument("--source-path", required=True,
+                   help="download ki hui voice file (PC par)")
+    p.add_argument("--destination-root", required=True,
+                   help="save ki bunyadi jagah (PC par); andar "
+                        "Channel/tarikh/voice.mp3 banega")
+    p.add_argument("--upload-date", default=None,
+                   help="upload tarikh 2027-01-10")
+    p.add_argument("--overwrite", action="store_true",
+                   help="purani voice.mp3 badalne ki tasdeeq")
+    p.set_defaults(func=lambda a: cmd_typed(a, "voice.save", {
+        k: v for k, v in {"channel": a.channel,
+                          "sourcePath": a.source_path,
+                          "destinationRoot": a.destination_root,
+                          "uploadDate": a.upload_date,
+                          "overwrite": a.overwrite or None,
+                          }.items() if v is not None}))
+
     p = sub.add_parser("pipeline-create",
                        help="pipeline.create: checkpointed video pipeline")
     _add_typed_options(p)
