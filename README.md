@@ -141,27 +141,30 @@ YouTube/Facebook, save Google Drive.
   nahi). Agent aisa workflow nahi karegi. Jaiz tareeqa: ek paid plan
   commercial kaam ke liye, ya plan ke andar voice library/design.
 
-## Video pipeline (ek tayyar shuda tartib)
+## Video pipeline (mukammal workflow, v0.6.8)
 
-Video ka kaam checkpoint steps mein hoga, har step par source, credits aur
-output file likhi jayegi, taake beech mein rukne par wahin se resume ho:
+Video ka kaam checkpoint steps mein isi tartib se hoga, har step par
+connector, halat, source, credits aur output file likhi jayegi, taake
+beech mein rukne par wahin se resume ho:
 
-1. Aap batayein material kahan se ayega.
-2. Claude competitor channel ki DNA samjhega (titles, hooks, lambai,
-   cadence, thumbnails, topics) — **original content, copy kabhi nahi** —
-   ya aap apna content/niche dein.
-3. Claude best title + script + thumbnail prompt dega; script YouTube
-   content/monetization policy par khud check hogi (reused/repetitious
-   content, AI disclosure, copyright, advertiser-friendly) aur checklist
-   workspace mein likhi jayegi.
-4. Thumbnail **sirf ChatGPT** se banega.
-5. Scenes ke clips Muse ya aap ke chune hue clip generator se.
-6. Clips workspace folder mein download.
-7. ElevenLabs voice script ke mutabiq.
-8. CapCut mein tartib se assembly — clips, voice sync, captions, music,
-   transitions — export + file verify (duration/resolution/audio) +
-   title/thumbnail/description package.
+1. **Title search pehle**, phir title **analyze tools** se check, phir
+   **cloud AI (Claude)** final title — cloud OK kare (title-ok approval)
+   to script ki taraf.
+2. **Script bhi isi tarha**: analyze tools se check, phir cloud AI final
+   script + description (script-ok approval); script YouTube policy par
+   self-check + checklist workspace mein.
+3. Sab galtiyan set hon to **cloud AI se har cheez ke prompts** — video
+   clips ke scene-by-scene, thumbnail ke.
+4. Har prompt wahan bheja jayega jahan banna hai: **clips prompts tartib
+   se clip generator ko**, **thumbnail prompt ChatGPT ko** (thumbnail
+   sirf ChatGPT se). Paid/credits par kharcha pehle dikha kar approval.
+5. Clips/thumbnail ban jayen to agent **clips folder bana kar sab save**
+   karega, phir **CapCut on karke script ke mutabiq editing** —
+   animation/effect jo kuch lagna ho sab — export + verify.
+6. Video ban jaye to **Muse ko bheji jayegi ya jahan aap select karein**
+   wahan save hogi: Google Drive, PC folder, YouTube ya Facebook.
 
+Original content hamesha, copy kabhi nahi.
 
 ## Koi hamla kare to?
 

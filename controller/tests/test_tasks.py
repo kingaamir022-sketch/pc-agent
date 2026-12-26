@@ -127,12 +127,23 @@ class TestTaskCli(unittest.TestCase):
                            "--material-source", "Downloads",
                            "--competitor-or-niche", "tech shorts",
                            "--clip-source", "claude",
+                           "--save-destination", "google-drive",
                            "--approved-cost-credits", "200", "--approved"])
         self.assertEqual(code, 0)
         ctype, params, _ = cli.sent[-1]
         self.assertEqual(ctype, "pipeline.create")
         self.assertEqual(params["materialSource"], "Downloads")
         self.assertEqual(params["approvedCostCredits"], 200.0)
+        self.assertEqual(params["saveDestination"], "google-drive")
+        # Gate approval checkpoint par jata hai (title/script/paid).
+        code, _ = cli.run(["task-checkpoint", "--task-id", "t1",
+                           "--step-index", "3", "--step-action",
+                           "complete", "--source", "claude",
+                           "--gate-approved"])
+        self.assertEqual(code, 0)
+        ctype, params, _ = cli.sent[-1]
+        self.assertEqual(ctype, "task.checkpoint")
+        self.assertTrue(params["gateApproved"])
 
     def test_connector_cli_and_cost_approval_flag(self):
         cli = CliCapture()

@@ -403,3 +403,30 @@ voice ElevenLabs, music Suno/Udio, stock Pexels/Pixabay, edit
 CapCut, upload YouTube/Facebook, save Google Drive. Pipeline
 11 steps: stock, music aur upload/save steps jud gaye.
 Mockup: `docs/mockups/12-connectors.png`.
+
+## v0.6.8 — Mukammal video workflow pipeline
+
+User tartib lock: (1) title search pehle, title analyze tools se
+check, phir cloud AI (Claude) — cloud OK kare to script ki taraf;
+(2) script bhi isi tarha analyze tools, final cloud AI
+title/script; (3) sab galtiyan set hon to cloud se har cheez ke
+prompts (video clips ke, thumbnail ke); (4) har prompt wahan
+bhejo jahan banna hai — clips prompts tartib se clip generator
+ko, thumbnail prompt ChatGPT ko; (5) clips/thumbnail ban jayen
+to agent clips folder bana kar save kare, CapCut on karke script
+ke mutabiq editing (animation/effect sab); (6) video ban jaye
+to Muse ko bheje / Aamir jis jagah save select kare wahan
+(Drive/PC folder/YouTube/Facebook chunna).
+
+Pipeline 16 steps isi tartib mein; har step ka connector maqsad
++ source + halat checkpoint mein. Approval gates step par hi
+hain: `title-ok`, `script-ok`, `paid-approval` (clips/music/
+voice — kharcha pehle dikhao), `destination-choice`. Gate wala
+step `gateApproved` ke baghair complete nahi hota, voice se
+gate approve nahi hota, agla gate `pendingApproval` mein saaf
+dikhta hai. Analyze steps source `analyze-tools`, final
+title/script/prompts sirf Claude, thumbnail sirf ChatGPT
+(locked rules barqarar). Save destination pehle select ho sakti
+hai (`saveDestination`), warna destination step par Aamir
+select karega. Checkpoint resume wahin se, done steps dobara
+nahi.

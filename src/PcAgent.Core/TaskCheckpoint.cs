@@ -222,6 +222,15 @@ public sealed class TaskStep
     [JsonPropertyName("sensitive")] public bool Sensitive { get; set; }
     /// <summary>External source used (e.g. chatgpt thumbnail, elevenlabs voice).</summary>
     [JsonPropertyName("source")] public string Source { get; set; } = "";
+    /// <summary>v0.6.8 workflow: is step ka connector maqsad
+    /// (title/script/thumbnail/clips/voice/edit/storage/upload...).
+    /// Jo cheez jis maqsad ke liye connect ho, kaam wahi se.</summary>
+    [JsonPropertyName("connectorPurpose")] public string ConnectorPurpose { get; set; } = "";
+    /// <summary>v0.6.8 approval gate: "" = koi gate nahi, warna
+    /// title-ok | script-ok | paid-approval | destination-choice.
+    /// Gate wala step gateApproved ke baghair complete nahi hota.</summary>
+    [JsonPropertyName("approvalGate")] public string ApprovalGate { get; set; } = "";
+    [JsonPropertyName("gateApproved")] public bool GateApproved { get; set; }
     [JsonPropertyName("costCredits")] public double CostCredits { get; set; }
     [JsonPropertyName("outputPath")] public string OutputPath { get; set; } = "";
     /// <summary>Policy checklist items verified for this step (script step).</summary>
@@ -235,6 +244,55 @@ public sealed class TaskPath
 {
     [JsonPropertyName("kind")] public string Kind { get; set; } = "source"; // source | output
     [JsonPropertyName("path")] public string Path { get; set; } = "";
+}
+
+/// <summary>v0.6.8 workflow approval gates (user tartib): title OK,
+/// script OK, paid/credits approval, save destination choice.
+/// Gate wala step approval ke baghair complete nahi hota; voice
+/// se gate approve nahi hota (dispatcher rokta hai).</summary>
+public static class ApprovalGates
+{
+    public const string TitleOk = "title-ok";
+    public const string ScriptOk = "script-ok";
+    public const string PaidApproval = "paid-approval";
+    public const string DestinationChoice = "destination-choice";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>
+    { TitleOk, ScriptOk, PaidApproval, DestinationChoice };
+
+    public static string Normalize(string? gate)
+    {
+        var g = (gate ?? "").Trim().ToLowerInvariant();
+        return All.Contains(g) ? g : "";
+    }
+
+    public static string Label(string? gate) => Normalize(gate) switch
+    {
+        TitleOk => "Title OK approval (cloud AI title final ho to aage)",
+        ScriptOk => "Script OK approval (cloud AI script final ho to aage)",
+        PaidApproval => "Paid/credits approval (kharcha pehle dikhao)",
+        DestinationChoice => "Save ki jagah select karo (Muse/Drive/PC folder/YouTube/Facebook)",
+        _ => "",
+    };
+}
+
+/// <summary>Video ban jaye to kahan jaye — Aamir select karta hai.</summary>
+public static class SaveDestinations
+{
+    public const string Muse = "muse";
+    public const string GoogleDrive = "google-drive";
+    public const string PcFolder = "pc-folder";
+    public const string YouTube = "youtube";
+    public const string Facebook = "facebook";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>
+    { Muse, GoogleDrive, PcFolder, YouTube, Facebook };
+
+    public static string Normalize(string? destination)
+    {
+        var d = (destination ?? "").Trim().ToLowerInvariant();
+        return All.Contains(d) ? d : "";
+    }
 }
 
 public sealed class TaskRecord
@@ -366,6 +424,9 @@ public sealed class TaskCheckpointManager
             CommandType = CheckpointRedactor.Clean(s.CommandType, 64),
             Sensitive = s.Sensitive,
             Source = CheckpointRedactor.Clean(s.Source, 64),
+            ConnectorPurpose = CheckpointRedactor.Clean(s.ConnectorPurpose, 64),
+            ApprovalGate = ApprovalGates.Normalize(s.ApprovalGate),
+            GateApproved = s.GateApproved && ApprovalGates.Normalize(s.ApprovalGate).Length > 0,
             CostCredits = Finite(s.CostCredits),
             OutputPath = CheckpointRedactor.Clean(s.OutputPath, 500),
             PolicyChecklist = CheckpointRedactor.CleanList(s.PolicyChecklist, 30),
@@ -448,7 +509,8 @@ public sealed class TaskCheckpointManager
     public TaskRecord Checkpoint(string taskId, int? stepIndex, string? stepAction,
         string? detail, string? pendingApproval, string? stateSummary,
         IReadOnlyList<TaskPath>? paths, string? source, double? costCredits,
-        string? outputPath, IReadOnlyList<string>? policyChecklist, string? note)
+        string? outputPath, IReadOnlyList<string>? policyChecklist, string? note,
+        bool? gateApproved = null)
     {
         TaskRecord? result = null;
         _store.Update(doc =>
@@ -463,7 +525,8 @@ public sealed class TaskCheckpointManager
             var now = _clock();
             if (stepIndex is not null && !string.IsNullOrWhiteSpace(stepAction))
                 ApplyStepAction(task, stepIndex.Value, stepAction.Trim().ToLowerInvariant(),
-                    source, costCredits, outputPath, policyChecklist, note, now);
+                    source, costCredits, outputPath, policyChecklist, note, now,
+                    gateApproved);
             if (detail is not null && task.NextStep() is { } current)
                 current.Detail = CheckpointRedactor.Clean(detail, 1000);
             if (pendingApproval is not null)
@@ -486,7 +549,8 @@ public sealed class TaskCheckpointManager
 
     private void ApplyStepAction(TaskRecord task, int stepIndex, string action,
         string? source, double? costCredits, string? outputPath,
-        IReadOnlyList<string>? policyChecklist, string? note, DateTimeOffset now)
+        IReadOnlyList<string>? policyChecklist, string? note, DateTimeOffset now,
+        bool? gateApproved = null)
     {
         var step = task.Steps.FirstOrDefault(s => s.Index == stepIndex)
             ?? throw new AgentException(ErrorCodes.InvalidCommand,
@@ -512,7 +576,15 @@ public sealed class TaskCheckpointManager
                 if (unfinishedEarlier)
                     throw new AgentException(ErrorCodes.InvalidCommand,
                         "Pehla step abhi baqi hai; steps tartib se complete honge.");
+                if (step.ApprovalGate.Length > 0 &&
+                    gateApproved != true && !step.GateApproved)
+                    throw new AgentException(ErrorCodes.ApprovalRequired,
+                        "Approval gate baqi hai: " +
+                        ApprovalGates.Label(step.ApprovalGate) +
+                        ". Pehle approval lein, phir gateApproved=true " +
+                        "ke saath step complete karein.");
                 ValidateStepCompletion(step, source, policyChecklist);
+                if (gateApproved == true) step.GateApproved = true;
                 step.Status = StepStatuses.Done;
                 step.FinishedAtUtc = now.ToString("o");
                 var next = task.Steps.OrderBy(s => s.Index)
@@ -523,8 +595,16 @@ public sealed class TaskCheckpointManager
                     if (next.Status == StepStatuses.Pending)
                         next.Status = StepStatuses.Current;
                     task.CurrentStepIndex = next.Index;
+                    // Agla step gate wala ho to halat mein saaf dikhe.
+                    task.PendingApproval = next.ApprovalGate.Length > 0 &&
+                                           !next.GateApproved
+                        ? ApprovalGates.Label(next.ApprovalGate) : "";
                 }
-                else task.CurrentStepIndex = stepIndex;
+                else
+                {
+                    task.CurrentStepIndex = stepIndex;
+                    task.PendingApproval = "";
+                }
                 break;
             }
             case "fail":
@@ -558,6 +638,24 @@ public sealed class TaskCheckpointManager
             throw new AgentException(ErrorCodes.PolicyRefused,
                 "Thumbnail sirf ChatGPT se banega (user rule). Is step ka source " +
                 "'chatgpt' hona chahiye; doosra source qabool nahi.");
+        if (step.CommandType is "pipeline.titleAnalyze" or
+                "pipeline.scriptAnalyze" &&
+            effectiveSource != "analyze-tools")
+            throw new AgentException(ErrorCodes.InvalidCommand,
+                "Analyze wala step pehle analyze tools se check hoga " +
+                "(source 'analyze-tools'), phir cloud AI ki taraf jayega.");
+        if (step.CommandType is "pipeline.titleCloud" or
+                "pipeline.script" or "pipeline.prompts" &&
+            effectiveSource != "claude")
+            throw new AgentException(ErrorCodes.PolicyRefused,
+                "Final title/script/prompts cloud AI (Claude) se honge " +
+                "(source 'claude'); doosra source qabool nahi.");
+        if (step.CommandType == "pipeline.destination" &&
+            !SaveDestinations.All.Contains(effectiveSource))
+            throw new AgentException(ErrorCodes.InvalidCommand,
+                "Save ki jagah Aamir select karega — in mein se ek " +
+                "source dein: " + string.Join(", ", SaveDestinations.All) +
+                " (Muse ko bhejo / Drive / PC folder / YouTube / Facebook).");
         if (step.CommandType == "pipeline.script" &&
             (policyChecklist is null || policyChecklist.Count == 0) &&
             step.PolicyChecklist.Count == 0)

@@ -390,9 +390,11 @@ New command types (same envelope/origin/OTP gates as section 4):
   fresh-OTP/approval gates likewise exempt in-scope approved work.
 - `task.checkpoint {taskId, stepIndex, stepAction: begin|complete|fail|
   uncertain, detail, pendingApproval, stateSummary, source, costCredits,
-  outputPath, policyChecklist[], note}` — completion is strictly ordered;
-  done steps cannot re-begin; `pipeline.thumbnail` completes only with
-  source `chatgpt`; `pipeline.script` only with the full policy checklist.
+  outputPath, policyChecklist[], note, gateApproved?}` — completion is
+  strictly ordered; done steps cannot re-begin; approval-gate steps
+  need `gateApproved:true` (voice refused); `pipeline.thumbnail`
+  completes only with source `chatgpt`; `pipeline.script` only with
+  the full policy checklist.
 - `task.resume {taskId}` — chat needs FRESH OTP session; voice only when no
   sensitive step remains. Returns task, `resumeFromStepIndex`, next step,
   `completedStepIndexes`, `uncertainStepIndexes`,
@@ -440,11 +442,30 @@ New command types (same envelope/origin/OTP gates as section 4):
   free pehle, paid par approval note, connect na ho to pehle
   connect karne ka saaf paigham.
 - `pipeline.create {workspaceId, title, materialSource,
-  competitorOrNiche, clipSource, approvedCostCredits}` creates the
-  8-step checkpointed video pipeline (material source -> Claude DNA/niche
-  -> title/script/thumbnail-prompt + policy checklist -> ChatGPT-only
-  thumbnail -> clips -> download to workspace -> ElevenLabs voice ->
-  CapCut assembly/export/verify/package).
+  competitorOrNiche, clipSource, saveDestination?,
+  approvedCostCredits}` creates the v0.6.8 16-step checkpointed
+  workflow, isi tartib mein: material/topic -> title search ->
+  title analyze tools -> cloud AI (Claude) final title
+  (gate `title-ok`) -> script analyze tools -> cloud AI final
+  script+description + policy checklist (gate `script-ok`) ->
+  cloud AI prompts (clips scene-by-scene + thumbnail) -> clips
+  prompts tartib se clip generator ko (gate `paid-approval`) ->
+  thumbnail prompt ChatGPT ko (ChatGPT-only) -> stock -> music
+  (paid gate) -> ElevenLabs voice (paid gate) -> agent clips
+  folder bana kar sab save+verify -> CapCut editing
+  animation/effect sab + export verify -> save jagah select
+  (gate `destination-choice`: `muse|google-drive|pc-folder|
+  youtube|facebook`) -> chuni jagah save/upload+verify.
+  Har step par `connectorPurpose`, `source` (connector),
+  `approvalGate`, `gateApproved`, halat (status) checkpoint mein
+  hai; resume wahin se, done steps dobara nahi. Gate wala step
+  `task.checkpoint {..., gateApproved:true}` ke baghair complete
+  nahi hota (`approval_required`); voice se gate approve refused.
+  Analyze steps sirf source `analyze-tools`, final
+  title/script/prompts sirf `claude`, thumbnail sirf `chatgpt`,
+  destination sirf upar wali list se. `saveDestination` pehle
+  select ho to destination gate approved rehta hai. Reply mein
+  `workflow` tartib, `gates[]`, `saveDestinations[]` ate hain.
 - Controller CLI equivalents: `task-create`, `task-checkpoint`,
   `task-list`, `task-resume`, `task-complete`, `task-pause`, `task-cancel`,
   `workspace-create/list/switch/archive`, `connector-add/list/use/catalog/choose/test`,

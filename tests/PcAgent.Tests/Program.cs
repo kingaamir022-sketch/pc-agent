@@ -1414,18 +1414,19 @@ TestAsync("resume rule: expiry mid-video-edit -> approved task COMPLETES", async
         "app.open", new { target = "capcut", taskId, stepIndex = 7 }));
     Assert(open.Ok, "in-scope running task work must continue: " + DataJson(open));
     // Remaining steps complete in order, still unverified (in scope).
-    // v0.6.7 pipeline 11 steps (stock/music/upload bhi).
-    for (int i = 0; i <= 10; i++)
+    // v0.6.8 workflow 16 steps; gates start par approved scope mein.
+    for (int i = 0; i <= 15; i++)
     {
         var ckpt = await expired.DispatchAsync(CommandObj.Create(
             "task.checkpoint",
             new
             {
                 taskId, stepIndex = i, stepAction = "complete",
-                source = i == 3 ? "chatgpt" : null,
-                policyChecklist = i == 2
+                source = i == 8 ? "chatgpt" : i >= 14 ? "pc-folder" : null,
+                gateApproved = true,
+                policyChecklist = i == 5
                     ? VideoPipelineTemplate.PolicyChecklistItems : null,
-                note = i == 9 ? "export verify ho gaya" : null,
+                note = i == 13 ? "export verify ho gaya" : null,
             }));
         Assert(ckpt.Ok, $"step {i}: " +
             JsonSerializer.Serialize(ckpt, JsonUtil.Options));
@@ -1782,35 +1783,60 @@ TestAsync("pipeline: ordering, thumbnail ChatGPT-only, script checklist, resume 
         "task.checkpoint",
         new { taskId, stepIndex = 3, stepAction = "complete", source = "chatgpt" }));
     Assert(!outOfOrder.Ok, "steps must complete in order");
-    // Steps 0,1 complete; script step needs policy checklist.
-    foreach (var i in new[] { 0, 1 })
+    // Tartib: 0 material, 1 title search, 2 title analyze,
+    // 3 cloud title (title-ok gate), 4 script analyze,
+    // 5 cloud script (checklist + script-ok), 6 prompts,
+    // 7 clips (paid gate), 8 thumbnail ChatGPT-only.
+    foreach (var i in new[] { 0, 1, 2 })
     {
         var r = await dispatcher.DispatchAsync(CommandObj.Create(
             "task.checkpoint", new { taskId, stepIndex = i, stepAction = "complete" }));
         Assert(r.Ok, DataJson(r));
     }
+    var noGate = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.checkpoint", new { taskId, stepIndex = 3, stepAction = "complete" }));
+    Assert(!noGate.Ok &&
+           noGate.Error!.Code == ErrorCodes.ApprovalRequired, DataJson(noGate));
+    var titleOk = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.checkpoint",
+        new { taskId, stepIndex = 3, stepAction = "complete",
+              source = "claude", gateApproved = true }));
+    Assert(titleOk.Ok, DataJson(titleOk));
+    var scriptAnalyze = await dispatcher.DispatchAsync(CommandObj.Create(
+        "task.checkpoint", new { taskId, stepIndex = 4, stepAction = "complete" }));
+    Assert(scriptAnalyze.Ok, DataJson(scriptAnalyze));
     var noChecklist = await dispatcher.DispatchAsync(CommandObj.Create(
-        "task.checkpoint", new { taskId, stepIndex = 2, stepAction = "complete" }));
-    Assert(!noChecklist.Ok && DataJson(noChecklist).Contains("checklist") ||
-           !noChecklist.Ok, DataJson(noChecklist));
+        "task.checkpoint",
+        new { taskId, stepIndex = 5, stepAction = "complete",
+              gateApproved = true }));
+    Assert(!noChecklist.Ok, DataJson(noChecklist));
     var script = await dispatcher.DispatchAsync(CommandObj.Create(
         "task.checkpoint",
-        new { taskId, stepIndex = 2, stepAction = "complete", source = "claude",
+        new { taskId, stepIndex = 5, stepAction = "complete", source = "claude",
+              gateApproved = true,
               policyChecklist = VideoPipelineTemplate.PolicyChecklistItems }));
     Assert(script.Ok, DataJson(script));
+    foreach (var i in new[] { 6, 7 })
+    {
+        var r = await dispatcher.DispatchAsync(CommandObj.Create(
+            "task.checkpoint",
+            new { taskId, stepIndex = i, stepAction = "complete",
+                  gateApproved = true }));
+        Assert(r.Ok, DataJson(r));
+    }
     // Thumbnail from any source other than ChatGPT refused.
     var wrongThumb = await dispatcher.DispatchAsync(CommandObj.Create(
         "task.checkpoint",
-        new { taskId, stepIndex = 3, stepAction = "complete", source = "claude" }));
+        new { taskId, stepIndex = 8, stepAction = "complete", source = "claude" }));
     Assert(!wrongThumb.Ok &&
            wrongThumb.Error!.Code == ErrorCodes.PolicyRefused, DataJson(wrongThumb));
     var thumb = await dispatcher.DispatchAsync(CommandObj.Create(
         "task.checkpoint",
-        new { taskId, stepIndex = 3, stepAction = "complete", source = "chatgpt",
+        new { taskId, stepIndex = 8, stepAction = "complete", source = "chatgpt",
               outputPath = Path.Combine(
                   workspaces.FolderPath(workspaces.Get(wsId)!), "thumb.png") }));
     Assert(thumb.Ok, DataJson(thumb));
-    // Crash mid-pipeline -> resume exactly at clips step (4).
+    // Crash mid-pipeline -> resume exactly at stock step (9).
     var tasks2 = MakeTasks(dir);
     tasks2.RecoverInterrupted();
     var (fresh, _, _) = MakeDispatcher(session: LoggedInSession(),
@@ -1818,12 +1844,12 @@ TestAsync("pipeline: ordering, thumbnail ChatGPT-only, script checklist, resume 
     var resumed = await fresh.DispatchAsync(CommandObj.Create(
         "task.resume", new { taskId }));
     Assert(resumed.Ok, DataJson(resumed));
-    Assert(DataJson(resumed).Contains("\"resumeFromStepIndex\":4"),
+    Assert(DataJson(resumed).Contains("\"resumeFromStepIndex\":9"),
         DataJson(resumed));
-    Assert(DataJson(resumed).Contains("\"completedStepIndexes\":[0,1,2,3]"),
+    Assert(DataJson(resumed).Contains(
+        "\"completedStepIndexes\":[0,1,2,3,4,5,6,7,8]"),
         DataJson(resumed));
 });
-
 
 
 
@@ -1977,17 +2003,102 @@ TestAsync("connectors v0.6.7: halat, connect local-only, test, choose", async ()
     Assert(off.Ok, DataJson(off));
     Assert(!connectors.List("claude").Single().Connected);
 
-    // Pipeline steps mein connector routing nazar aye.
+    // Pipeline steps mein connector routing nazar aye (v0.6.8 tartib).
     var steps = VideoPipelineTemplate.Steps("Downloads", "niche", "");
-    AssertEq(11, steps.Count);
+    AssertEq(16, steps.Count);
     Assert(steps.Any(st => st.CommandType == "pipeline.stock" &&
                             st.Source == "pexels"));
     Assert(steps.Any(st => st.CommandType == "pipeline.music" &&
                             st.Source == "suno"));
-    Assert(steps.Any(st => st.CommandType == "pipeline.upload" &&
-                            st.Source == "youtube"));
-    Assert(steps[2].Detail.Contains("description"));
-    AssertEq("chatgpt", steps[3].Source);
+    Assert(steps.Any(st => st.CommandType == "pipeline.thumbnail" &&
+                            st.Source == "chatgpt"));
+    Assert(steps.Any(st => st.CommandType == "pipeline.assembly" &&
+                            st.Detail.Contains("animation/effect")));
+});
+
+Test("workflow v0.6.8: tartib, gates, destination, checkpoint resume", () =>
+{
+    var steps = VideoPipelineTemplate.Steps("Downloads", "tech shorts", "");
+    // Tartib pin: title search -> analyze -> cloud OK -> script
+    // analyze -> cloud script -> prompts -> clips/thumbnail ->
+    // clips folder -> CapCut -> destination -> deliver.
+    AssertEq(string.Join(",", VideoPipelineTemplate.WorkflowOrder),
+        string.Join(",", steps.Select(st => st.CommandType)));
+    AssertEq("pipeline.titleSearch", steps[1].CommandType);
+    AssertEq("analyze-tools", steps[2].Source);
+    AssertEq("claude", steps[3].Source);
+    AssertEq(ApprovalGates.TitleOk, steps[3].ApprovalGate);
+    AssertEq("analyze-tools", steps[4].Source);
+    AssertEq("claude", steps[5].Source);
+    AssertEq(ApprovalGates.ScriptOk, steps[5].ApprovalGate);
+    AssertEq("claude", steps[6].Source); // har cheez ke prompts
+    AssertEq("clips", steps[7].ConnectorPurpose);
+    AssertEq(ApprovalGates.PaidApproval, steps[7].ApprovalGate);
+    AssertEq("chatgpt", steps[8].Source); // thumbnail prompt ChatGPT ko
+    AssertEq("agent", steps[12].Source); // clips folder agent save
+    AssertEq("capcut", steps[13].Source);
+    AssertEq(ApprovalGates.DestinationChoice, steps[14].ApprovalGate);
+    Assert(!steps[14].GateApproved, "destination pehle se select nahi");
+    // Har step ka connector maqsad hai.
+    Assert(steps.All(st => st.ConnectorPurpose.Length > 0));
+
+    // Destination pehle select ho to gate approved + source wahi.
+    var pre = VideoPipelineTemplate.Steps("", "niche", "", "google-drive");
+    Assert(pre[14].GateApproved && pre[14].Source == "google-drive");
+    AssertEq("google-drive", pre[15].Source);
+    var badDest = VideoPipelineTemplate.Steps("", "niche", "", "mars");
+    Assert(!badDest[14].GateApproved, "ghalat destination qabool nahi");
+
+    // Checkpoint: gates approval ke baghair complete nahi, resume wahin se.
+    var dir = TempDir("workflow068");
+    var mgr = new TaskCheckpointManager(
+        new ProtectedJsonStore<TaskStoreDocument>(
+            Path.Combine(dir, "tasks.bin")));
+    var task = mgr.Create("Video", "workflow", "chat", "ws1", steps);
+    void Done(int i, string? source = null, bool? gate = null,
+        List<string>? checklist = null) =>
+        mgr.Checkpoint(task.TaskId, i, "complete", null, null, null,
+            null, source, null, null, checklist, "ok", gate);
+    Done(0); Done(1); Done(2);
+    // Title-ok gate: approval ke baghair rukega.
+    var gateErr = "";
+    try { Done(3); } catch (AgentException ex) { gateErr = ex.Code; }
+    AssertEq(ErrorCodes.ApprovalRequired, gateErr);
+    Assert(mgr.Get(task.TaskId)!.PendingApproval.Contains("Title OK"),
+        mgr.Get(task.TaskId)!.PendingApproval);
+    Done(3, gate: true);
+    Done(4);
+    // Script: checklist + script-ok dono lazmi.
+    gateErr = "";
+    try { Done(5, checklist: VideoPipelineTemplate.PolicyChecklistItems.ToList()); }
+    catch (AgentException ex) { gateErr = ex.Code; }
+    AssertEq(ErrorCodes.ApprovalRequired, gateErr);
+    Done(5, gate: true,
+        checklist: VideoPipelineTemplate.PolicyChecklistItems.ToList());
+    Done(6);
+    // Paid gate clips par.
+    gateErr = "";
+    try { Done(7); } catch (AgentException ex) { gateErr = ex.Code; }
+    AssertEq(ErrorCodes.ApprovalRequired, gateErr);
+    Done(7, gate: true);
+    Done(8); Done(9);
+    // Pause + resume: agla step music (10), done steps dobara nahi.
+    mgr.Pause(task.TaskId, "test_pause");
+    var resumed = mgr.MarkResumed(task.TaskId);
+    AssertEq(10, resumed.CurrentStepIndex);
+    AssertEq(StepStatuses.Done, resumed.Steps[9].Status);
+    Done(10, gate: true); Done(11, gate: true);
+    Done(12); Done(13);
+    // Destination ghalat jagah qabool nahi, sahi jagah gate ke saath.
+    gateErr = "";
+    try { Done(14, source: "mars", gate: true); }
+    catch (AgentException ex) { gateErr = ex.Code; }
+    AssertEq(ErrorCodes.InvalidCommand, gateErr);
+    Done(14, source: "youtube", gate: true);
+    Done(15, source: "youtube");
+    var final = mgr.Get(task.TaskId)!;
+    Assert(final.Steps.All(st => st.Status == StepStatuses.Done));
+    AssertEq("", final.PendingApproval);
 });
 
 // ---------- health monitor: 3 alerts, auto-shutdown, boot repair ----------

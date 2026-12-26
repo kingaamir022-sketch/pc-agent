@@ -1261,6 +1261,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output-path", default=None)
     p.add_argument("--policy-checklist-json", default=None)
     p.add_argument("--note", default=None)
+    p.add_argument("--gate-approved", action="store_true",
+                   help="approval gate (title-ok/script-ok/paid/"
+                        "destination) approve karke step complete; "
+                        "voice par agent refuse karta hai")
     p.set_defaults(func=lambda a: cmd_typed(a, "task.checkpoint", {
         k: v for k, v in {
             "taskId": a.task_id, "stepIndex": a.step_index,
@@ -1270,7 +1274,9 @@ def build_parser() -> argparse.ArgumentParser:
             "costCredits": a.cost_credits, "outputPath": a.output_path,
             "policyChecklist": _json_arg(a.policy_checklist_json,
                                          "--policy-checklist-json"),
-            "note": a.note}.items() if v is not None}))
+            "note": a.note,
+            "gateApproved": True if a.gate_approved else None,
+            }.items() if v is not None}))
 
     p = sub.add_parser("task-list", help="task.list: list checkpoints")
     _add_typed_options(p)
@@ -1428,12 +1434,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--clip-source", default=None,
                    help="claude or the chosen clip generator")
     p.add_argument("--approved-cost-credits", type=float, default=0.0)
+    p.add_argument("--save-destination", default=None,
+                   choices=("muse", "google-drive", "pc-folder",
+                            "youtube", "facebook"),
+                   help="video kahan jaye (Aamir select kare); "
+                        "na dein to destination gate par poochha jayega")
     p.set_defaults(func=lambda a: cmd_typed(a, "pipeline.create", {
-        "workspaceId": a.workspace_id, "title": a.title or "Video pipeline",
-        "materialSource": a.material_source or "",
-        "competitorOrNiche": a.competitor_or_niche or "",
-        "clipSource": a.clip_source or "",
-        "approvedCostCredits": a.approved_cost_credits}))
+        k: v for k, v in {
+            "workspaceId": a.workspace_id,
+            "title": a.title or "Video pipeline",
+            "materialSource": a.material_source or "",
+            "competitorOrNiche": a.competitor_or_niche or "",
+            "clipSource": a.clip_source or "",
+            "saveDestination": a.save_destination,
+            "approvedCostCredits": a.approved_cost_credits,
+        }.items() if v is not None}))
 
     # Muse-like shell: chats/memory/goals/schedules/proactive/approvals.
     def _shell(name, help_text, command_type, params_fn, extra=None):

@@ -1245,6 +1245,11 @@ public sealed class CommandDispatcher
                 var existing = _opt.Tasks.Get(taskId)
                     ?? throw new AgentException(ErrorCodes.NotFound,
                         "Task checkpoint nahi mila: " + taskId);
+                if (OptBool(p, "gateApproved") == true &&
+                    CommandOrigins.Parse(cmd.Origin) == CommandOrigin.Voice)
+                    throw new AgentException(ErrorCodes.VoiceRefused,
+                        "Approval gate voice se approve nahi hota; " +
+                        "chat se approval dein.");
                 var paths = Prop(p, "paths") is null ? null : ParsePaths(p);
                 ValidateOutputPaths(existing.WorkspaceId, paths,
                     OptString(p, "outputPath"));
@@ -1254,7 +1259,7 @@ public sealed class CommandDispatcher
                     OptString(p, "stateSummary"), paths,
                     OptString(p, "source"), OptDouble(p, "costCredits"),
                     OptString(p, "outputPath"), OptStringArray(p, "policyChecklist"),
-                    OptString(p, "note"));
+                    OptString(p, "note"), OptBool(p, "gateApproved"));
                 AppendWorkspaceActivity(task, cmd.Type, true, null, cmd.Origin);
                 return TaskPayload(task);
             }
@@ -1484,10 +1489,16 @@ public sealed class CommandDispatcher
                 var workspace = _opt.Workspaces.Get(workspaceId)
                     ?? throw new AgentException(ErrorCodes.NotFound,
                         "Workspace nahi mila: " + workspaceId);
+                var saveDestination = OptString(p, "saveDestination") ?? "";
+                if (saveDestination.Trim().Length > 0 &&
+                    SaveDestinations.Normalize(saveDestination).Length == 0)
+                    throw Invalid("saveDestination in mein se ho: " +
+                        string.Join(", ", SaveDestinations.All));
                 var steps = VideoPipelineTemplate.Steps(
                     OptString(p, "materialSource") ?? "",
                     OptString(p, "competitorOrNiche") ?? "",
-                    OptString(p, "clipSource") ?? "");
+                    OptString(p, "clipSource") ?? "",
+                    saveDestination);
                 var task = _opt.Tasks.Create(
                     OptString(p, "title") ?? "Video pipeline",
                     OptString(p, "goalSummary") ??
@@ -1510,14 +1521,26 @@ public sealed class CommandDispatcher
                     policyChecklistRequired =
                         VideoPipelineTemplate.PolicyChecklistItems,
                     workspaceFolder = _opt.Workspaces.FolderPath(workspace),
+                    workflow = VideoPipelineTemplate.WorkflowOrder,
+                    gates = steps.Where(st => st.ApprovalGate.Length > 0)
+                        .Select(st => new
+                        {
+                            step = st.CommandType,
+                            gate = st.ApprovalGate,
+                            label = ApprovalGates.Label(st.ApprovalGate),
+                            approved = st.GateApproved,
+                        }).ToList(),
+                    saveDestinations = SaveDestinations.All.ToArray(),
                     rules = new[]
                     {
-                        "Thumbnail sirf ChatGPT se.",
-                        "Script/title/description cloud AI (Claude) se; voice ElevenLabs, music Suno/Udio ya free, stock Pexels/Pixabay, edit CapCut, upload YouTube/Facebook.",
-                        "Jo connector connect nahi, pehle Connectors page se connect karein (login user khud). Paid/credits par pehle approval.",
+                        "Tartib: title search -> title analyze tools -> cloud AI final title (title-ok) -> script analyze tools -> cloud AI final script (script-ok) -> cloud prompts -> clips prompts clip generator ko + thumbnail prompt ChatGPT ko -> clips folder save -> CapCut editing animation/effect sab -> save jagah select -> wahan bhejo.",
+                        "Thumbnail sirf ChatGPT se; final title/script/prompts sirf cloud AI (Claude) se.",
+                        "Voice ElevenLabs, music Suno/Udio ya free, stock Pexels/Pixabay, edit CapCut.",
+                        "Paid/credits par kharcha pehle dikha kar approval (paid-approval gate); gate voice se approve nahi hota.",
+                        "Jo connector connect nahi, pehle Connectors page se connect karein (login user khud).",
                         "Script policy checklist lazmi (reused/repetitious, AI disclosure, copyright, advertiser-friendly).",
                         "ElevenLabs account rotation/limit evasion mana hai.",
-                        "Har external step ka source + cost + output path checkpoint mein likhein.",
+                        "Har step ka connector, halat, source + cost + output path checkpoint mein likhein; resume wahin se hoga.",
                     },
                 };
             }
@@ -1776,6 +1799,9 @@ public sealed class CommandDispatcher
                 CostCredits = OptDouble(item, "costCredits") ?? 0,
                 OutputPath = OptString(item, "outputPath") ?? "",
                 PolicyChecklist = OptStringArray(item, "policyChecklist") ?? new(),
+                ConnectorPurpose = OptString(item, "connectorPurpose") ?? "",
+                ApprovalGate = OptString(item, "approvalGate") ?? "",
+                GateApproved = OptBool(item, "gateApproved") ?? false,
             });
         }
         return steps;

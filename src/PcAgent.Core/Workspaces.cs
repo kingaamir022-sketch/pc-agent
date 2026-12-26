@@ -595,10 +595,27 @@ public sealed class ConnectorRegistry
 // ---------------------------------------------------------------------
 
 /// <summary>
-/// Checkpointed video pipeline (user phase module, 2026-12-24). Steps run
-/// strictly in order and resume mid-pipeline after a fresh login. Original
-/// content only: competitor analysis informs structure, never copying.
-/// Thumbnail ONLY via ChatGPT; voice via ElevenLabs; assembly in CapCut.
+/// Checkpointed video pipeline — v0.6.8 mukammal workflow (user
+/// tartib, 2026-12-26). Steps isi tartib mein, har step ka
+/// connector + halat + approval gate, checkpoint resume wahin se:
+///
+///  1. Title search pehle, title analyze tools se check, phir
+///     cloud AI (Claude) — cloud OK kare to script ki taraf.
+///  2. Script bhi isi tarha: analyze tools, final cloud AI
+///     title/script.
+///  3. Sab galtiyan set hon to cloud se har cheez ke prompts:
+///     video clips ke, thumbnail ke.
+///  4. Har prompt wahan bhejo jahan banna hai: clips prompts
+///     tartib se clip generator ko, thumbnail prompt ChatGPT ko.
+///  5. Clips/thumbnail ban jayen to agent clips folder bana kar
+///     save kare, CapCut on karke script ke mutabiq editing
+///     (animation/effect sab).
+///  6. Video ban jaye to Muse ko bheje / Aamir jis jagah save
+///     select kare wahan (Drive/PC folder/YouTube/Facebook).
+///
+/// Gates: title-ok, script-ok, paid-approval (clips/music/voice),
+/// destination-choice. Original content only; thumbnail SIRF
+/// ChatGPT; final title/script/prompts SIRF cloud AI (Claude).
 /// </summary>
 public static class VideoPipelineTemplate
 {
@@ -611,108 +628,227 @@ public static class VideoPipelineTemplate
         "advertiser-friendly: advertiser-friendly guidelines pass",
     };
 
+    /// <summary>Workflow tartib (command types) — tests pin karte hain.</summary>
+    public static readonly string[] WorkflowOrder =
+    {
+        "pipeline.material",
+        "pipeline.titleSearch",
+        "pipeline.titleAnalyze",
+        "pipeline.titleCloud",
+        "pipeline.scriptAnalyze",
+        "pipeline.script",
+        "pipeline.prompts",
+        "pipeline.clips",
+        "pipeline.thumbnail",
+        "pipeline.stock",
+        "pipeline.music",
+        "pipeline.voice",
+        "pipeline.clipsSave",
+        "pipeline.assembly",
+        "pipeline.destination",
+        "pipeline.deliver",
+    };
+
     public static List<TaskStep> Steps(string materialSource,
-        string competitorOrNiche, string clipSource)
+        string competitorOrNiche, string clipSource,
+        string saveDestination = "")
     {
         var clip = string.IsNullOrWhiteSpace(clipSource)
-            ? "claude-or-chosen-clip-generator"
+            ? "clip-generator"
             : CheckpointRedactor.Clean(clipSource, 64).ToLowerInvariant();
+        var destination = SaveDestinations.Normalize(saveDestination);
+        var niche = CheckpointRedactor.Clean(competitorOrNiche, 500);
         return new List<TaskStep>
         {
             new()
             {
-                Title = "Material source confirm karo",
-                Detail = "User ne bataya material kahan se aayega: " +
-                         CheckpointRedactor.Clean(materialSource, 500),
+                Title = "Topic/niche + material source confirm karo",
+                Detail = "User ka topic/niche ya competitor: " + niche +
+                         ". Material kahan se aayega: " +
+                         CheckpointRedactor.Clean(materialSource, 500) +
+                         ". Original content, copy kabhi nahi.",
                 CommandType = "pipeline.material",
                 Source = "user",
+                ConnectorPurpose = ConnectorPurposes.Research,
+            },
+            // 1) Title: search -> analyze tools -> cloud AI OK
+            new()
+            {
+                Title = "Title search karo",
+                Detail = "Pehle title search: competitor/niche ke " +
+                         "chalne wale titles, hooks aur demand dekho. " +
+                         "Title candidates workspace mein likho.",
+                CommandType = "pipeline.titleSearch",
+                Source = "youtube",
+                ConnectorPurpose = ConnectorPurposes.Research,
             },
             new()
             {
-                Title = "Competitor DNA / niche analysis (Claude)",
-                Detail = "Competitor channel ka DNA: titles, hooks, length, " +
-                         "cadence, thumbnails, pillars — ya user ka content/niche: " +
-                         CheckpointRedactor.Clean(competitorOrNiche, 500) +
-                         ". Original content, copy kabhi nahi.",
-                CommandType = "pipeline.analysis",
+                Title = "Title analyze tools se check karo",
+                Detail = "Title candidates analyze tools se check: " +
+                         "search demand, competition, CTR/length, " +
+                         "galtiyan set karo. Natija note mein likho, " +
+                         "phir cloud AI ki taraf bhejo.",
+                CommandType = "pipeline.titleAnalyze",
+                Source = "analyze-tools",
+                ConnectorPurpose = ConnectorPurposes.Research,
+            },
+            new()
+            {
+                Title = "Cloud AI (Claude) final title — OK ho to script",
+                Detail = "Analyze natija cloud AI (Claude) ko do; " +
+                         "cloud best final title de. Cloud OK kare " +
+                         "tab hi script ki taraf barho (title-ok gate).",
+                CommandType = "pipeline.titleCloud",
                 Source = "claude",
+                ConnectorPurpose = ConnectorPurposes.Title,
+                ApprovalGate = ApprovalGates.TitleOk,
+            },
+            // 2) Script: analyze tools -> final cloud AI
+            new()
+            {
+                Title = "Script analyze tools se check karo",
+                Detail = "Script ka khaka/hook/structure analyze " +
+                         "tools se check: retention, length, policy " +
+                         "galtiyan set karo. Natija note mein likho.",
+                CommandType = "pipeline.scriptAnalyze",
+                Source = "analyze-tools",
+                ConnectorPurpose = ConnectorPurposes.Research,
             },
             new()
             {
-                Title = "Title + script + description + thumbnail prompt (Claude)",
-                Detail = "Cloud AI (Claude) se best title, script, " +
-                         "description aur thumbnail prompt. Script ko " +
-                         "YouTube content + monetization policies par self-check " +
-                         "karke checklist workspace mein likho.",
+                Title = "Cloud AI (Claude) final script + description",
+                Detail = "Cloud AI (Claude) final title ke mutabiq " +
+                         "script + description de. Script ko YouTube " +
+                         "content + monetization policies par " +
+                         "self-check karke checklist likho. Script " +
+                         "OK ho tab aage (script-ok gate).",
                 CommandType = "pipeline.script",
                 Source = "claude",
+                ConnectorPurpose = ConnectorPurposes.Script,
+                ApprovalGate = ApprovalGates.ScriptOk,
             },
+            // 3) Cloud se har cheez ke prompts
             new()
             {
-                Title = "Thumbnail generate karo (sirf ChatGPT)",
-                Detail = "Thumbnail SIRF ChatGPT se, script wale prompt se. " +
-                         "Doosra source mana hai.",
-                CommandType = "pipeline.thumbnail",
-                Source = "chatgpt",
+                Title = "Cloud AI se har cheez ke prompts lo",
+                Detail = "Sab galtiyan set hon to cloud AI (Claude) " +
+                         "se prompts: har scene ke video clip " +
+                         "prompts tartib se, thumbnail prompt, aur " +
+                         "voice/music ke notes. Prompts workspace " +
+                         "mein scene number ke saath save karo.",
+                CommandType = "pipeline.prompts",
+                Source = "claude",
+                ConnectorPurpose = ConnectorPurposes.Script,
             },
+            // 4) Har prompt wahan jahan banna hai
             new()
             {
-                Title = "Script scenes se clips banao",
-                Detail = "Scenes Muse ya user ke chune hue clip generator ko jayein.",
+                Title = "Clips prompts tartib se clip generator ko bhejo",
+                Detail = "Har scene ka clip prompt tartib se clip " +
+                         "generator ko bhejo, clips banwao. Paid/" +
+                         "credits ho to kharcha pehle dikha kar " +
+                         "approval (paid-approval gate); free ho to " +
+                         "note mein free likho.",
                 CommandType = "pipeline.clips",
                 Source = clip,
+                ConnectorPurpose = ConnectorPurposes.Clips,
+                ApprovalGate = ApprovalGates.PaidApproval,
             },
             new()
             {
-                Title = "Clips workspace folder mein download karo",
-                Detail = "Har clip workspace folder mein, source + cost checkpoint mein.",
-                CommandType = "pipeline.download",
-                Source = clip,
+                Title = "Thumbnail prompt ChatGPT ko — thumbnail banao",
+                Detail = "Thumbnail prompt SIRF ChatGPT ko bhejo, " +
+                         "thumbnail wahi se bane. Doosra source " +
+                         "mana hai.",
+                CommandType = "pipeline.thumbnail",
+                Source = "chatgpt",
+                ConnectorPurpose = ConnectorPurposes.Thumbnail,
             },
             new()
             {
                 Title = "Stock video/photo lo (Pexels/Pixabay)",
-                Detail = "Jahan asal stock chahiye wahan Pexels/Pixabay se " +
-                         "free stock, license check karke. Na chahiye ho " +
-                         "to step skip likh kar aage barho.",
+                Detail = "Jahan asal stock chahiye wahan Pexels/" +
+                         "Pixabay se free stock, license check " +
+                         "karke. Na chahiye ho to note mein skip " +
+                         "likh kar aage barho.",
                 CommandType = "pipeline.stock",
                 Source = "pexels",
+                ConnectorPurpose = ConnectorPurposes.Stock,
             },
             new()
             {
                 Title = "Music banao/chuno (Suno/Udio ya free)",
-                Detail = "Background music Suno/Udio se (credits par " +
-                         "pehle approval) ya Pixabay/CapCut free music. " +
+                Detail = "Background music Suno/Udio se ya free " +
+                         "music. Credits par kharcha pehle dikha " +
+                         "kar approval (paid-approval gate). " +
                          "Copyright rights check lazmi.",
                 CommandType = "pipeline.music",
                 Source = "suno",
+                ConnectorPurpose = ConnectorPurposes.Music,
+                ApprovalGate = ApprovalGates.PaidApproval,
             },
             new()
             {
                 Title = "ElevenLabs voice generate karo",
-                Detail = "Script ke mutabiq voice; credits kharch se pehle approval. " +
+                Detail = "Script ke mutabiq voice. Credits kharch " +
+                         "se pehle approval (paid-approval gate). " +
                          "Account rotation/limit evasion mana hai.",
                 CommandType = "pipeline.voice",
                 Source = "elevenlabs",
+                ConnectorPurpose = ConnectorPurposes.Voice,
+                ApprovalGate = ApprovalGates.PaidApproval,
+            },
+            // 5) Clips folder save + CapCut editing
+            new()
+            {
+                Title = "Clips folder bana kar sab save karo",
+                Detail = "Agent workspace mein clips folder banaye; " +
+                         "clips tartib se (scene number naam mein), " +
+                         "thumbnail, voice, music wahan save kare. " +
+                         "Count + size verify karke outputPath likho.",
+                CommandType = "pipeline.clipsSave",
+                Source = "agent",
+                ConnectorPurpose = ConnectorPurposes.Storage,
             },
             new()
             {
-                Title = "CapCut assembly + export + verify",
-                Detail = "Tartib: clips, voice sync, captions, music, transitions. " +
-                         "Export ke baad verify: duration, resolution, audio maujood. " +
-                         "Saath title/thumbnail/description package.",
+                Title = "CapCut on karke script ke mutabiq editing + export",
+                Detail = "CapCut kholo, clips script ki tartib se " +
+                         "lagao, voice sync, captions, music, " +
+                         "animation/effect jo kuch lagna ho sab " +
+                         "lagao (zoom/pan, transitions). Export ke " +
+                         "baad verify: duration, resolution, audio.",
                 CommandType = "pipeline.assembly",
                 Source = "capcut",
+                ConnectorPurpose = ConnectorPurposes.Edit,
+            },
+            // 6) Save destination Aamir select kare
+            new()
+            {
+                Title = "Save ki jagah select karo",
+                Detail = "Video ban gayi — Aamir select kare kahan " +
+                         "jaye: muse (Muse ko bhejo), google-drive, " +
+                         "pc-folder, youtube ya facebook. Chuni " +
+                         "jagah source mein likho " +
+                         "(destination-choice gate).",
+                CommandType = "pipeline.destination",
+                Source = destination.Length > 0 ? destination : "user",
+                ConnectorPurpose = ConnectorPurposes.Storage,
+                ApprovalGate = ApprovalGates.DestinationChoice,
+                GateApproved = destination.Length > 0,
             },
             new()
             {
-                Title = "Upload + save (YouTube/Facebook, Drive backup)",
-                Detail = "User ki approval se YouTube/Facebook upload; " +
-                         "final video + title/thumbnail/description " +
-                         "Google Drive par save. AI label jahan lazmi " +
-                         "ho wahan ON (user app mein tasdeeq karega).",
-                CommandType = "pipeline.upload",
-                Source = "youtube",
+                Title = "Chuni jagah par save/upload + verify",
+                Detail = "Video + title/thumbnail/description chuni " +
+                         "jagah par bhejo/save karo aur verify karo. " +
+                         "YouTube/Facebook ho to AI label jahan " +
+                         "lazmi ho ON (user app mein tasdeeq). " +
+                         "Asal destination source mein likho.",
+                CommandType = "pipeline.deliver",
+                Source = destination.Length > 0 ? destination : "user",
+                ConnectorPurpose = ConnectorPurposes.Upload,
             },
         };
     }

@@ -197,9 +197,15 @@ python3 pc_agent.py connector-add --label "ElevenLabs main" \
 python3 pc_agent.py connector-use --connector-id <id> --workspace-id <id> \
   --task-kind voice --estimated-credits 50 --approved
 
+# v0.6.8 workflow: title search -> analyze -> cloud title (title-ok)
+# -> script analyze -> cloud script (script-ok) -> cloud prompts ->
+# clips generator + thumbnail ChatGPT -> clips folder -> CapCut ->
+# save destination select -> deliver. Gate step complete karte waqt
+# task-checkpoint --gate-approved lazmi hai (voice par refused).
 python3 pc_agent.py pipeline-create --workspace-id <id> \
   --material-source Downloads --competitor-or-niche "tech shorts" \
-  --clip-source claude --approved-cost-credits 200 --approved
+  --clip-source clip-generator --save-destination google-drive \
+  --approved-cost-credits 200 --approved
 ```
 
 ElevenLabs account rotation / limit evasion (multiple Gmail accounts for

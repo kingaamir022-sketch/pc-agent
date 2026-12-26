@@ -54,7 +54,7 @@ decrypted by C# Core, C# envelope decrypted by Python.
 | task.create/checkpoint/get/list/pause/resume/complete/cancel | OK (fake-OS dispatcher + checkpoint tests) |
 | workspace.create/list/switch/archive/get | OK (isolation tests) |
 | connector.register/list/get/remove/use | OK (registry/permission/cost-gate tests) |
-| pipeline.create (8-step checkpointed video pipeline) | OK (ordering/checklist/thumbnail-source tests) |
+| pipeline.create (v0.6.8 16-step workflow: title search/analyze/cloud title-ok, script analyze/cloud script-ok, cloud prompts, clips+thumbnail routing, clips folder, CapCut, destination-choice, deliver) | OK (tartib/gates/destination/resume tests pin) |
 | care.status/check/report/folderReport/backupRun (+ backupConfigure local-only) | OK logic+tests (fake signals); Windows sensors/backup copy Compile-only |
 
 ## Security
@@ -91,7 +91,7 @@ decrypted by C# Core, C# envelope decrypted by Python.
 | Workspace isolation (tasks/outputs/activity log), output-path containment | OK |
 | Connector registry masked-only, secret params refused, attestation for 2nd account, workspace+kind+cost gates, spend recorded | OK |
 | ElevenLabs rotation/limit-evasion refusal + lawful alternative (agent + controller) | OK |
-| Pipeline: ordered steps, script policy checklist required, thumbnail ChatGPT-only, source/cost/output per step, resume mid-pipeline | OK logic; live platform generation **untested** (live phase with user) |
+| Pipeline: ordered steps, approval gates (title-ok/script-ok/paid/destination, voice gate refused), script policy checklist required, thumbnail ChatGPT-only, final title/script/prompts Claude-only, connector+halat per step, resume mid-pipeline | OK logic; live platform generation **untested** (live phase with user) |
 
 ## Transports / relay / controller
 | Piece | Status |
