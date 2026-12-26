@@ -276,14 +276,14 @@ internal static class Program
             }
 
             guard.Step("host_create");
-            host = new AgentHost(decision.SafeMode, guard);
+            host = new AgentHost(decision.SafeMode, guard, timing);
             timing.Mark("host_ready");
             guard.TryRun(host.StartTransports, "start_transports",
                 safeModeNextLaunch: true);
             timing.Mark("transports_started");
 
             guard.Step("form_create");
-            form = new MainForm(host);
+            form = new MainForm(host, timing);
             timing.Mark("form_built");
             form.Shown += (_, _) =>
             {

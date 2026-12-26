@@ -198,6 +198,16 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.9.3 — fast open (loading dair fix)
+
+- Window **foran** khulti hai: fresh open par sirf Chats banta
+  hai, Home/Settings modal/baaki pages window ke baad
+  background mein saans le le kar tayyar hote hain.
+- Data refresh, floating assistant, update check aur security
+  check sab window nazar aane ke **baad** chalte hain.
+- Har startup step ka waqt `startup.log` mein alag alag likha
+  jata hai taake dair ki asal jagah saaf pata chale.
+
 ### v0.9.0 — Muse web layout same-to-same
 
 - Bayein **patli icon rail** (chat, search, spaces, ideas,

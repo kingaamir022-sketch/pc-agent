@@ -80,9 +80,13 @@ public sealed class AgentHost : IDisposable
     private string TokenPath => Path.Combine(DataDir, "device-token.bin");
     private string RsaPath => Path.Combine(DataDir, "device-rsa.bin");
 
+    private readonly StartupTiming? _timing;
+
     public AgentHost(bool safeMode = false,
-        StartupGuard? startupGuard = null)
+        StartupGuard? startupGuard = null,
+        StartupTiming? timing = null)
     {
+        _timing = timing;
         SafeMode = safeMode;
         DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PcAgent");
@@ -94,11 +98,21 @@ public sealed class AgentHost : IDisposable
         // lazmi khule.
         StartupGuard.Step("host_settings");
         Settings = AgentSettings.Load(SettingsPath);
+        var settingsChanged = false;
         if (string.IsNullOrWhiteSpace(Settings.DeviceId))
+        {
             Settings.DeviceId = Guid.NewGuid().ToString();
+            settingsChanged = true;
+        }
         if (string.IsNullOrWhiteSpace(Settings.DeviceName))
+        {
             Settings.DeviceName = Environment.MachineName;
-        Settings.Save(SettingsPath);
+            settingsChanged = true;
+        }
+        // v0.9.3: har launch par settings file dobara likhna
+        // startup ke raaste mein fazool disk kaam tha.
+        if (settingsChanged) Settings.Save(SettingsPath);
+        _timing?.Mark("host_settings_done");
         // STOP restart/update ke baad bhi barqarar: halat settings se
         // aati hai aur har tabdeeli wahin save hoti hai.
         Stop = new EmergencyStopState(Settings.EmergencyStopped,
@@ -121,10 +135,12 @@ public sealed class AgentHost : IDisposable
         if (token is not null) DeviceToken = System.Text.Encoding.UTF8.GetString(token);
         if (IsPaired) Pairing.MarkPairedFromStorage();
 
+        _timing?.Mark("host_identity_done");
         StartupGuard.Step("host_logs");
         ActivityLog = new ActivityLog(Path.Combine(DataDir, "activity.jsonl"));
         Security = new SecurityMonitor(
             new SecurityLog(Path.Combine(DataDir, "security.jsonl")));
+        _timing?.Mark("host_logs_done");
         StartupGuard.Step("host_login");
         Login = new LoginService(
             new ProtectedJsonStore<LoginCredentialDocument>(
@@ -156,6 +172,7 @@ public sealed class AgentHost : IDisposable
                 DpapiStore.Protect, DpapiStore.Unprotect),
             logEvent: (evt, detail) =>
                 Security.Record(evt, "info", null, null, detail));
+        _timing?.Mark("host_stores_done");
         StartupGuard.Step("host_shell");
         Shell = new ShellManager(
             new ProtectedJsonStore<ShellStoreDocument>(
@@ -183,6 +200,7 @@ public sealed class AgentHost : IDisposable
                 storePath: Path.Combine(DataDir, "comment-replies.json")),
         };
         // Health alert email band hai (SMTP hata diya gaya): email null.
+        _timing?.Mark("host_shell_done");
         StartupGuard.Step("host_health_care");
         Health = CommandDispatcher.CreateDefaultHealth(dispatcherOptions,
             email: null,
@@ -195,8 +213,10 @@ public sealed class AgentHost : IDisposable
                 Path.Combine(DataDir, "care.bin"),
                 DpapiStore.Protect, DpapiStore.Unprotect));
         dispatcherOptions.Care = Care;
+        _timing?.Mark("host_health_care_done");
         StartupGuard.Step("host_dispatcher");
         Dispatcher = new CommandDispatcher(dispatcherOptions);
+        _timing?.Mark("host_dispatcher_done");
         // Startup speed: crash recovery + khyal startup note window
         // khulne ke baad background mein (StartTransports), ctor mein
         // disk ka bhaari kaam UI ko na rokay.
@@ -245,23 +265,28 @@ public sealed class AgentHost : IDisposable
 
     private DeviceIdentity LoadOrCreateIdentity(string deviceId)
     {
-        var rsa = RSA.Create(2048);
+        // v0.9.3 fast open: pehle RSA.Create(2048) HAR launch par
+        // nayi key banata tha (keygen mehnga kaam hai) phir stored
+        // key import hoti thi — nayi key fazool banti thi. Ab
+        // stored key khali RSA mein import hoti hai; keygen sirf
+        // tab jab asal mein nayi pehchan banani ho.
         var stored = LoadProtectedOrQuarantine(RsaPath);
         if (stored is not null)
         {
+            var existing = RSA.Create();
             try
             {
-                rsa.ImportPkcs8PrivateKey(stored, out _);
-                return new DeviceIdentity(deviceId, rsa);
+                existing.ImportPkcs8PrivateKey(stored, out _);
+                return new DeviceIdentity(deviceId, existing);
             }
             catch
             {
                 // Kharab key: .bak mein rakh kar nayi banao.
                 StartupGuard.QuarantineFile(RsaPath);
-                rsa.Dispose();
-                rsa = RSA.Create(2048);
+                existing.Dispose();
             }
         }
+        var rsa = RSA.Create(2048);
         // DPAPI save fail ho to bhi app khule: is dafa ki pehchan
         // memory mein rahegi, agli dafa phir koshish hogi.
         StartupGuard.TryRun(
@@ -277,9 +302,11 @@ public sealed class AgentHost : IDisposable
         // re-checks PC health FIRST. Still critical = alert + resume
         // blocked; safe = shutdown reason + paused tasks shown, resume
         // after fresh login at the exact step.
-        StartupGuard.TryRun(
+        // v0.9.3: registry likhna window khulne ke raaste mein
+        // nahi — background mein ho jayega.
+        _ = Task.Run(() => StartupGuard.TryRun(
             () => ApplyStartWithWindows(Settings.StartWithWindows),
-            "start_with_windows");
+            "start_with_windows"));
         _ = BootCheckThenStartAsync();
     }
 

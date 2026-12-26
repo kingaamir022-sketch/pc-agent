@@ -14,7 +14,26 @@ namespace PcAgent.App;
 /// </summary>
 internal static class Logo
 {
+    // v0.9.3 fast open: logo har jagah (splash, window, tray,
+    // sidebar, avatar, floating) alag se vector draw hota tha.
+    // Ab har size ek dafa banta hai, baaki dafa copy milti hai —
+    // copy is liye ke har control apni image dispose kar sakta hai.
+    private static readonly Dictionary<int, Bitmap> Cache = new();
+    private static readonly object CacheLock = new();
+
     public static Bitmap CreateBitmap(int size)
+    {
+        lock (CacheLock)
+        {
+            if (Cache.TryGetValue(size, out var cached))
+                return (Bitmap)cached.Clone();
+            var drawn = DrawBitmap(size);
+            Cache[size] = drawn;
+            return (Bitmap)drawn.Clone();
+        }
+    }
+
+    private static Bitmap DrawBitmap(int size)
     {
         var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);

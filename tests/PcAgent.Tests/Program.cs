@@ -4010,6 +4010,97 @@ Test("startup: timing steps + log file", () =>
     Assert(text.Contains("startup window_shown"));
 });
 
+Test("startup v0.9.3: fast open, bhaari kaam window ke baad", () =>
+{
+    // Timing delta: dair kis step mein hai saaf pata chale.
+    var timing = new StartupTiming();
+    timing.Mark("splash_shown");
+    Thread.Sleep(30);
+    timing.Mark("host_ready");
+    timing.Mark("window_shown");
+    var deltas = timing.Deltas();
+    AssertEq(3, deltas.Count);
+    Assert(deltas[1].DeltaMs >= 20,
+        "host step ka apna waqt " + deltas[1].DeltaMs);
+    AssertEq("host_ready", timing.SlowestStep()!.Value.Step);
+    var logPath = Path.Combine(TempDir("startup093"),
+        "startup.log");
+    timing.AppendToFile(logPath);
+    timing.Mark("prebuild_done");
+    timing.AppendNewToFile(logPath);
+    var log = File.ReadAllText(logPath);
+    Assert(log.Contains("startup host_ready") &&
+           log.Contains("(+"), "delta log mein ho: " + log);
+    AssertEq(1, log.Split("startup splash_shown").Length - 1);
+    Assert(log.Contains("startup prebuild_done"),
+        "window ke baad wala kaam bhi log mein");
+
+    // Deferred tartib pin: refresh foran baad, prebuild dair se
+    // saans le kar, update/security sab se baad.
+    Assert(UiLayout.DeferredRefreshDelayMs < 500);
+    Assert(UiLayout.PrebuildStartDelayMs >= 2000);
+    Assert(UiLayout.PrebuildIntervalMs >= 250);
+    Assert(UiLayout.UpdateCheckDelayMs >
+           UiLayout.PrebuildStartDelayMs);
+    Assert(UiLayout.SecurityRefreshDelayMs >
+           UiLayout.PrebuildStartDelayMs);
+
+    // No-op store update disk par dobara nahi likhta (har launch
+    // shell seed file rewrite karta tha).
+    var storePath = Path.Combine(TempDir("store093"), "s.bin");
+    var store = new ProtectedJsonStore<ShellStoreDocument>(
+        storePath);
+    store.Update(doc => doc.Chats.Add(new ShellChat
+    {
+        ChatId = "main", Name = "Main Chat", IsMain = true,
+    }));
+    var written = File.GetLastWriteTimeUtc(storePath);
+    var size = new FileInfo(storePath).Length;
+    Thread.Sleep(60);
+    store.Update(_ => { });
+    AssertEq(written, File.GetLastWriteTimeUtc(storePath));
+    AssertEq(size, new FileInfo(storePath).Length);
+
+    // Source pin: Load mein bhaari kaam nahi, RSA keygen har
+    // launch nahi, ReadyToRun on.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var root = dir!.FullName;
+    var main = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "MainForm.cs"));
+    var load = main[main.IndexOf("private void LoadSafely()")..];
+    load = load[..load.IndexOf("private void WireFormClosing()")];
+    Assert(load.Contains("DeferredRefreshDelayMs") &&
+           load.Contains("PrebuildStartDelayMs") == false,
+        "refresh deferred ho");
+    Assert(load.Contains("DelayedAsync") &&
+           load.Contains("UpdateCheckDelayMs") &&
+           load.Contains("SecurityRefreshDelayMs"),
+        "update/security check window ke baad");
+    Assert(main.Contains("deferred_refresh_done") &&
+           main.Contains("prebuild_done"),
+        "deferred waqt startup.log mein");
+    var host = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "AgentHost.cs"));
+    var identity = host[
+        host.IndexOf("private DeviceIdentity LoadOrCreateIdentity")..];
+    Assert(identity.IndexOf("ImportPkcs8PrivateKey") >= 0 &&
+           identity.IndexOf("ImportPkcs8PrivateKey") <
+           identity.IndexOf("var rsa = RSA.Create(2048)"),
+        "stored key pehle import, keygen sirf nayi pehchan par");
+    Assert(host.Contains("host_settings_done") &&
+           host.Contains("host_shell_done") &&
+           host.Contains("host_dispatcher_done"),
+        "host ke har hisse ka waqt log mein");
+    var csproj = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "PcAgent.App.csproj"));
+    Assert(csproj.Contains("<PublishReadyToRun>true"),
+        "ReadyToRun on ho");
+});
+
 Test("startup: splash pehle, lazy pages, relay boot-check se pehle", () =>
 {
     // Code structure pin: UI show se pehle koi blocking network/
@@ -4031,15 +4122,20 @@ Test("startup: splash pehle, lazy pages, relay boot-check se pehle", () =>
     Assert(program.Contains("startup.log"), "timing log likha jaye");
     var mainForm = File.ReadAllText(Path.Combine(root,
         "src", "PcAgent.App", "MainForm.cs"));
-    var buildSections = mainForm[
-        mainForm.IndexOf("private void BuildSections()")..];
-    buildSections = buildSections[..buildSections.IndexOf(
-        "private bool TryEnsureSection")];
-    Assert(buildSections.Contains("BuildHome()"));
-    Assert(!buildSections.Contains("BuildKhyal()") &&
-           !buildSections.Contains("BuildIjazat()") &&
-           !buildSections.Contains("BuildLog()"),
-        "startup par sirf Home, baaki lazy");
+    // v0.9.3: fresh open par sirf Chats banta hai; Home +
+    // Settings modal + baaki pages lazy/prebuild mein hain.
+    var ctor = mainForm[
+        mainForm.IndexOf("public MainForm(AgentHost")..];
+    ctor = ctor[..ctor.IndexOf("Resize +=")];
+    Assert(ctor.Contains("TryEnsureSection(\"chats\""),
+        "fresh open par Chats");
+    Assert(!ctor.Contains("BuildSettingsModal()"),
+        "settings modal window se pehle nahi banta");
+    Assert(!ctor.Contains("BuildHome()") &&
+           !ctor.Contains("BuildKhyal()") &&
+           !ctor.Contains("BuildIjazat()") &&
+           !ctor.Contains("BuildLog()"),
+        "startup par sirf Chats, baaki lazy");
     var host = File.ReadAllText(Path.Combine(root,
         "src", "PcAgent.App", "AgentHost.cs"));
     var boot = host[host.IndexOf("BootCheckThenStartAsync")..];
@@ -4136,18 +4232,19 @@ Test("ui v0.5.1: page-switch prebuild tartib mukammal, dohra nahi", () =>
     // pehle se bana hota hai is liye list mein nahi.
     var expected = new[]
     {
-        "pairing", "login", "health", "khyal", "ijazat", "connectors",
-        "security",
-        "kaam", "chats", "settings", "log",
+        "home", "pairing", "login", "health", "khyal", "ijazat",
+        "connectors", "security", "kaam", "chats", "settings",
+        "log",
     };
     AssertEq(expected.Length, UiLayout.PrebuildOrder.Length);
     Assert(expected.All(id => UiLayout.PrebuildOrder.Contains(id)));
     AssertEq(UiLayout.PrebuildOrder.Length,
         UiLayout.PrebuildOrder.Distinct().Count());
-    Assert(!UiLayout.PrebuildOrder.Contains("home"));
-    // Jo user pehle kholta hai (Ijazat/Khyal) woh sab se pehle.
-    AssertEq("ijazat", UiLayout.PrebuildOrder[0]);
-    AssertEq("khyal", UiLayout.PrebuildOrder[1]);
+    // v0.9.3: Home window se pehle nahi banta, prebuild mein
+    // sab se pehle hai; phir Ijazat/Khyal.
+    AssertEq("home", UiLayout.PrebuildOrder[0]);
+    AssertEq("ijazat", UiLayout.PrebuildOrder[1]);
+    AssertEq("khyal", UiLayout.PrebuildOrder[2]);
 });
 
 Test("activity v0.5.1: recent work mein asal kaam ka naam", () =>
@@ -4652,19 +4749,15 @@ Test("render v0.6.0: host mein sirf ek page, atomic switch har page par", () =>
         "tez click par aakhri page jeetay, aadha switch na rahe");
     Assert(show.Contains("_scrollPositions"),
         "cache page ki scroll jagah yaad rahe");
-    // Har page (Home + prebuild walay 11) switch ke liye tayyar:
-    // nav mein hai aur banne ka rasta hai.
-    var allIds = new[] { "home" }.Concat(UiLayout.PrebuildOrder)
-        .ToArray();
+    // Har page (prebuild walay 12, Home samet v0.9.3) switch
+    // ke liye tayyar: nav mein hai aur banne ka rasta hai.
+    var allIds = UiLayout.PrebuildOrder.ToArray();
     AssertEq(12, allIds.Length);
     foreach (var id in allIds)
     {
         Assert(mainForm.Contains($"(\"{id}\","),
             $"nav mein {id} ho");
-        var buildPath = id == "home"
-            ? "BuildHome()"
-            : $"case \"{id}\":";
-        Assert(mainForm.Contains(buildPath),
+        Assert(mainForm.Contains($"case \"{id}\":"),
             $"{id} banne ka rasta ho");
     }
 });

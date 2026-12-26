@@ -743,3 +743,23 @@ voice+clips CapCut mein set.
 - 150% scaling par rail/right panel/modal sab fit, kuch
   kata/overlap nahi (`UiLayout.ShellLayoutFor` +
   `SettingsModalSizeFor` test pin).
+
+## v0.9.3 fast open (user: loading dair mein open hota hai)
+
+- Wajah: fresh open par Home + Chats + Settings modal teeno
+  window se pehle bante thay; Load mein poora RefreshUi +
+  floating assistant pehli paint se pehle chalta tha; phir
+  prebuild 40ms par ek page bana kar UI thread masroof kar
+  deta tha — window khul kar bhi loading lagti thi. Update
+  check + security check bhi foran shuru ho jate thay, shell
+  store + settings har launch par disk par dobara likhe jate
+  thay, logo har jagah alag draw hota tha.
+- Fix: fresh open par sirf Chats; Home prebuild tartib mein
+  sab se pehle, Settings modal pehle click par; refresh +
+  floating pehli paint ke baad (120ms timer); prebuild 2.5s
+  baad, har page ke darmiyan 350ms saans; update check 6s,
+  security check 4s baad; no-op store update/settings save
+  disk par nahi likhta; logo cache; ReadyToRun publish.
+- Saboot: `startup.log` mein har step ka kul waqt + apna
+  delta (`(+Nms)`), host/form/deferred/prebuild alag steps —
+  asal PC par dair ki jagah wahin se saaf parhi jayegi.

@@ -315,12 +315,34 @@ public static class UiLayout
 
     /// <summary>Pages pehle se background mein tayyar honay ki
     /// tartib (jo user pehle kholta hai woh pehle): click par page
-    /// banana hi ghost/blank ki jad tha (v0.5.0 video, 7 second).</summary>
+    /// banana hi ghost/blank ki jad tha (v0.5.0 video, 7 second).
+    /// v0.9.3: fresh open par sirf Chats banta hai (Muse layout),
+    /// Home bhi ab isi list mein sab se pehle hai — pehle Home +
+    /// Chats dono window se pehle bante thay, loading dair ki ek
+    /// wajah yahi thi.</summary>
     public static readonly string[] PrebuildOrder =
     {
-        "ijazat", "khyal", "connectors", "login", "health", "security", "kaam",
-        "chats", "settings", "pairing", "log",
+        "home", "ijazat", "khyal", "connectors", "login", "health",
+        "security", "kaam", "chats", "settings", "pairing", "log",
     };
+
+    // v0.9.3 fast open: window khulne ke foran baad prebuild UI
+    // thread ko masroof kar deta tha (40ms par ek page + refresh)
+    // — app khul kar bhi "loading" lagti thi. Ab pehla prebuild
+    // window nazar aane ke kuch second baad, phir har page ke
+    // darmiyan saans ki jagah; click par page waisay hi foran
+    // ban jata hai agar prebuild wahan tak na pohncha ho.
+    public const int PrebuildStartDelayMs = 2500;
+    public const int PrebuildIntervalMs = 350;
+    /// <summary>Window nazar aane ke baad pehla data refresh +
+    /// floating assistant: pehli paint ke baad, pehle nahi.</summary>
+    public const int DeferredRefreshDelayMs = 120;
+    /// <summary>Update check network ka kaam hai: window khulne
+    /// ke kuch second baad, startup ke raaste mein kabhi nahi.</summary>
+    public const int UpdateCheckDelayMs = 6000;
+    /// <summary>Security (Defender/firewall/process) check bhi
+    /// deferred: pehle window, phir check.</summary>
+    public const int SecurityRefreshDelayMs = 4000;
 
     /// <summary>Sidebar fit hisaab (logical px): 12 nav items bina
     /// scroll fit hon (1080p 150% par bhi), STOP/ON hamesha alag

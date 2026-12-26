@@ -14,6 +14,8 @@ namespace PcAgent.App;
 public sealed class MainForm : Form
 {
     private readonly AgentHost _host;
+    private readonly StartupTiming? _timing;
+    private bool _settingsBuilt;
     private readonly NotifyIcon? _tray;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private bool _exiting;
@@ -268,7 +270,7 @@ public sealed class MainForm : Form
     private string _todaySignature = "";
     private readonly Dictionary<string, RoundedButton> _rightTabs =
         new();
-    private Panel _settingsOverlay = new();
+    private Panel _settingsOverlay = new() { Visible = false };
     private Panel _settingsCard = new();
     private Panel _settingsContent = new();
     private readonly Label _settingsTitle = new();
@@ -287,7 +289,7 @@ public sealed class MainForm : Form
     private UiLayout.SidebarMode? _appliedMode;
     private string _currentSection = "home";
     private readonly System.Windows.Forms.Timer _prebuildTimer = new()
-        { Interval = 40 };
+        { Interval = UiLayout.PrebuildStartDelayMs };
     private readonly Queue<string> _prebuildQueue = new();
     private Panel _header = new();
     // v0.6.0 rendering architecture: host mein ek waqt mein SIRF
@@ -330,9 +332,10 @@ public sealed class MainForm : Form
         ("log", "log", "Activity Log"),
     };
 
-    public MainForm(AgentHost host)
+    public MainForm(AgentHost host, StartupTiming? timing = null)
     {
         _host = host;
+        _timing = timing;
         Text = "PC Agent — apne PC ka control";
         // Icon/logo fail ho to bhi window khule (v0.5.3).
         try { Icon = Logo.CreateIcon(64); } catch { }
@@ -355,15 +358,19 @@ public sealed class MainForm : Form
         Controls.Add(BuildContent());
         Controls.Add(BuildRightPanel());
         Controls.Add(BuildSidebar());
-        BuildSettingsModal();
-
-        BuildSections();
+        _timing?.Mark("form_shell_built");
+        // v0.9.3 fast open: Settings modal pehle click par banta
+        // hai, window se pehle nahi. Home bhi prebuild tartib mein
+        // sab se pehle hai — fresh open par sirf Chats banta hai,
+        // pehle Home + Chats + Settings modal teeno window se
+        // pehle bante thay aur loading dair hoti thi.
         // v0.9.0: fresh open par Muse web jaisa layout — darmiyan
         // bari chat. Chat page na bane to Home khul jayega.
         if (TryEnsureSection("chats", out _))
             ShowSection("chats");
         else
             ShowSection("home");
+        _timing?.Mark("form_first_page_built");
         // Resize / maximize / restore / doosri screen (DPI badle) —
         // har dafa layout screen ke mutabik khud set ho jata hai.
         Resize += (_, _) => ApplyResponsive();
@@ -479,6 +486,8 @@ public sealed class MainForm : Form
         {
             // Pehli dafa poora tree asal DPI par scale karo (logical
             // design px -> physical px), phir window screen mein fit.
+            // Sirf yahi kaam pehli paint se pehle hai — sahi size
+            // ke baghair window kata/overlap dikhegi.
             _appliedScale = DeviceDpi / 96.0;
             Theme.AppScale = _appliedScale;
             if (Math.Abs(_appliedScale - 1.0) > 0.01)
@@ -491,18 +500,42 @@ public sealed class MainForm : Form
             FitWindowToScreen();
             ApplyResponsive(force: true);
             RegisterHotKey(Handle, HotkeyId, 0x0002 | 0x0001 | 0x0004, (uint)Keys.S);
-            _host.StartupGuard.Step("form_refresh");
-            RefreshUi();
+            _timing?.Mark("form_load_scaled");
             ScrollPageToTop(_currentSection);
-            // v0.7.1 floating assistant: gol button screen par.
-            // Fail ho to app phir bhi chalti rahe (guard ke andar).
-            _host.StartupGuard.TryRun(EnsureFloatingAssistant,
-                "floating_assistant");
-            // v0.5.1: baaki pages splash ke baad background mein
-            // ek-ek karke tayyar — click par page banana hi 7-second
-            // blank/ghost ki jad tha. UI har tick ke darmiyan saans
-            // leti hai, window foran khulti rehti hai.
+
+            // v0.9.3 fast open (user: loading dair mein open hota
+            // hai): pehle Load mein hi poora RefreshUi + floating
+            // assistant + prebuild shuru ho jata tha — yeh sab
+            // pehli paint se pehle/peeche UI thread ko rokta tha,
+            // splash dair tak ruka rehta tha. Ab window pehle
+            // nazar aati hai, bhaari kaam timer se baad mein:
+            // refresh+floating foran baad, prebuild kuch second
+            // baad saans le le kar, update/security check sab se
+            // baad. Har hisse ka waqt startup.log mein alag step.
             var policy = StartupSafeModePolicy.For(_host.SafeMode);
+            var deferred = new System.Windows.Forms.Timer
+            {
+                Interval = UiLayout.DeferredRefreshDelayMs,
+            };
+            deferred.Tick += (_, _) =>
+            {
+                deferred.Stop();
+                deferred.Dispose();
+                if (IsDisposed || Disposing) return;
+                _host.StartupGuard.TryRun(() =>
+                {
+                    RefreshUi();
+                    _timing?.Mark("deferred_refresh_done");
+                    // v0.7.1 floating assistant: gol button screen
+                    // par. Fail ho to app phir bhi chalti rahe.
+                    _host.StartupGuard.TryRun(EnsureFloatingAssistant,
+                        "floating_assistant");
+                    _timing?.Mark("deferred_floating_done");
+                    AppendTimingLog();
+                }, "deferred_startup");
+            };
+            deferred.Start();
+
             if (policy.PrebuildPages)
             {
                 foreach (var id in UiLayout.PrebuildOrder)
@@ -515,9 +548,15 @@ public sealed class MainForm : Form
                         _prebuildTimer.Stop();
                         return;
                     }
+                    // Pehla tick sirf intezar tha: ab har page ke
+                    // darmiyan saans ki jagah (v0.9.3).
+                    _prebuildTimer.Interval =
+                        UiLayout.PrebuildIntervalMs;
                     if (_prebuildQueue.Count == 0)
                     {
                         _prebuildTimer.Stop();
+                        _timing?.Mark("prebuild_done");
+                        AppendTimingLog();
                         return;
                     }
                     // Har page alag mehfooz: ek page fail ho to
@@ -526,11 +565,15 @@ public sealed class MainForm : Form
                     var prebuiltId = _prebuildQueue.Dequeue();
                     if (TryEnsureSection(prebuiltId, out _))
                         // Data bhi pehle se tayyar (v0.6.0): click
-                        // par bhaari kaam na ho, Khyal/Ijazat bhi
-                        // foran poora page dikhayen. Refresh sirf
-                        // usi page ka hai, maujooda page ko nahi
-                        // chherta (change-only setters).
+                        // par bhaari kaam na ho. Refresh sirf usi
+                        // page ka hai (change-only setters).
                         RefreshUi(prebuiltId);
+                    if (_prebuildQueue.Count == 0)
+                    {
+                        _prebuildTimer.Stop();
+                        _timing?.Mark("prebuild_done");
+                        AppendTimingLog();
+                    }
                 };
                 _prebuildTimer.Start();
             }
@@ -541,10 +584,36 @@ public sealed class MainForm : Form
                     "click par ek-ek karke baneinge.";
             }
             if (policy.CheckUpdate)
-                _ = CheckUpdateAsync(silent: true);
+                _ = DelayedAsync(UiLayout.UpdateCheckDelayMs,
+                    () => CheckUpdateAsync(silent: true));
             if (policy.RefreshSecurity)
-                _ = RefreshSecurityAsync();
+                _ = DelayedAsync(UiLayout.SecurityRefreshDelayMs,
+                    RefreshSecurityAsync);
         }
+    }
+
+    /// <summary>Bhaari/network kaam window khulne ke baad:
+    /// dair se chalao, band honay par khamoshi se ruk jao.</summary>
+    private async Task DelayedAsync(int delayMs,
+        Func<Task> work)
+    {
+        try
+        {
+            await Task.Delay(delayMs);
+            if (IsDisposed || Disposing) return;
+            await work();
+        }
+        catch { /* deferred kaam fail ho to app chalti rahe */ }
+    }
+
+    private void AppendTimingLog()
+    {
+        try
+        {
+            _timing?.AppendNewToFile(Path.Combine(
+                _host.DataDir, "startup.log"));
+        }
+        catch { }
     }
 
     private void WireFormClosing()
@@ -1342,7 +1411,7 @@ public sealed class MainForm : Form
 
     private void LayoutSettingsModal()
     {
-        if (_settingsOverlay is null) return;
+        if (!_settingsBuilt) return;
         var scale = DeviceDpi / 96.0;
         _settingsOverlay.Bounds = ClientRectangle;
         var (w, h) = UiLayout.SettingsModalSizeFor(
@@ -1363,6 +1432,14 @@ public sealed class MainForm : Form
 
     private void OpenSettingsModal(string itemId)
     {
+        // v0.9.3: modal pehle click par banta hai.
+        if (!_settingsBuilt)
+        {
+            BuildSettingsModal();
+            _settingsBuilt = true;
+            if (_treeScaled)
+                ScaleControl(_settingsOverlay, _appliedScale);
+        }
         SelectSettingsItem(itemId);
         LayoutSettingsModal();
         _settingsOverlay.Visible = true;
@@ -2673,10 +2750,12 @@ public sealed class MainForm : Form
     /// <summary>Startup speed: sirf Home pehle banta hai, baaki pages
     /// pehli dafa khulne par (lazy). 11 pages ek saath banana window
     /// ko dair se kholta tha.</summary>
-    private void BuildSections()
+    /// <summary>Home mehfooz banao: fail ho to bhi saada page
+    /// lazmi khule (v0.5.3) — khali Home + wajah, baaki pages
+    /// side se khul sakte hain. v0.9.3: Home window se pehle
+    /// nahi banta, prebuild tartib mein sab se pehle hai.</summary>
+    private void BuildHomeSafe()
     {
-        // Home banna fail ho to bhi saada window lazmi khule
-        // (v0.5.3): khali Home + wajah, baaki pages click par.
         try { BuildHome(); }
         catch (Exception ex)
         {
@@ -2713,6 +2792,7 @@ public sealed class MainForm : Form
         {
             switch (id)
             {
+                case "home": BuildHomeSafe(); break;
                 case "pairing": BuildPairing(); break;
                 case "login": BuildLogin(); break;
                 case "health": BuildHealth(); break;

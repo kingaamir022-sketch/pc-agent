@@ -10,6 +10,10 @@
     <AssemblyName>PcAgent</AssemblyName>
     <!-- v0.3.0 logo (orb+A): taskbar / Explorer / Alt-Tab icon (multi-size .ico). -->
     <ApplicationIcon>Assets\pc-agent.ico</ApplicationIcon>
+    <!-- v0.9.3 fast open: ReadyToRun — code pehle se machine code
+         mein tayyar milta hai, pehli dafa JIT ka intezar kam.
+         Publish (win-x64 self-contained single-file) par lagu. -->
+    <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\PcAgent.Core\PcAgent.Core.csproj" />

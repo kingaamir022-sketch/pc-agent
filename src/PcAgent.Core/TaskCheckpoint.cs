@@ -184,6 +184,23 @@ public sealed class ProtectedJsonStore<T> where T : new()
             }
             catch { }
             mutate(doc);
+            // v0.9.3 fast open: tabdeeli hi na hui ho to DPAPI +
+            // disk write bilkul nahi. Har launch par shell seed
+            // jaisay no-op Update poori file dobara likhte thay —
+            // startup ke raaste mein fazool disk kaam tha.
+            var unchanged = false;
+            try
+            {
+                unchanged = backup is not null &&
+                    JsonSerializer.Serialize(doc, JsonUtil.Options) ==
+                    JsonSerializer.Serialize(backup, JsonUtil.Options);
+            }
+            catch { }
+            if (unchanged)
+            {
+                _cache = doc;
+                return _cache;
+            }
             if (!Save(doc) && backup is not null)
                 _cache = backup;
             return _cache!;
