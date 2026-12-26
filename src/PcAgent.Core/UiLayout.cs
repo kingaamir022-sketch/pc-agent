@@ -30,11 +30,11 @@ public static class UiLayout
     public const int MinWindowHeight = 520;
     public const int DefaultWindowWidth = 1280;
     public const int DefaultWindowHeight = 820;
-    public const int HeaderHeight = 96;
+    public const int HeaderHeight = 72; // v0.7.0 Muse halka header
     public const int NavItemHeight = 40;
     public const int NavIconSize = 20;
-    public const int ButtonRadius = 10;
-    public const int CardRadius = 14;
+    public const int ButtonRadius = 14;
+    public const int CardRadius = 18;
     public const int SpacingUnit = 8; // 8px spacing grid
     // Typography scale (pt): page 21 / card 14 / body 10.5 / muted 10
     public const double PageTitlePt = 21;
@@ -55,9 +55,13 @@ public static class UiLayout
     public const int QuickActionColumns = 2;
     public const int StepRowHeight = 46;
     public const int MaxLiveSteps = 8;
-    public const int ComposerHeight = 68;
+    public const int ComposerHeight = 84; // v0.7.0 gol composer box
+    public const int ComposerRadius = 24;
+    public const int NewChatHeight = 40;
+    public const int ProfileRowHeight = 48;
+    public const int ChatColumnMaxWidth = 820;
     public const int BubbleMaxWidthPercent = 72;
-    public const int BubbleRadius = 16;
+    public const int BubbleRadius = 18;
     // Content-side best design (2026-12-24, sidebar unchanged): content
     // column capped + centered so cards never stretch absurdly wide,
     // icon-tile card headers, status tiles, button hierarchy, switches.
@@ -108,10 +112,10 @@ public static class UiLayout
     // Har text-bearing control ki logical height (96dpi design px).
     // Har ek apne font ki line-height + padding se barhi hai —
     // tests har scaling (100/125/150/175%) par yahi assert karte hain.
-    public const int HeaderTitleHeight = 46;      // 21pt
-    public const int HeaderSubtitleHeight = 26;   // 10pt
-    public const int BrandHeight = 88;
-    public const int BrandTitleHeight = 42;       // 18pt
+    public const int HeaderTitleHeight = 36;      // 15pt Muse header
+    public const int HeaderSubtitleHeight = 24;   // 9.5pt
+    public const int BrandHeight = 64; // v0.7.0 Muse logo+naam row
+    public const int BrandTitleHeight = 32;       // 15pt Muse brand
     public const int BrandSubHeight = 24;         // 9.5pt
     public const int SidebarHintHeight = 24;      // 9pt x 1 line
     public const int SidebarBottomHeight = 164;
@@ -145,9 +149,9 @@ public static class UiLayout
     public static readonly (string Name, double Pt, int Height, int Lines)[]
         TextHeights =
     {
-        ("header title", 21, HeaderTitleHeight, 1),
-        ("header subtitle", 10, HeaderSubtitleHeight, 1),
-        ("brand title", 18, BrandTitleHeight, 1),
+        ("header title", 15, HeaderTitleHeight, 1),
+        ("header subtitle", 9.5, HeaderSubtitleHeight, 1),
+        ("brand title", 13, BrandTitleHeight, 1),
         ("brand sub", 9.5, BrandSubHeight, 1),
         ("sidebar hint", 9, SidebarHintHeight, 1),
         ("nav item", 10.5, NavItemHeight, 1),
@@ -177,6 +181,8 @@ public static class UiLayout
         ("care score", 34, CareScoreHeight, 1),
         ("direct code", 24, DirectCodeHeight, 1),
         ("composer", 11, ComposerHeight, 2),
+        ("new chat", 10.5, NewChatHeight, 1),
+        ("profile row", 10.5, ProfileRowHeight, 1),
     };
 
     // v0.5.1 video fix: tile ke andar text ki jagah font line-height
@@ -217,19 +223,28 @@ public static class UiLayout
         // Bohat zyada scaling / chhoti height: brand+bottom compact
         // ho jate hain taake 12 nav items phir bhi bina scroll fit
         // hon (175% par bhi Activity Log kata nahi).
-        if (budget < 660)
+        if (budget < 760)
         {
-            brand = 64;
+            brand = budget < 660 ? 52 : 64;
             hint = 0;
             stop = 48;
             reenable = 44;
         }
-        // Bottom padding 8+16, button margins 8+8.
-        var bottom = 24 + stop + 8 + reenable + 8 + hint;
-        var navAvail = budget - brand - bottom - 12; // nav top padding
+        // v0.7.0 Muse shell: New chat button nav se upar, profile
+        // row sab se neeche — dono budget mein shamil, warna nav
+        // kata karega. Bottom padding 8+16, margins 8+8.
+        // Bohat tang height (175% scaling) par profile row chhup
+        // jata hai aur New chat chhota — nav kabhi kata nahi.
+        var profile = compact || budget < 660
+            ? 0 : ProfileRowHeight + 8;
+        var bottom = budget < 660
+            ? 16 + stop + 6 + reenable + 6 + hint + profile
+            : 24 + stop + 8 + reenable + 8 + hint + profile;
+        var newChat = budget < 660 ? 36 : NewChatHeight + 12;
+        var navAvail = budget - brand - bottom - 12 - newChat;
         var perItem = itemCount > 0 ? navAvail / itemCount : 44;
         var nav = (int)Math.Clamp(Math.Floor(perItem) - 2, 30, 44);
-        var allFit = brand + bottom + 12 +
+        var allFit = brand + bottom + 12 + newChat +
             itemCount * (nav + 2) <= budget + 0.5;
         return new SidebarFitLayout(brand, nav, 1, bottom, stop,
             reenable, hint, allFit);
@@ -240,23 +255,23 @@ public static class UiLayout
     public static readonly (string Id, string Icon, string From, string To)[]
         PageHeroes =
     {
-        ("pairing", "pairing", "#1D4ED8", "#0E7490"),
-        ("otp", "otp", "#6D28D9", "#1D4ED8"),
-        ("health", "health", "#15803D", "#0E7490"),
-        ("khyal", "khyal", "#0F766E", "#15803D"),
-        ("ijazat", "ijazat", "#7C3AED", "#2563EB"),
-        ("connectors", "plug", "#0E7490", "#7C3AED"),
-        ("security", "security", "#0F766E", "#1E3A8A"),
-        ("kaam", "kaam", "#B45309", "#B91C1C"),
-        ("chats", "chats", "#2563EB", "#6D28D9"),
-        ("settings", "settings", "#334155", "#0E7490"),
-        ("log", "log", "#475569", "#1D4ED8"),
+        ("pairing", "pairing", "#F6E7DE", "#EDE9DF"),
+        ("otp", "otp", "#F6E7DE", "#EDE9DF"),
+        ("health", "health", "#F6E7DE", "#EDE9DF"),
+        ("khyal", "khyal", "#F6E7DE", "#EDE9DF"),
+        ("ijazat", "ijazat", "#F6E7DE", "#EDE9DF"),
+        ("connectors", "plug", "#F6E7DE", "#EDE9DF"),
+        ("security", "security", "#F6E7DE", "#EDE9DF"),
+        ("kaam", "kaam", "#F6E7DE", "#EDE9DF"),
+        ("chats", "chats", "#F6E7DE", "#EDE9DF"),
+        ("settings", "settings", "#F6E7DE", "#EDE9DF"),
+        ("log", "log", "#F6E7DE", "#EDE9DF"),
     };
 
     public static (string Icon, string From, string To) PageHero(string id)
     {
         var h = PageHeroes.FirstOrDefault(p => p.Id == id);
-        return h.Id is null ? ("info", "#2563EB", "#0E7490")
+        return h.Id is null ? ("info", "#F6E7DE", "#EDE9DF")
             : (h.Icon, h.From, h.To);
     }
 
@@ -524,24 +539,31 @@ public static class UiLayout
         ("log", "Activity Log"),
     };
 
-    // Palette (hex). Dark navy sidebar, light content, blue primary.
-    public const string SidebarTop = "#0B1F3A";
-    public const string SidebarBottom = "#0E3A5D";
-    public const string ContentBg = "#F3F5F9";
-    public const string CardBg = "#FFFFFF";
-    public const string CardBorder = "#E2E8F0";
-    public const string Ink = "#14213D";
-    public const string Muted = "#5B6B82";
-    public const string Primary = "#2563EB";
-    public const string PrimaryDark = "#1D4ED8";
-    public const string Success = "#16A34A";
+    // Palette (hex) v0.6.9 Muse-jaisa design (user: "pc agent ko
+    // same apni trha design do"): halki cream satah, halka sidebar
+    // saaf list, gol konay, naram saaye, terracotta accent, garam
+    // ink. Patterns only — koi copied art/branding nahi.
+    public const string SidebarTop = "#F0EEE6";
+    public const string SidebarBottom = "#E9E6DA";
+    public const string ContentBg = "#FAF9F5";
+    public const string CardBg = "#FFFEFB";
+    public const string CardBorder = "#E6E1D5";
+    public const string Ink = "#1F1E1B";
+    public const string Muted = "#6B675E";
+    public const string Primary = "#C15F3C";
+    public const string PrimaryDark = "#A34E2F";
+    public const string Success = "#16803D";
     public const string Danger = "#DC2626";
     public const string WarningBg = "#FEF3C7";
     public const string WarningInk = "#92400E";
-    public const string Accent = "#38BDF8";
-    public const string SidebarInk = "#C7D6EC";
-    public const string SidebarMuted = "#8FA8C8";
-    public const string InputBorder = "#CBD5E1";
+    public const string Accent = "#C15F3C";
+    public const string SidebarInk = "#1F1E1B";
+    public const string SidebarMuted = "#6B675E";
+    public const string InputBorder = "#D8D2C4";
+    /// <summary>Selected nav / user chat bubble ki naram cream satah.</summary>
+    public const string SoftSurface = "#EDE9DF";
+    /// <summary>Icon tile ki halki terracotta satah.</summary>
+    public const string AccentBg = "#F6E7DE";
     /// <summary>Vector icon kind per section id (drawn, never font glyphs).</summary>
     public static readonly string[] IconKinds =
         { "home", "pairing", "otp", "health", "khyal", "ijazat", "connectors", "security", "kaam", "chats",

@@ -6,31 +6,31 @@
   "compilationOptions": {},
   "targets": {
     ".NETCoreApp,Version=v8.0": {
-      "PcAgent.Tests/0.6.8": {
+      "PcAgent.Tests/0.7.0": {
         "dependencies": {
-          "PcAgent.Core": "0.6.8"
+          "PcAgent.Core": "0.7.0"
         },
         "runtime": {
           "PcAgent.Tests.dll": {}
         }
       },
-      "PcAgent.Core/0.6.8": {
+      "PcAgent.Core/0.7.0": {
         "runtime": {
           "PcAgent.Core.dll": {
-            "assemblyVersion": "0.6.8",
-            "fileVersion": "0.6.8.0"
+            "assemblyVersion": "0.7.0",
+            "fileVersion": "0.7.0.0"
           }
         }
       }
     }
   },
   "libraries": {
-    "PcAgent.Tests/0.6.8": {
+    "PcAgent.Tests/0.7.0": {
       "type": "project",
       "serviceable": false,
       "sha512": ""
     },
-    "PcAgent.Core/0.6.8": {
+    "PcAgent.Core/0.7.0": {
       "type": "project",
       "serviceable": false,
       "sha512": ""

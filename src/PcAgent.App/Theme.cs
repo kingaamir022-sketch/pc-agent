@@ -4,9 +4,10 @@ using PcAgent.Core;
 namespace PcAgent.App;
 
 /// <summary>
-/// v0.2.0 design system: palette + custom-drawn controls (rounded buttons,
-/// cards, status chips, sidebar nav). No external dependencies; everything
-/// is System.Drawing so it scales cleanly at 100%/125%/150%.
+/// v0.6.9 Muse-jaisa design system: halki cream satah, halka sidebar,
+/// gol konay, naram saaye, soft chips/bubbles, button hierarchy.
+/// Custom-drawn controls, no external dependencies; System.Drawing
+/// scales cleanly at 100%/125%/150% (paint metrics DPI se).
 /// </summary>
 internal static class Theme
 {
@@ -26,10 +27,11 @@ internal static class Theme
     public static readonly Color WarningInk = C(UiLayout.WarningInk);
     public static readonly Color SuccessBg = Color.FromArgb(220, 252, 231);
     public static readonly Color DangerBg = Color.FromArgb(254, 226, 226);
-    public static readonly Color PrimaryBg = Color.FromArgb(219, 234, 254);
+    public static readonly Color PrimaryBg = C(UiLayout.AccentBg);
     public static readonly Color Amber = Color.FromArgb(217, 119, 6);
     public static readonly Color AmberBg = Color.FromArgb(254, 243, 199);
-    public static readonly Color SlateBg = Color.FromArgb(241, 245, 249);
+    public static readonly Color SlateBg = C(UiLayout.SoftSurface);
+    public static readonly Color InputBorder = C(UiLayout.InputBorder);
 
     /// <summary>Font fail ho to default font (v0.5.3): font ki
     /// wajah se window kabhi na ruke.</summary>
@@ -120,7 +122,7 @@ internal static class Theme
         {
             box.Tag = "styled";
             box.Enter += (_, _) =>
-                box.BackColor = Color.FromArgb(239, 246, 255);
+                box.BackColor = Color.FromArgb(250, 246, 240);
             box.Leave += (_, _) => box.BackColor = Color.White;
         }
     }
@@ -130,7 +132,7 @@ internal static class Theme
         list.Height = height;
         list.Font = Font(10.5f);
         list.BorderStyle = BorderStyle.FixedSingle;
-        list.BackColor = Color.FromArgb(248, 250, 252);
+        list.BackColor = CardBg;
         list.ForeColor = Ink;
         list.Margin = new Padding(0, 4, 0, 12);
         list.IntegralHeight = false;
@@ -144,13 +146,13 @@ internal static class Theme
             var selected = (e.State & DrawItemState.Selected) != 0;
             using (var bg = new SolidBrush(selected
                        ? PrimaryBg
-                       : e.Index % 2 == 0 ? Color.White : SlateBg))
+                       : e.Index % 2 == 0 ? CardBg : SlateBg))
                 e.Graphics.FillRectangle(bg, e.Bounds);
             TextRenderer.DrawText(e.Graphics,
                 list.Items[e.Index]?.ToString() ?? "", list.Font,
                 new Rectangle(e.Bounds.X + Px(list, 12), e.Bounds.Y,
                     e.Bounds.Width - Px(list, 20), e.Bounds.Height),
-                selected ? PrimaryDark : Ink,
+                selected ? Ink : Ink,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis);
         };
@@ -175,7 +177,7 @@ internal static class Theme
         {
             if (e.Index < 0) return;
             var selected = (e.State & DrawItemState.Selected) != 0;
-            using (var bg = new SolidBrush(selected ? PrimaryBg : Color.White))
+            using (var bg = new SolidBrush(selected ? PrimaryBg : CardBg))
                 e.Graphics.FillRectangle(bg, e.Bounds);
             TextRenderer.DrawText(e.Graphics,
                 combo.Items[e.Index]?.ToString() ?? "", combo.Font,
@@ -242,9 +244,9 @@ internal sealed class RoundedButton : Button
         // danger light-red outline (secondary weight), ghost text-only.
         var (fill, ink, border) = Variant switch
         {
-            "secondary" => (_hover ? Theme.SlateBg : Color.White, Theme.Ink,
+            "secondary" => (_hover ? Theme.SlateBg : Theme.CardBg, Theme.Ink,
                 _hover ? Theme.Primary : Theme.CardBorder),
-            "danger" => (_hover ? Theme.DangerBg : Color.White, Theme.Danger,
+            "danger" => (_hover ? Theme.DangerBg : Theme.CardBg, Theme.Danger,
                 Color.FromArgb(252, 165, 165)),
             "ghost" => (_hover ? Theme.SlateBg : Color.Transparent,
                 Theme.Muted, Color.Transparent),
@@ -258,9 +260,9 @@ internal sealed class RoundedButton : Button
         // hover nahi — halat ek nazar mein samajh aaye.
         if (!Enabled)
         {
-            fill = Color.FromArgb(226, 232, 240);
-            ink = Color.FromArgb(148, 163, 184);
-            border = Color.FromArgb(203, 213, 225);
+            fill = Color.FromArgb(237, 233, 223);
+            ink = Color.FromArgb(168, 162, 150);
+            border = Theme.CardBorder;
         }
         using var path = Theme.Rounded(rect, Radius);
         if (fill != Color.Transparent)
@@ -288,19 +290,18 @@ internal sealed class RoundedButton : Button
     }
 }
 
-/// <summary>Har page ke upar rang-daar gradient hero banner: bara icon
-/// tile, page title, subtitle, sajawati gole. Sidebar se alag, content
-/// side ka design har page par nazar aata hai.</summary>
+/// <summary>Har page ke upar halka soft hero card (v0.6.9 Muse-jaisa:
+/// cream satah, naram border/saaya, terracotta icon tile, ink title,
+/// muted subtitle — rang-daar gradient khatam).</summary>
 internal sealed class PageHero : Panel
 {
     private readonly string _icon;
-    private readonly Color _from, _to;
     private readonly string _title, _subtitle;
 
     public PageHero(string icon, Color from, Color to, string title,
         string subtitle)
     {
-        _icon = icon; _from = from; _to = to;
+        _icon = icon;
         _title = title; _subtitle = subtitle;
         Height = UiLayout.PageHeroHeight;
         Margin = new Padding(0, 0, 0, 16);
@@ -317,34 +318,31 @@ internal sealed class PageHero : Panel
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Theme.Erase(g, this);
-        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+        var shadow = new Rectangle(0, 3, Width - 1, Height - 3);
+        using (var sp = Theme.Rounded(shadow, UiLayout.CardRadius))
+        using (var sb = new SolidBrush(Color.FromArgb(16, 31, 30, 27)))
+            g.FillPath(sb, sp);
+        var rect = new Rectangle(0, 0, Width - 2, Height - 4);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
-        using (var grad = new LinearGradientBrush(rect, _from, _to, 25f))
-            g.FillPath(grad, path);
-        // Sajawati gole dayein taraf (halke, text se door).
-        using (var soft = new SolidBrush(Color.FromArgb(36, 255, 255, 255)))
-        {
-            g.FillEllipse(soft, Width - 190, -70, 210, 210);
-            g.FillEllipse(soft, Width - 90, 46, 130, 130);
-        }
-        // Icon tile: halka safed gol chokor, safed icon.
+        using (var brush = new SolidBrush(Theme.CardBg)) g.FillPath(brush, path);
+        using (var pen = new Pen(Theme.CardBorder, 1f)) g.DrawPath(pen, path);
         var scale = DeviceDpi / 96f;
         var tileSize = (int)(UiLayout.PageHeroIconTile * scale);
         var tile = new Rectangle((int)(24 * scale),
             (Height - tileSize) / 2, tileSize, tileSize);
         using (var tp = Theme.Rounded(tile, 16))
-        using (var tb = new SolidBrush(Color.FromArgb(48, 255, 255, 255)))
+        using (var tb = new SolidBrush(Theme.PrimaryBg))
             g.FillPath(tb, tp);
         Icons.Draw(g, _icon,
             new RectangleF(tile.X + 13 * scale, tile.Y + 13 * scale,
                 30 * scale, 30 * scale),
-            Color.White, 2.1f * scale);
+            Theme.Primary, 2.1f * scale);
         var titleFont = Theme.Font(17f, FontStyle.Bold);
         var subFont = Theme.Font(10.5f);
         TextRenderer.DrawText(g, _title, titleFont,
             new Rectangle((int)(98 * scale), (int)(18 * scale),
                 Width - (int)(130 * scale),
-                UiLayout.MinTextHeightPx(17, scale)), Color.White,
+                UiLayout.MinTextHeightPx(17, scale)), Theme.Ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, _subtitle, subFont,
@@ -352,7 +350,7 @@ internal sealed class PageHero : Panel
                 (int)(18 * scale) + UiLayout.MinTextHeightPx(17, scale),
                 Width - (int)(130 * scale),
                 UiLayout.MinTextHeightPx(10.5, scale)),
-            Color.FromArgb(219, 234, 254),
+            Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         base.OnPaint(e);
@@ -390,21 +388,17 @@ internal sealed class CardPanel : Panel
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Theme.Erase(g, this);
-        var shadow = new Rectangle(0, 2, Width - 1, Height - 2);
+        var shadow = new Rectangle(0, 3, Width - 1, Height - 3);
         using (var sp = Theme.Rounded(shadow, UiLayout.CardRadius))
-        using (var sb = new SolidBrush(Color.FromArgb(18, 15, 35, 66)))
+        using (var sb = new SolidBrush(Color.FromArgb(16, 31, 30, 27)))
             g.FillPath(sb, sp);
-        var rect = new Rectangle(0, 0, Width - 2, Height - 3);
+        var rect = new Rectangle(0, 0, Width - 2, Height - 4);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
         using (var brush = new SolidBrush(Theme.CardBg)) g.FillPath(brush, path);
         using var pen = new Pen(Theme.CardBorder, 1f);
         g.DrawPath(pen, path);
-        // Accent patti bayein kinare par, gol kinaron ke andar clip karke.
-        var state = g.Save();
-        g.SetClip(path);
-        using (var ab = new SolidBrush(Accent))
-            g.FillRectangle(ab, 0, 0, UiLayout.CardAccentWidth, Height);
-        g.Restore(state);
+        // v0.6.9: rang-daar accent patti khatam — saaf cream card,
+        // sirf naram border + saaya (Muse-jaisi saaf satah).
         base.OnPaint(e);
     }
 }
@@ -420,7 +414,7 @@ internal sealed class ChipLabel : Label
         AutoSize = false;
         Font = Theme.Font(9.5f, FontStyle.Bold);
         TextAlign = ContentAlignment.MiddleCenter;
-        BackColor = Color.White;
+        BackColor = Theme.ContentBg;
         Margin = new Padding(0, 0, 8, 0);
         DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
@@ -439,7 +433,7 @@ internal sealed class ChipLabel : Label
         Text = text;
         ChipFill = bad ? Color.FromArgb(254, 226, 226)
             : ok ? Color.FromArgb(220, 252, 231)
-            : Color.FromArgb(226, 232, 240);
+            : Theme.SlateBg;
         ChipInk = bad ? Color.FromArgb(153, 27, 27)
             : ok ? Color.FromArgb(22, 101, 52) : Theme.Muted;
         var scale = DeviceDpi / 96f;
@@ -496,8 +490,8 @@ internal sealed class NavButton : Button
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         BackColor = Theme.SidebarTop;
-        ForeColor = Color.White;
-        Font = Theme.Font(10.5f, FontStyle.Bold);
+        ForeColor = Theme.Ink;
+        Font = Theme.Font(10.5f);
         Height = UiLayout.NavItemHeight;
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 2, 0, 2);
@@ -529,19 +523,17 @@ internal sealed class NavButton : Button
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         if (Selected || _hover)
         {
-            using var path = Theme.Rounded(rect, 10);
+            // Selected: safed gol pill + naram border (Muse sidebar);
+            // hover: halki cream satah.
+            using var path = Theme.Rounded(rect, 12);
             using var brush = new SolidBrush(Selected
-                ? Color.FromArgb(37, 99, 235)
-                : Color.FromArgb(36, 255, 255, 255));
+                ? Theme.SlateBg : Color.FromArgb(70, 237, 233, 223));
             g.FillPath(brush, path);
+            if (Selected)
+                using (var pen = new Pen(Theme.CardBorder, 1f))
+                    g.DrawPath(pen, path);
         }
-        if (Selected)
-        {
-            using var brush = new SolidBrush(Color.FromArgb(56, 189, 248));
-            using var bar = Theme.Rounded(new Rectangle(0, 10, 4, Height - 20), 2);
-            g.FillPath(brush, bar);
-        }
-        var ink = Selected || _hover ? Color.White : Color.FromArgb(199, 214, 236);
+        var ink = Selected ? Theme.Ink : Color.FromArgb(74, 70, 62);
         // Paint metrics DPI ke mutabik (physical px mein draw hota hai).
         var scale = DeviceDpi / 96f;
         var icon = UiLayout.NavIconSize * scale;
@@ -650,8 +642,8 @@ internal sealed class ActionCardButton : Button
         var rect = new Rectangle(0, 0, Width - 2, Height - 2);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
         using (var brush = new SolidBrush(!Enabled
-                   ? Color.FromArgb(241, 245, 249)
-                   : _down ? Color.FromArgb(239, 246, 255) : Theme.CardBg))
+                   ? Theme.SlateBg
+                   : _down ? Theme.PrimaryBg : Theme.CardBg))
             g.FillPath(brush, path);
         using (var pen = new Pen(_hover && Enabled ? Theme.Primary : Theme.CardBorder,
                    _hover && Enabled ? 2f : 1f))
@@ -661,7 +653,7 @@ internal sealed class ActionCardButton : Button
         var discSize = (int)(48 * sc);
         var disc = new Rectangle((int)(16 * sc),
             (Height - discSize) / 2, discSize, discSize);
-        using (var b = new SolidBrush(Color.FromArgb(219, 234, 254)))
+        using (var b = new SolidBrush(Theme.PrimaryBg))
             g.FillEllipse(b, disc);
         Icons.Draw(g, IconKind,
             new RectangleF(disc.X + 12 * sc, disc.Y + 12 * sc,
@@ -786,13 +778,15 @@ internal sealed class ChatBubble : Panel
         if (_bubble.Width <= 0) return;
         var mine = UiLayout.BubbleOnRight(Role);
         using var path = Theme.Rounded(_bubble, UiLayout.BubbleRadius);
+        // Muse-jaisa: user bubble naram cream dayein, assistant
+        // safed + naram border bayein, dono par ink text.
         using (var brush = new SolidBrush(mine
-                   ? Theme.Primary : Color.FromArgb(241, 245, 249)))
+                   ? Theme.SlateBg : Theme.CardBg))
             g.FillPath(brush, path);
         if (!mine)
             using (var pen = new Pen(Theme.CardBorder))
                 g.DrawPath(pen, path);
-        var ink = mine ? Color.White : Theme.Ink;
+        var ink = Theme.Ink;
         var sc = Theme.Scale(this);
         int Px(double v) => (int)Math.Ceiling(v * sc);
         var timeH = UiLayout.MinTextHeightPx(8.5, sc);
@@ -805,7 +799,7 @@ internal sealed class ChatBubble : Panel
         TextRenderer.DrawText(g, TimeText, Theme.Font(8.5f),
             new Rectangle(_bubble.X + Px(16), _bubble.Bottom - timeH - Px(4),
                 _bubble.Width - Px(32), timeH),
-            mine ? Color.FromArgb(191, 219, 254) : Theme.Muted,
+            Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
     }
 }
@@ -871,7 +865,7 @@ internal sealed class StatusTile : Panel
             "bad" => (Theme.DangerBg, Theme.Danger),
             "warn" => (Theme.AmberBg, Theme.Amber),
             // Maloom nahi: gray, koi jhoota rang nahi.
-            "unknown" => (Theme.SlateBg, Color.FromArgb(100, 116, 139)),
+            "unknown" => (Theme.SlateBg, Theme.Muted),
             _ => (Theme.PrimaryBg, Theme.Primary),
         };
         var rect = new Rectangle(0, 0, Width - 2, Height - 2);
@@ -967,8 +961,8 @@ internal sealed class ToggleSwitch : CheckBox
         var track = new Rectangle(0, (Height - trackH) / 2, trackW, trackH);
         using var path = Theme.Rounded(track, trackH / 2);
         using (var brush = new SolidBrush(!Enabled
-                   ? Color.FromArgb(203, 213, 225)
-                   : Checked ? Theme.Success : Color.FromArgb(148, 163, 184)))
+                   ? Color.FromArgb(216, 210, 196)
+                   : Checked ? Theme.Primary : Color.FromArgb(190, 183, 168)))
             g.FillPath(brush, path);
         var knobSize = (int)(20 * sc);
         var knobX = Checked ? track.Right - knobSize - (int)(3 * sc)
@@ -1043,7 +1037,7 @@ internal sealed class TaskCard : Panel
         var rect = new Rectangle(0, 0, Width - 2, Height - 2);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
         using (var brush = new SolidBrush(SelectedCard
-                   ? Color.FromArgb(239, 246, 255) : Theme.CardBg))
+                   ? Color.FromArgb(250, 246, 240) : Theme.CardBg))
             g.FillPath(brush, path);
         using (var pen = new Pen(SelectedCard || _hover
                    ? Theme.Primary : Theme.CardBorder,
@@ -1120,7 +1114,7 @@ internal sealed class FilterChip : Button
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         using var path = Theme.Rounded(rect, Height / 2);
         using (var brush = new SolidBrush(Active
-                   ? Theme.Primary : Theme.SlateBg)) g.FillPath(brush, path);
+                   ? Theme.Ink : Theme.SlateBg)) g.FillPath(brush, path);
         TextRenderer.DrawText(g, Text, Font, rect,
             Active ? Color.White : Theme.Muted,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
@@ -1182,5 +1176,38 @@ internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel
             cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
             return cp;
         }
+    }
+}
+
+/// <summary>v0.7.0 Muse gol composer box: safed gol satah, naram
+/// border, halka saaya. Andar + button, likhne ki jagah, gol send.</summary>
+internal sealed class ComposerPanel : Panel
+{
+    public ComposerPanel()
+    {
+        BackColor = Theme.ContentBg;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.UserPaint | ControlStyles.ResizeRedraw |
+            ControlStyles.Opaque, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Theme.Erase(g, this);
+        var rect = new Rectangle(1, 1, Width - 3, Height - 3);
+        using (var sp = Theme.Rounded(
+                   new Rectangle(rect.X, rect.Y + 3, rect.Width,
+                       rect.Height), UiLayout.ComposerRadius))
+        using (var sb = new SolidBrush(Color.FromArgb(22, 31, 30, 27)))
+            g.FillPath(sb, sp);
+        using var path = Theme.Rounded(rect, UiLayout.ComposerRadius);
+        using (var brush = new SolidBrush(Theme.CardBg))
+            g.FillPath(brush, path);
+        using var pen = new Pen(Theme.InputBorder, 1.2f);
+        g.DrawPath(pen, path);
     }
 }

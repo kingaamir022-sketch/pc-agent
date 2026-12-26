@@ -143,6 +143,12 @@ YouTube/Facebook, save Google Drive.
 
 ## Video pipeline (mukammal workflow, v0.6.8)
 
+## Design (v0.7.0 — same-to-same Muse shell)
+
+Muse-jaisa halka design: cream satah, halka sidebar saaf list
+icons ke saath, gol konay, naram saaye, soft chips aur chat
+bubbles. Har page ki preview `docs/mockups/design-v069/` mein hai.
+
 Video ka kaam checkpoint steps mein isi tartib se hoga, har step par
 connector, halat, source, credits aur output file likhi jayegi, taake
 beech mein rukne par wahin se resume ho:

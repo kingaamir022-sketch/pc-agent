@@ -430,3 +430,56 @@ title/script/prompts sirf Claude, thumbnail sirf ChatGPT
 hai (`saveDestination`), warna destination step par Aamir
 select karega. Checkpoint resume wahin se, done steps dobara
 nahi.
+
+## v0.6.9 — Muse-jaisa design (user: "pc agent ko same apni trha design do")
+
+Maujooda kaam/features wahi, sirf design badla (patterns only, koi
+copied art/branding nahi):
+- **Halki cream satah** `#FAF9F5`, card `#FFFEFB`, naram border
+  `#E6E1D5`, garam ink `#1F1E1B`, muted `#6B675E`, terracotta
+  accent `#C15F3C` (primary button, icon tile, selected nav patti).
+- **Halka sidebar** `#F0EEE6 → #E9E6DA` (dark navy khatam): saaf
+  list icons ke saath, selected item safed gol pill + naram border
+  + terracotta patti, hover halki cream. Brand/hint ink/muted.
+  STOP laal bara waisa hi, Dobara ON safed + hara text.
+- **Gol konay + naram saaye**: card radius 18, button 14, bubble
+  18; card/hero par halka saaya, rang-daar accent patti aur
+  gradient hero banner khatam — har page ka hero ab halka soft
+  card hai (terracotta icon tile, ink title, muted subtitle).
+  Home device hero bhi halka card hai.
+- **Chat bubbles Muse-jaisay**: user naram cream `#EDE9DF`
+  dayein, assistant safed + border bayein, dono ink text.
+  Chips soft (hara/laal/gray), filter chip active ink-dark,
+  toggle ON terracotta, button hierarchy wahi (primary
+  terracotta, secondary safed+border, success hara, danger
+  halka laal outline, ghost).
+- **Auto-fit waisa hi**: responsive sidebar (full/icon-only),
+  content cap centered, paint metrics DPI se — 150% scaling par
+  kuch kata/overlap nahi (tests pin). Header bhi cream satah.
+- **Previews pehle**: har page ki tasveer
+  `docs/mockups/design-v069/01-home.png` … `12-activity-log.png`
+  (`docs/make-design-v069-mockups.py` se regenerate), user
+  approve kare to design final; code mein wahi palette/layout
+  hai jo previews mein hai.
+
+## v0.7.0 — Same-to-same Muse shell (user: "same to same sab kuch apni trha design do")
+
+Features wahi, sirf design/layout Muse app jaisa:
+- **Bayein halki sidebar**: upar chhota logo + "PC Agent", us ke
+  neeche gol **+ New chat** button (asal nayi chat banata hai),
+  phir nav list tartib se (selected = halki cream pill, koi
+  terracotta patti nahi), STOP/Dobara ON, sab se neeche
+  **profile row** (gol avatar + masked Gmail, click = Settings).
+- **Darmiyan**: upar halka header (15pt title + subtitle, dayein
+  status chips, naram line), cream satah par Muse walay gol
+  cards/list har page par.
+- **Chat**: bari thread (user bubble halki cream dayein, assistant
+  safed + border bayein), neeche **gol composer box** — andar
+  **+** button (file ka rasta message mein), likhne ki jagah,
+  gol terracotta send button. Enter = bhejo.
+- **Auto-fit**: SidebarFit budget mein New chat + profile row
+  shamil; 1920x1080 100/150/175% par 12 nav sab fit, kuch kata
+  nahi (test pin). Icon-only sidebar par New chat sirf "+",
+  profile row chhupa.
+- **Previews**: `docs/mockups/design-v070/01-home.png` …
+  `12-activity-log.png` (`docs/make-design-v070-mockups.py`).

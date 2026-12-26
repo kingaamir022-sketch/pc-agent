@@ -182,6 +182,10 @@ public sealed class MainForm : Form
     private BufferedFlowLayoutPanel _navHost = new();
     private Panel _sidebarBottom = new();
     private Label _sidebarHint = new();
+    // v0.7.0 Muse shell: New chat button + neeche profile row.
+    private readonly RoundedButton _newChatButton = new();
+    private readonly Label _profileLabel = new();
+    private Panel _profileRow = new();
     private BufferedFlowLayoutPanel _headerChips = new();
     private readonly ToolTip _toolTip = new();
     private readonly List<(TableLayoutPanel Grid, Control[] Items,
@@ -564,28 +568,28 @@ public sealed class MainForm : Form
         {
             Image = Logo.CreateBitmapSafe(128),
             SizeMode = PictureBoxSizeMode.Zoom,
-            Size = new Size(48, 48),
-            Location = new Point(20, 20),
+            Size = new Size(34, 34),
+            Location = new Point(18, 15),
             BackColor = Color.Transparent,
         };
         var title = new Label
         {
             Text = "PC Agent",
-            Font = Theme.Font(18f, FontStyle.Bold),
-            ForeColor = Color.White,
+            Font = Theme.Font(15f, FontStyle.Bold),
+            ForeColor = Theme.Ink,
             AutoSize = false,
             Size = new Size(UiLayout.SidebarWidth - 92, UiLayout.BrandTitleHeight),
-            Location = new Point(80, 12),
+            Location = new Point(62, 8),
             BackColor = Color.Transparent,
         };
         var sub = new Label
         {
             Text = "apne PC ka control",
             Font = Theme.Font(9.5f),
-            ForeColor = Color.FromArgb(165, 200, 240),
+            ForeColor = Theme.Muted,
             AutoSize = false,
             Size = new Size(UiLayout.SidebarWidth - 92, UiLayout.BrandSubHeight),
-            Location = new Point(82, 12 + UiLayout.BrandTitleHeight),
+            Location = new Point(64, 8 + UiLayout.BrandTitleHeight),
             BackColor = Color.Transparent,
         };
         brand.Controls.Add(logo);
@@ -593,6 +597,35 @@ public sealed class MainForm : Form
         brand.Controls.Add(sub);
         _brand = brand; _brandLogo = logo;
         _brandTitle = title; _brandSub = sub;
+
+        // Muse shell: logo ke neeche New chat button (gol, halka).
+        var newChatHost = new BufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = UiLayout.NewChatHeight + 12,
+            BackColor = Theme.SidebarTop,
+            Padding = new Padding(12, 2, 12, 10),
+        };
+        _newChatButton.Text = "+  New chat";
+        _newChatButton.Variant = "secondary";
+        _newChatButton.Radius = 12;
+        _newChatButton.Height = UiLayout.NewChatHeight;
+        _newChatButton.Dock = DockStyle.Fill;
+        _newChatButton.Font = Theme.Font(10.5f, FontStyle.Bold);
+        _toolTip.SetToolTip(_newChatButton, "Nayi chat shuru karo");
+        _newChatButton.Click += (_, _) =>
+        {
+            try
+            {
+                var chat = _host.Shell.CreateChat("Nayi chat");
+                _selectedChatId = chat.ChatId;
+                _threadSignature = "";
+            }
+            catch { /* chat na bane to Chats page phir bhi khule */ }
+            ShowSection("chats");
+            RefreshUi();
+        };
+        newChatHost.Controls.Add(_newChatButton);
 
         var navHost = new BufferedFlowLayoutPanel
         {
@@ -644,12 +677,58 @@ public sealed class MainForm : Form
         {
             Text = $"Ctrl+Alt+Shift+S · v{AppVersion.Current} · Kharcha: 0",
             Font = Theme.Font(9f),
-            ForeColor = Color.FromArgb(165, 200, 240),
+            ForeColor = Theme.Muted,
             Dock = DockStyle.Top,
             Height = UiLayout.SidebarHintHeight,
             TextAlign = ContentAlignment.TopCenter,
             BackColor = Color.Transparent,
         };
+        // Muse shell: sab se neeche profile row (avatar + Gmail).
+        var profile = new BufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = UiLayout.ProfileRowHeight,
+            BackColor = Theme.SidebarBottom,
+            Margin = new Padding(0, 8, 0, 0),
+            Cursor = Cursors.Hand,
+        };
+        profile.Paint += (_, e) =>
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var sc = DeviceDpi / 96f;
+            using var brush = new SolidBrush(Theme.Primary);
+            g.FillEllipse(brush, 2 * sc, 6 * sc, 34 * sc, 34 * sc);
+            TextRenderer.DrawText(g, "A", Theme.Font(13f, FontStyle.Bold),
+                new Rectangle((int)(2 * sc), (int)(6 * sc),
+                    (int)(34 * sc), (int)(34 * sc)), Color.White,
+                TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter);
+        };
+        _profileLabel.Text = "Login nahi hai";
+        _profileLabel.Font = Theme.Font(10.5f, FontStyle.Bold);
+        _profileLabel.ForeColor = Theme.Ink;
+        _profileLabel.AutoSize = false;
+        _profileLabel.Location = new Point(46, 4);
+        _profileLabel.Size = new Size(UiLayout.SidebarWidth - 90, 24);
+        _profileLabel.BackColor = Theme.SidebarBottom;
+        var profileSub = new Label
+        {
+            Text = "Settings / Login",
+            Font = Theme.Font(9f),
+            ForeColor = Theme.Muted,
+            AutoSize = false,
+            Location = new Point(46, 26),
+            Size = new Size(UiLayout.SidebarWidth - 90, 20),
+            BackColor = Theme.SidebarBottom,
+        };
+        profile.Controls.Add(_profileLabel);
+        profile.Controls.Add(profileSub);
+        profile.Click += (_, _) => ShowSection("settings");
+        _profileLabel.Click += (_, _) => ShowSection("settings");
+        profileSub.Click += (_, _) => ShowSection("settings");
+        _profileRow = profile;
+        bottom.Controls.Add(profile);
         bottom.Controls.Add(hint);
         bottom.Controls.Add(_reenableButton);
         bottom.Controls.Add(_stopButton);
@@ -659,6 +738,7 @@ public sealed class MainForm : Form
         _sidebarHint = hint;
         sidebar.Controls.Add(navHost);
         sidebar.Controls.Add(bottom);
+        sidebar.Controls.Add(newChatHost);
         sidebar.Controls.Add(brand);
         return sidebar;
     }
@@ -671,9 +751,9 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Top,
             Height = UiLayout.HeaderHeight,
-            BackColor = Color.White,
+            BackColor = Theme.ContentBg,
             ColumnCount = 2,
-            Padding = new Padding(UiLayout.ContentPadding, 12,
+            Padding = new Padding(UiLayout.ContentPadding, 6,
                 UiLayout.ContentPadding, 10),
         };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -687,24 +767,24 @@ public sealed class MainForm : Form
         var titles = new TableLayoutPanel
         {
             ColumnCount = 1, Dock = DockStyle.Fill,
-            BackColor = Color.White, Margin = new Padding(0),
+            BackColor = Theme.ContentBg, Margin = new Padding(0),
         };
         titles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         titles.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         titles.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        _sectionTitle.Font = Theme.Font(21f, FontStyle.Bold);
+        _sectionTitle.Font = Theme.Font(15f, FontStyle.Bold);
         _sectionTitle.ForeColor = Theme.Ink;
         _sectionTitle.AutoSize = true;
         _sectionTitle.MinimumSize = new Size(0, UiLayout.HeaderTitleHeight);
         _sectionTitle.Dock = DockStyle.Fill;
-        _sectionTitle.BackColor = Color.White;
+        _sectionTitle.BackColor = Theme.ContentBg;
         _sectionTitle.Margin = new Padding(0);
         _sectionSubtitle.Font = Theme.Font(10f);
         _sectionSubtitle.ForeColor = Theme.Muted;
         _sectionSubtitle.AutoSize = true;
         _sectionSubtitle.MinimumSize = new Size(0, UiLayout.HeaderSubtitleHeight);
         _sectionSubtitle.Dock = DockStyle.Fill;
-        _sectionSubtitle.BackColor = Color.White;
+        _sectionSubtitle.BackColor = Theme.ContentBg;
         _sectionSubtitle.Margin = new Padding(2, 0, 0, 0);
         titles.Controls.Add(_sectionTitle, 0, 0);
         titles.Controls.Add(_sectionSubtitle, 0, 1);
@@ -714,7 +794,7 @@ public sealed class MainForm : Form
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Color.White,
+            BackColor = Theme.ContentBg,
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             Margin = new Padding(16, 14, 0, 0),
         };
@@ -979,20 +1059,21 @@ public sealed class MainForm : Form
             _brand.Height = Px(fit.BrandHeight);
             var brandCompact = fit.BrandHeight < UiLayout.BrandHeight;
             _brandSub.Visible = !compact && !brandCompact;
-            _brandLogo.Size = new Size(Px(brandCompact ? 40 : 48),
-                Px(brandCompact ? 40 : 48));
+            _brandLogo.Size = new Size(Px(34), Px(34));
             _brandLogo.Location = compact
-                ? new Point(Math.Max(0, (r.SidebarPx - Px(48)) / 2), Px(20))
-                : new Point(Px(20), Px(20));
-            _brandTitle.Location = new Point(Px(80), Px(brandCompact ? 8 : 12));
+                ? new Point(Math.Max(0, (r.SidebarPx - Px(34)) / 2), Px(15))
+                : new Point(Px(18), Px(15));
+            _brandTitle.Location = new Point(Px(62), Px(8));
             _brandTitle.Size = new Size(
-                Math.Max(Px(80), r.SidebarPx - Px(92)),
+                Math.Max(Px(80), r.SidebarPx - Px(74)),
                 Px(UiLayout.BrandTitleHeight));
-            _brandSub.Location = new Point(Px(82),
-                Px(12 + UiLayout.BrandTitleHeight));
+            _brandSub.Location = new Point(Px(64),
+                Px(8 + UiLayout.BrandTitleHeight));
             _brandSub.Size = new Size(
-                Math.Max(Px(80), r.SidebarPx - Px(92)),
+                Math.Max(Px(80), r.SidebarPx - Px(76)),
                 Px(UiLayout.BrandSubHeight));
+            _newChatButton.Text = compact ? "+" : "+  New chat";
+            _profileRow.Visible = !compact && ClientSize.Height / scale >= 660;
             _navHost.Padding = new Padding(Px(compact ? 8 : 12),
                 Px(12), Px(compact ? 8 : 12), 0);
             foreach (var btn in _nav.Values)
@@ -1018,9 +1099,7 @@ public sealed class MainForm : Form
             _sidebarHint.Visible = !compact && fit.HintHeight > 0;
             _headerChips.Visible = r.HeaderChipsVisible;
             _sectionSubtitle.Visible = r.HeaderSubtitleVisible;
-            _sectionTitle.Font = Theme.Font(
-                compact ? (float)UiLayout.CompactPageTitlePt : 21f,
-                FontStyle.Bold);
+            _sectionTitle.Font = Theme.Font(15f, FontStyle.Bold);
             _header.Height = Px(UiLayout.HeaderHeight);
             _sectionTitle.MinimumSize = new Size(0,
                 Px(UiLayout.HeaderTitleHeight));
@@ -1182,7 +1261,7 @@ public sealed class MainForm : Form
         if (id != "home")
         {
             var (heroIcon, from, to) = id == "login"
-                ? ("login", "#6D28D9", "#1D4ED8")
+                ? ("login", "#F6E7DE", "#EDE9DF")
                 : UiLayout.PageHero(id);
             var hero = new PageHero(heroIcon, Theme.C(from), Theme.C(to),
                 NavItems.First(n => n.Id == id).Title,
@@ -1664,12 +1743,16 @@ public sealed class MainForm : Form
             var g = e.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             Theme.Erase(g, hero);
-            var rect = new Rectangle(0, 0, hero.Width - 2, hero.Height - 2);
+            var shadow = new Rectangle(0, 3, hero.Width - 1, hero.Height - 3);
+            using (var sp = Theme.Rounded(shadow, UiLayout.CardRadius))
+            using (var sb = new SolidBrush(Color.FromArgb(16, 31, 30, 27)))
+                g.FillPath(sb, sp);
+            var rect = new Rectangle(0, 0, hero.Width - 2, hero.Height - 4);
             using var path = Theme.Rounded(rect, UiLayout.CardRadius);
-            using var grad = new System.Drawing.Drawing2D.LinearGradientBrush(
-                rect, Theme.SidebarTop, Theme.SidebarBottom,
-                System.Drawing.Drawing2D.LinearGradientMode.ForwardDiagonal);
-            g.FillPath(grad, path);
+            using (var brush = new SolidBrush(Theme.CardBg))
+                g.FillPath(brush, path);
+            using var pen = new Pen(Theme.CardBorder, 1f);
+            g.DrawPath(pen, path);
         };
         var heroLogo = new PictureBox
         {
@@ -1680,7 +1763,7 @@ public sealed class MainForm : Form
             BackColor = Color.Transparent,
         };
         _heroDevice.Font = Theme.Font(22f, FontStyle.Bold);
-        _heroDevice.ForeColor = Color.White;
+        _heroDevice.ForeColor = Theme.Ink;
         _heroDevice.AutoSize = true;
         _heroDevice.MinimumSize = new Size(0, UiLayout.HeroDeviceHeight);
         _heroDevice.Anchor = AnchorStyles.Top | AnchorStyles.Left |
@@ -1688,7 +1771,7 @@ public sealed class MainForm : Form
         _heroDevice.Location = new Point(128, 22);
         _heroDevice.BackColor = Color.Transparent;
         _heroOnline.Font = Theme.Font(11.5f, FontStyle.Bold);
-        _heroOnline.ForeColor = Color.FromArgb(134, 239, 172);
+        _heroOnline.ForeColor = Theme.Success;
         _heroOnline.AutoSize = true;
         _heroOnline.MinimumSize = new Size(0, UiLayout.HeroOnlineHeight);
         _heroOnline.Anchor = AnchorStyles.Top | AnchorStyles.Left |
@@ -3261,30 +3344,64 @@ public sealed class MainForm : Form
         // bubbles, bara rounded likhne ki jagah, bhejo button. Message is
         // chat ki history mein save hota hai; Muse wahan se parh sakta
         // hai (shell.chatHistory). Brain Muse mein hai, jhoota dawa nahi.
+        // v0.7.0 Muse shell chat: beech mein bari thread, neeche
+        // gol composer box (+ button, likhne ki jagah, gol send).
+        // Message chat history mein save hota hai; Muse parh sakta
+        // hai. Brain Muse mein hai, jhoota dawa nahi.
         var thread = Card(stack, "Chat",
             "Message save ho jayega, Muse parh sakega. Rukna ho to STOP",
             "chats");
         _threadHost.FlowDirection = FlowDirection.TopDown;
         _threadHost.WrapContents = false;
         _threadHost.AutoScroll = true;
-        _threadHost.Height = 340;
-        _threadHost.BackColor = Theme.CardBg;
+        _threadHost.Height = 420;
+        _threadHost.BackColor = Theme.ContentBg;
         Row(thread, _threadHost);
-        var composer = new TableLayoutPanel
+        var composer = new ComposerPanel
         {
-            ColumnCount = 2,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Theme.CardBg,
-            Margin = new Padding(0, 8, 0, 0),
+            Height = UiLayout.ComposerHeight,
+            Margin = new Padding(0, 10, 0, 0),
         };
-        composer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        composer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150f));
+        var composerGrid = new TableLayoutPanel
+        {
+            ColumnCount = 3,
+            Dock = DockStyle.Fill,
+            BackColor = Theme.CardBg,
+            Padding = new Padding(10, 10, 10, 10),
+        };
+        composerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
+        composerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        composerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52f));
+        var plus = new RoundedButton
+        {
+            Text = "+",
+            Variant = "ghost",
+            Radius = 20,
+            Font = Theme.Font(16f, FontStyle.Bold),
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 6, 6, 6),
+        };
+        _toolTip.SetToolTip(plus, "File ka rasta likho");
+        plus.Click += (_, _) =>
+        {
+            using var dlg = new OpenFileDialog
+            {
+                Title = "File chunein — rasta message mein likha jayega",
+            };
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+            {
+                _composerBox.Text = (_composerBox.Text + " " +
+                    dlg.FileName).Trim();
+                _composerBox.Focus();
+            }
+        };
         Theme.StyleTextBox(_composerBox, size: 11.5f);
         _composerBox.Multiline = true;
-        _composerBox.Height = UiLayout.ComposerHeight;
-        _composerBox.PlaceholderText = "Yahan kaam likhein... (Enter = bhejo)";
+        _composerBox.BorderStyle = BorderStyle.None;
+        _composerBox.BackColor = Theme.CardBg;
+        _composerBox.PlaceholderText = "Yahan kaam likhein...";
         _composerBox.Dock = DockStyle.Fill;
+        _composerBox.Margin = new Padding(4, 4, 8, 4);
         _composerBox.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter && !e.Shift)
@@ -3295,15 +3412,18 @@ public sealed class MainForm : Form
         };
         var send = new RoundedButton
         {
-            Text = "Bhejo",
+            Text = "",
             IconKind = "send",
-            Height = UiLayout.ComposerHeight,
+            Radius = 22,
             Dock = DockStyle.Fill,
-            Margin = new Padding(12, 0, 0, 0),
+            Margin = new Padding(0, 6, 0, 6),
         };
+        _toolTip.SetToolTip(send, "Bhejo (Enter)");
         send.Click += (_, _) => SendComposer();
-        composer.Controls.Add(_composerBox, 0, 0);
-        composer.Controls.Add(send, 1, 0);
+        composerGrid.Controls.Add(plus, 0, 0);
+        composerGrid.Controls.Add(_composerBox, 1, 0);
+        composerGrid.Controls.Add(send, 2, 0);
+        composer.Controls.Add(composerGrid);
         Row(thread, composer);
 
         var card = Card(stack, "Chats, goals aur schedules",
@@ -3634,6 +3754,10 @@ public sealed class MainForm : Form
         var loginSnap = _host.LoginSnapshot();
         _chipLogin.SetState(loginSnap.LoggedIn ? "Login hai" : "Login nahi",
             loginSnap.LoggedIn);
+        var profileText = loginSnap.LoggedIn
+            ? loginSnap.MaskedEmail : "Login nahi hai";
+        if (_profileLabel.Text != profileText)
+            _profileLabel.Text = profileText;
         _chipStop.SetState(stopped ? "STOP mode" : "Agent ON hai",
             !stopped, bad: stopped);
         SetEnabled(_stopButton, !stopped);

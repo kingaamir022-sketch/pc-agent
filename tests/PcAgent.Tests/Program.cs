@@ -2830,9 +2830,11 @@ Test("ui: content fits without cutoff at 100/125/150% scaling", () =>
     Assert(UiLayout.PrimaryButtonHeight >= 44, "primary actions big");
 });
 
-Test("ui: palette contrast (dark sidebar, light content, readable ink)", () =>
+Test("ui: palette contrast (light sidebar, light content, readable ink)", () =>
 {
-    Assert(UiLayout.Luminance(UiLayout.SidebarTop) < 0.25, "sidebar dark");
+    // v0.6.9 Muse-jaisa: sidebar bhi halka cream, ink us par saaf.
+    Assert(UiLayout.Luminance(UiLayout.SidebarTop) > 0.8, "sidebar light");
+    Assert(UiLayout.Luminance(UiLayout.SidebarBottom) > 0.75, "sidebar bottom light");
     Assert(UiLayout.Luminance(UiLayout.ContentBg) > 0.8, "content light");
     Assert(UiLayout.Luminance(UiLayout.CardBg) > 0.95, "cards white");
     Assert(UiLayout.Luminance(UiLayout.Ink) < 0.25, "ink dark on light");
@@ -2843,11 +2845,60 @@ Test("ui: palette contrast (dark sidebar, light content, readable ink)", () =>
 Test("ui: professional polish constants (nav 44, radius, type scale)", () =>
 {
     AssertEq(40, UiLayout.NavItemHeight);
-    AssertEq(10, UiLayout.ButtonRadius);
+    AssertEq(14, UiLayout.ButtonRadius);
     Assert(UiLayout.PageTitlePt >= 20 && UiLayout.PageTitlePt <= 22);
     Assert(UiLayout.CardTitlePt >= 13 && UiLayout.CardTitlePt <= 14);
     AssertEq(20, UiLayout.CardPadding);
     AssertEq(8, UiLayout.SpacingUnit);
+});
+
+Test("design v0.6.9: Muse-jaisa halka design pin", () =>
+{
+    // Halki cream satah, halka sidebar, gol konay, garam ink,
+    // terracotta accent — previews docs/mockups/design-v069/.
+    AssertEq("#FAF9F5", UiLayout.ContentBg);
+    AssertEq("#F0EEE6", UiLayout.SidebarTop);
+    AssertEq("#FFFEFB", UiLayout.CardBg);
+    AssertEq("#1F1E1B", UiLayout.Ink);
+    AssertEq("#C15F3C", UiLayout.Primary);
+    AssertEq(18, UiLayout.CardRadius);
+    AssertEq(18, UiLayout.BubbleRadius);
+    Assert(UiLayout.Luminance(UiLayout.SoftSurface) > 0.8,
+        "user bubble/selected nav halki satah");
+    Assert(UiLayout.Luminance(UiLayout.AccentBg) > 0.8,
+        "icon tile halki satah");
+    // Hero rang-daar gradient nahi: soft tints hi hain.
+    foreach (var hero in UiLayout.PageHeroes)
+    {
+        Assert(UiLayout.Luminance(hero.From) > 0.75, hero.Id + " hero soft");
+        Assert(UiLayout.Luminance(hero.To) > 0.75, hero.Id + " hero soft 2");
+    }
+    // 150% scaling par bhi content usable, kuch kata nahi.
+    Assert(UiLayout.FitsWithoutCutoff(1920, 1.5), "1920 150% fits");
+    Assert(UiLayout.ResponsiveFor(1920, 1.5).Mode ==
+        UiLayout.SidebarMode.Full, "1920 150% full sidebar");
+});
+
+Test("design v0.7.0: same-to-same Muse shell pin", () =>
+{
+    // Bayein halki sidebar: logo+naam, New chat, nav list, neeche
+    // profile row; darmiyan halka header + gol composer.
+    AssertEq(64, UiLayout.BrandHeight);
+    AssertEq(40, UiLayout.NewChatHeight);
+    AssertEq(48, UiLayout.ProfileRowHeight);
+    AssertEq(72, UiLayout.HeaderHeight);
+    AssertEq(24, UiLayout.ComposerRadius);
+    Assert(UiLayout.ComposerHeight >= 76, "gol composer bara");
+    Assert(UiLayout.ChatColumnMaxWidth is >= 720 and <= 900);
+    // 1920x1080 150% par 12 nav + New chat + profile sab fit,
+    // kuch kata nahi; 100% par bhi.
+    Assert(UiLayout.SidebarFit(1080, 1.5, 12).AllFit,
+        "1080p 150% sidebar fit");
+    Assert(UiLayout.SidebarFit(1080, 1.0, 12).AllFit,
+        "1080p 100% sidebar fit");
+    Assert(UiLayout.SidebarFit(1080, 1.75, 12).AllFit,
+        "1080p 175% sidebar fit");
+    Assert(UiLayout.FitsWithoutCutoff(1920, 1.5));
 });
 
 Test("ui: every section has a drawn vector icon kind (no font glyphs)", () =>
@@ -3092,13 +3143,13 @@ Test("ui: text height math har scaling par kata nahi (v0.4.1 video)", () =>
     }
     // Brand: title+sub brand panel ke andar, sidebar width mein
     // logo + text dono fit (video mein sirf "PC" nazar aata tha).
-    Assert(UiLayout.BrandTitleHeight + UiLayout.BrandSubHeight + 12 <=
+    Assert(UiLayout.BrandTitleHeight + UiLayout.BrandSubHeight + 8 <=
         UiLayout.BrandHeight, "brand text panel ke andar");
     Assert(84 + 150 <= UiLayout.SidebarWidth,
         "brand logo+text sidebar mein fit");
     // Header: title+subtitle header panel ke andar.
     Assert(UiLayout.HeaderTitleHeight +
-        UiLayout.HeaderSubtitleHeight + 20 <= UiLayout.HeaderHeight,
+        UiLayout.HeaderSubtitleHeight + 12 <= UiLayout.HeaderHeight,
         "header text panel ke andar");
     // Card header: heading+sub card header ke andar.
     Assert(UiLayout.CardHeadingHeight + UiLayout.CardSubHeight + 6 <=
@@ -3731,7 +3782,7 @@ Test("ui v0.5.1: sidebar 11 items bina scroll fit 1080p har scaling", () =>
             $"nav text fit @{scale}");
         // STOP/ON alag saaf jagah, bottom ke andar.
         Assert(fit.StopHeight >= 48 && fit.ReenableHeight >= 44);
-        Assert(24 + fit.StopHeight + 8 + fit.ReenableHeight + 8 +
+        Assert(16 + fit.StopHeight + 6 + fit.ReenableHeight + 6 +
             fit.HintHeight <= fit.BottomHeight, "bottom fit");
     }
     // Compact (icon-only) mein hint nahi, phir bhi fit.
@@ -3766,8 +3817,8 @@ Test("ui v0.5.1: har page card/tile/header height math 150% par", () =>
             UiLayout.MinTextHeightPx(9.5, scale, lines: 2) +
             16 * scale, $"care tile @{scale}");
         Assert(UiLayout.HeaderHeight * scale >=
-            UiLayout.MinTextHeightPx(21, scale) +
-            UiLayout.MinTextHeightPx(10, scale) + 20 * scale,
+            UiLayout.MinTextHeightPx(15, scale) +
+            UiLayout.MinTextHeightPx(9.5, scale) + 12 * scale,
             $"header @{scale}");
         Assert(UiLayout.CareScoreHeight * scale >=
             UiLayout.MinTextHeightPx(34, scale), $"care score @{scale}");
