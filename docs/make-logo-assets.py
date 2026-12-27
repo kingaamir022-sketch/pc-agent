@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""PC Agent logo assets dobara banao (v0.9.6).
+"""PC Agent logo assets dobara banao (v0.9.9).
 
-Pura gol circle, bahar transparent, andar opaque. Har halki
-glow/ring alag layer par alpha-composite hoti hai taake neeche
-wali opaque satah ki alpha kabhi kam na ho (purane assets mein
-glow seedha draw honay se alpha 34-40 reh gayi thi aur peeche
-safed background nazar aata tha).
+Background remove, PNG jaisa: peeche kuch nahi (bahar
+transparent), kaala/safed background bilkul nahi, sirf poora
+gol NEELA daira kinare se kinare tak. Har halki glow/ring
+alag layer par alpha-composite hoti hai taake neeche wali
+opaque neeli satah ki alpha kabhi kam na ho.
 
 Chalao: python3 docs/make-logo-assets.py
 """
@@ -66,48 +66,40 @@ def draw(size):
     def B(x, y, w, h):
         return [x * u, y * u, (x + w) * u, (y + h) * u]
 
-    # Opaque gol satah: kinara bilkul box ko chhoota hai,
-    # bahar sirf transparent (koi safed/kala background nahi).
+    # Poora gol NEELA daira: kinara bilkul box ko chhoota hai,
+    # bahar sirf transparent (kaala/safed background nahi).
     img = masked(s, [0, 0, s - 1, s - 1],
                  gradient(s, [0, 0, s, s],
-                          (30, 27, 75), (5, 8, 30)))
+                          (56, 189, 248), (29, 78, 216)))
     # Andar ki har cheez circle clip mein.
     inner = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    inner.alpha_composite(solid(s, B(150, 120, 700, 700),
-                                (76, 29, 149, 40)))
-    inner.alpha_composite(solid(s, B(420, 430, 640, 640),
-                                (8, 145, 178, 34)))
-    inner.alpha_composite(orbit(s, 28, (167, 139, 250, 150), 7))
-    orb_box = B(242, 242, 540, 540)
-    inner.alpha_composite(masked(
-        s, orb_box,
-        gradient(s, orb_box, (34, 211, 238), (124, 58, 237))))
-    inner.alpha_composite(solid(s, B(430, 560, 360, 230),
-                                (2, 6, 23, 90)))
-    inner.alpha_composite(solid(s, B(360, 300, 190, 130),
-                                (191, 219, 254, 110)))
+    inner.alpha_composite(solid(s, B(90, 60, 620, 520),
+                                (186, 230, 253, 70)))
+    inner.alpha_composite(solid(s, B(430, 500, 640, 560),
+                                (30, 64, 175, 60)))
+    inner.alpha_composite(orbit(s, 28, (224, 242, 254, 150), 7))
+    inner.alpha_composite(solid(s, B(250, 210, 330, 210),
+                                (224, 242, 254, 120)))
     inner.alpha_composite(solid(s, B(452, 452, 120, 120),
                                 (255, 255, 255, 90)))
     inner.alpha_composite(solid(s, B(482, 482, 60, 60),
                                 (255, 255, 255, 255)))
+    inner.alpha_composite(orbit(s, -18, (255, 255, 255, 200), 8))
     rim = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     ImageDraw.Draw(rim).ellipse(
-        orb_box, outline=(224, 242, 254, 190),
+        [0, 0, s - 1, s - 1], outline=(186, 230, 253, 160),
         width=max(1, round(4 * u)))
     inner.alpha_composite(rim)
-    inner.alpha_composite(orbit(s, -18, (165, 243, 252, 190), 8))
     clip = Image.new("L", (s, s), 0)
     ImageDraw.Draw(clip).ellipse([0, 0, s - 1, s - 1], fill=255)
-    # Inner alpha ko circle se clip karke opaque satah par
-    # composite karo — satah ki alpha 255 hi rehti hai.
     inner.putalpha(Image.composite(
         inner.getchannel("A"), Image.new("L", (s, s), 0), clip))
     img.alpha_composite(inner)
-    # Orbit node, circle ke andar.
+    # Orbit node, neelay daire ke andar.
     img.alpha_composite(solid(s, B(128, 588, 44, 44),
-                              (34, 211, 238, 255)))
+                              (255, 255, 255, 255)))
     img.alpha_composite(solid(s, B(852, 382, 40, 40),
-                              (192, 132, 252, 255)))
+                              (165, 243, 252, 255)))
     if size >= 48:
         img.alpha_composite(solid(s, B(788, 724, 26, 26),
                                   (255, 255, 255, 255)))
@@ -128,13 +120,21 @@ def main():
                    format="ICO",
                    sizes=[(im.width, im.height) for im in icons],
                    append_images=icons[:-1])
-    # Saboot: konay transparent, beech opaque.
+    # Saboot: konay transparent, kinare/beech neela opaque,
+    # kaala background kahin nahi.
     a = master.getchannel("A")
-    assert a.getpixel((0, 0)) == 0 and a.getpixel((1023, 0)) == 0
+    for corner in ((0, 0), (1023, 0), (0, 1023), (1023, 1023)):
+        assert a.getpixel(corner) == 0, corner
     assert a.getpixel((512, 512)) == 255
+    for edge in ((512, 6), (6, 512), (1017, 512), (512, 1017)):
+        r, g, b, alpha = master.getpixel(edge)
+        assert alpha == 255 and b > r + 50 and b > 120, (edge, r, g, b)
+    dark = sum(1 for r, g, b, alpha in master.getdata()
+               if alpha > 200 and r < 40 and g < 40 and b < 90)
+    assert dark == 0, f"kaale pixel {dark}"
     mid = sum(a.histogram()[1:255])
-    print(f"logo assets tayyar: konay transparent, "
-          f"beech opaque, kinara mid-alpha {mid} px")
+    print(f"logo assets tayyar: konay transparent, poora gol "
+          f"neela daira, kaala 0 px, kinara mid-alpha {mid} px")
 
 
 if __name__ == "__main__":

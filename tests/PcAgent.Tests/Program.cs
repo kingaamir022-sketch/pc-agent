@@ -6214,6 +6214,41 @@ Test("relay reconnect v0.9.7: bari send par kaatna mana, report", () =>
 });
 
 
+// ---------- v0.9.9 logo PNG: poora gol neela, background nahi ----------
+Test("logo v0.9.9: poora gol neela daira, kaala/safed background nahi", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    string Read(params string[] parts) =>
+        File.ReadAllText(Path.Combine(
+            new[] { dir!.FullName }.Concat(parts).ToArray()));
+    var logo = Read("src", "PcAgent.App", "Logo.cs");
+    Assert(logo.Contains("Color.FromArgb(56, 189, 248)") &&
+           logo.Contains("Color.FromArgb(29, 78, 216)"),
+        "poora daira neela gradient");
+    Assert(!logo.Contains("Color.FromArgb(30, 27, 75)") &&
+           !logo.Contains("Color.FromArgb(5, 8, 30)") &&
+           !logo.Contains("Color.FromArgb(90, 2, 6, 23)"),
+        "kaala background khatam");
+    Assert(logo.Contains("g.Clear(Color.Transparent)"),
+        "bahar transparent, PNG jaisa");
+    var floating = Read("src", "PcAgent.App",
+        "FloatingAssistantForm.cs");
+    Assert(floating.Contains(
+        "BackColor = Color.FromArgb(37, 99, 235)"),
+        "floating peeche neela, kaala nahi");
+    Assert(!floating.Contains("Color.FromArgb(5, 8, 30)"),
+        "floating kaala background khatam");
+    var assets = Read("docs", "make-logo-assets.py");
+    Assert(assets.Contains("(56, 189, 248), (29, 78, 216)") &&
+           assets.Contains("kaala 0 px"),
+        "assets script neela daira + kaala saboot");
+});
+
+
 // ---------- v0.9.8 update download DNS/resume ----------
 TestAsync("update download v0.9.8: DNS retry, resume, verify, report", async () =>
 {

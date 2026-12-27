@@ -5,11 +5,13 @@ namespace PcAgent.App;
 
 /// <summary>
 /// Original PC Agent logo (v0.3.0, user ne logo-option-4 chuna),
-/// vector drawing in code (koi copyrighted art nahi): v0.9.6
-/// user order — background box khatam, pura gol circle (bahar
-/// transparent, safed/kala box nahi), andar chamakta glass AI
-/// orb (cyan se banafshi gradient, safed core), gird do orbit
-/// rings aur cyan/banafshi node, sab circle ke andar. Same
+/// vector drawing in code (koi copyrighted art nahi): v0.9.9
+/// user order — background remove, PNG jaisa: peeche kuch nahi
+/// (bahar transparent), kaala/safed background bilkul nahi,
+/// sirf poora gol NEELA daira kinare se kinare tak (chhota orb
+/// kaale daire ke andar wala purana design khatam), andar
+/// chamak, safed core, orbit rings aur node, sab neelay daire
+/// ke andar. Same
 /// artwork as docs/logo-options/logo-option-4.png aur
 /// Assets/pc-agent-*.png/.ico, taake window, tray, taskbar aur
 /// installer sab ek jaisay lagain.
@@ -44,58 +46,57 @@ internal static class Logo
         float u = size / 1024f;
         float S(float v) => v * u;
 
-        // Pura gol circle (v0.9.6 user screenshot): bahar
-        // transparent, koi safed/kala box nahi. Aadha pixel
-        // inset har taraf barabar — pehle rect (0,0,size-1)
-        // se dayein/neeche 1px khali reh kar circle kata aur
-        // off-center lagta tha.
+        // Poora gol NEELA daira (v0.9.9 user screenshot: peeche
+        // kaala background tha, neeli circle poori nahi thi).
+        // Ab daira khud neela hai, kinare se kinare tak; bahar
+        // transparent, kaala/safed background bilkul nahi.
+        // Aadha pixel inset har taraf barabar, kata nahi.
         var rect = new RectangleF(0.5f, 0.5f, size - 1, size - 1);
         using (var path = new GraphicsPath())
         using (var grad = new LinearGradientBrush(rect,
-                   Color.FromArgb(30, 27, 75), Color.FromArgb(5, 8, 30),
+                   Color.FromArgb(56, 189, 248),
+                   Color.FromArgb(29, 78, 216),
                    LinearGradientMode.ForwardDiagonal))
         {
             path.AddEllipse(rect);
             g.FillPath(grad, path);
             g.SetClip(path);
         }
-        using (var glow = new SolidBrush(Color.FromArgb(40, 76, 29, 149)))
-            g.FillEllipse(glow, S(150), S(120), S(700), S(700));
-        using (var glow2 = new SolidBrush(Color.FromArgb(34, 8, 145, 178)))
-            g.FillEllipse(glow2, S(420), S(430), S(640), S(640));
+        // Halki chamak uper-bayein, gehri neeli neeche-dayein —
+        // dono neelay rang ke andar, kaala nahi.
+        using (var glow = new SolidBrush(
+                   Color.FromArgb(70, 186, 230, 253)))
+            g.FillEllipse(glow, S(90), S(60), S(620), S(520));
+        using (var glow2 = new SolidBrush(
+                   Color.FromArgb(60, 30, 64, 175)))
+            g.FillEllipse(glow2, S(430), S(500), S(640), S(560));
 
-        // Peeche wali orbit ring (banafshi)
-        DrawOrbit(g, S, -28f, Color.FromArgb(150, 167, 139, 250), 7f);
+        // Peeche wali orbit ring (halki safed-neeli)
+        DrawOrbit(g, S, -28f, Color.FromArgb(150, 224, 242, 254), 7f);
 
-        // Glass AI orb: cyan (bayein) se banafshi (dayein-uper), neeche gehra
-        var orb = new RectangleF(S(242), S(242), S(540), S(540));
-        using (var orbGrad = new LinearGradientBrush(orb,
-                   Color.FromArgb(34, 211, 238), Color.FromArgb(124, 58, 237),
-                   LinearGradientMode.ForwardDiagonal))
-            g.FillEllipse(orbGrad, orb);
-        using (var shade = new SolidBrush(Color.FromArgb(90, 2, 6, 23)))
-            g.FillEllipse(shade, S(430), S(560), S(360), S(230));
         // Uper-bayein chamak
-        using (var hi = new SolidBrush(Color.FromArgb(110, 191, 219, 254)))
-            g.FillEllipse(hi, S(360), S(300), S(190), S(130));
+        using (var hi = new SolidBrush(Color.FromArgb(120, 224, 242, 254)))
+            g.FillEllipse(hi, S(250), S(210), S(330), S(210));
         // Safed core
         using (var coreGlow = new SolidBrush(Color.FromArgb(90, 255, 255, 255)))
             g.FillEllipse(coreGlow, S(452), S(452), S(120), S(120));
         using (var core = new SolidBrush(Color.White))
             g.FillEllipse(core, S(482), S(482), S(60), S(60));
-        using (var rim = new Pen(Color.FromArgb(190, 224, 242, 254),
-                   Math.Max(1f, S(4))))
-            g.DrawEllipse(rim, orb);
 
-        // Saamne wali orbit ring (halki cyan)
-        DrawOrbit(g, S, 18f, Color.FromArgb(190, 165, 243, 252), 8f);
+        // Saamne wali orbit ring (safed)
+        DrawOrbit(g, S, 18f, Color.FromArgb(200, 255, 255, 255), 8f);
+        // Kinare ki halki lakeer, daira saaf gol dikhe
+        using (var rim = new Pen(Color.FromArgb(160, 186, 230, 253),
+                   Math.Max(1f, S(4))))
+            g.DrawEllipse(rim, rect);
         g.ResetClip();
 
-        // Orbit node: cyan bayein, banafshi dayein, safed chhota
-        using (var cyan = new SolidBrush(Color.FromArgb(34, 211, 238)))
-            g.FillEllipse(cyan, S(128), S(588), S(44), S(44));
-        using (var violet = new SolidBrush(Color.FromArgb(192, 132, 252)))
-            g.FillEllipse(violet, S(852), S(382), S(40), S(40));
+        // Orbit node neelay daire ke andar: safed bayein,
+        // halka cyan dayein, safed chhota.
+        using (var white = new SolidBrush(Color.White))
+            g.FillEllipse(white, S(128), S(588), S(44), S(44));
+        using (var cyan = new SolidBrush(Color.FromArgb(165, 243, 252)))
+            g.FillEllipse(cyan, S(852), S(382), S(40), S(40));
         if (size >= 48)
             using (var white = new SolidBrush(Color.White))
                 g.FillEllipse(white, S(788), S(724), S(26), S(26));

@@ -198,6 +198,13 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.9.9 — logo poora gol neela, background nahi
+
+- Logo PNG jaisa: peeche kuch nahi (transparent), kaala ya
+  safed background bilkul nahi.
+- Sirf poora gol neela daira kinare se kinare tak — floating
+  button, app, tray, taskbar aur installer sab jagah wahi.
+
 ### v0.9.8 — update download DNS/network fix
 
 - Update download par internet/DNS masla aye (masalan

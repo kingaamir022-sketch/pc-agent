@@ -864,6 +864,17 @@ voice+clips CapCut mein set.
   reconnect par dobara. Offline/online report Activity Log +
   security log mein.
 
+## v0.9.9 logo PNG fix (user screenshot: peeche kaala, neeli circle poori nahi)
+
+- Wajah: neela orb chhota tha, peeche gehra kaala daira
+  (30,27,75 se 5,8,30) background ban kar dikhta tha;
+  floating form ka BackColor bhi wahi kaala tha.
+- Fix: daira khud poora neela gradient (56,189,248 se
+  29,78,216) kinare se kinare tak, bahar transparent,
+  kaala/safed background kahin nahi. Floating BackColor
+  neela (37,99,235). Assets script se dobara: konay
+  transparent, kinare neele opaque, kaale pixel 0 sabit.
+
 ## v0.9.8 update download fix (user screenshot: DNS fail, banner atka)
 
 - Wajah: ek hi koshish, har dafa naya random temp file (resume

@@ -99,11 +99,11 @@ internal sealed class FloatingAssistantForm : Form
         ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.None; // manual DPI scale (v0.4.1)
         DoubleBuffered = true;
-        // Gol button ke kinare par safed jhalak na aye (v0.9.6
-        // user screenshot): form ka peeche wala rang logo ke
-        // gehre kinare jaisa, safed nahi. Panel apna rang
-        // Dock Fill se khud lagata hai.
-        BackColor = Color.FromArgb(5, 8, 30);
+        // v0.9.9: logo poora gol neela daira hai, peeche kaala/
+        // safed background nahi. Form ka rang neelay kinare jaisa
+        // taake gol kinare par kaali/safed jhalak na aye. Panel
+        // apna rang Dock Fill se khud lagata hai.
+        BackColor = Color.FromArgb(37, 99, 235);
         Font = Theme.Font(11f);
         StartPosition = FormStartPosition.Manual;
         Cursor = Cursors.Hand;
