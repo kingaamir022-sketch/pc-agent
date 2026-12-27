@@ -829,60 +829,68 @@ public sealed class AgentHost : IDisposable
         catch { /* registry failure must not crash settings save */ }
     }
 
-    /// <summary>One-tap update: download installer asset, launch it, exit.</summary>
+    /// <summary>
+    /// One-tap update (v0.9.8): DNS/network fail par khud
+    /// dobara koshish backoff se, aadha download mehfooz +
+    /// resume, size/SHA-256/MZ verify ke baad hi installer
+    /// chalta hai. Fail par saaf Roman Urdu report
+    /// (UpdateDownloadException) — raw English error nahi.
+    /// </summary>
     public async Task<string> DownloadAndLaunchUpdateAsync(
-        string installerUrl)
+        string installerUrl,
+        string? version = null,
+        long? expectedSize = null,
+        string? expectedSha256 = null,
+        IProgress<string>? progress = null)
     {
-        if (!Uri.TryCreate(installerUrl, UriKind.Absolute,
-                out var uri) || uri.Scheme != "https")
-            throw new InvalidOperationException(
-                "Update link mehfooz nahi hai.");
+        var safeVersion = string.IsNullOrWhiteSpace(version)
+            ? "latest"
+            : new string(version.Trim()
+                .Where(c => char.IsLetterOrDigit(c) ||
+                            c is '.' or '-' or '_')
+                .ToArray());
+        if (safeVersion.Length == 0) safeVersion = "latest";
+        // Har version ki apni pakki jagah: aadha download
+        // app band/khulne par bhi wahi se resume hota hai.
         var dest = Path.Combine(Path.GetTempPath(),
-            "PcAgent-Setup-" + Guid.NewGuid().ToString("N")[..8] +
-            ".exe");
-        using var http = new HttpClient
-            { Timeout = TimeSpan.FromMinutes(10) };
-        // GitHub bina User-Agent ke 403 deta hai — download par bhi
-        // wahi sahi headers jo update check par hain.
-        http.DefaultRequestHeaders.UserAgent.ParseAdd(
-            UpdateChecker.UserAgentValue);
-        http.DefaultRequestHeaders.Accept.ParseAdd(
-            UpdateChecker.DownloadAccept);
-        using var resp = await http.GetAsync(uri,
-            HttpCompletionOption.ResponseHeadersRead);
-        resp.EnsureSuccessStatusCode();
-        if (resp.Content.Headers.ContentLength is > 300_000_000)
-            throw new InvalidOperationException(
-                "Update file bohat bari hai.");
-        await using (var input =
-            await resp.Content.ReadAsStreamAsync())
-        await using (var output = File.Create(dest))
+            "PcAgent-Update",
+            $"PC-Agent-{safeVersion}-Setup.exe");
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        try
         {
-            var buffer = new byte[128 * 1024];
-            long total = 0;
-            int read;
-            while ((read = await input.ReadAsync(buffer)) > 0)
-            {
-                total += read;
-                if (total > 300_000_000)
-                    throw new InvalidOperationException(
-                        "Update file bohat bari hai.");
-                await output.WriteAsync(buffer.AsMemory(0, read));
-            }
+            var downloader = new UpdateDownloader();
+            var result = await downloader.DownloadAsync(
+                installerUrl, dest, expectedSize,
+                expectedSha256,
+                progress is null
+                    ? null
+                    : new Progress<UpdateDownloadProgress>(
+                        p => progress.Report(p.Message)));
+            ActivityLog.Append(
+                Guid.NewGuid().ToString("N")[..8],
+                "update.download", ok: true, errorCode: null,
+                started.ElapsedMilliseconds,
+                origin: "local",
+                label: $"Update {safeVersion} download verify");
+            if (Process.Start(new ProcessStartInfo(result.Path)
+                    { UseShellExecute = true }) is null)
+                throw new InvalidOperationException(
+                    "Installer chal nahi saka.");
+            return result.Path;
         }
-        // Asal Windows program hai? MZ nishan check, HTML/error
-        // page kabhi launch nahi hogi.
-        var head = new byte[2];
-        await using (var fs = File.OpenRead(dest))
-            _ = await fs.ReadAsync(head);
-        if (head[0] != (byte)'M' || head[1] != (byte)'Z')
-            throw new InvalidOperationException(
-                "Download hui file asal installer nahi hai.");
-        if (Process.Start(new ProcessStartInfo(dest)
-                { UseShellExecute = true }) is null)
-            throw new InvalidOperationException(
-                "Installer chal nahi saka.");
-        return dest;
+        catch (Exception ex)
+        {
+            ActivityLog.Append(
+                Guid.NewGuid().ToString("N")[..8],
+                "update.download", ok: false,
+                errorCode: ex is UpdateDownloadException
+                    ? "update_download_failed"
+                    : "update_launch_failed",
+                started.ElapsedMilliseconds,
+                origin: "local",
+                label: $"Update {safeVersion} download fail");
+            throw;
+        }
     }
 
     /// <summary>Heuristic sweep; records labelled-heuristic events only.</summary>

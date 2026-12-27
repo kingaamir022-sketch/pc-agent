@@ -69,6 +69,7 @@ public sealed class MainForm : Form
     private readonly TextBox _relayUrlBox = new();
     private readonly Panel _updateBanner = new();
     private readonly WrapLabel _updateLabel = new("", 11.5f, bold: true);
+    private RoundedButton? _updateNowButton;
     private readonly WrapLabel _securityStatusLabel = new("Firewall/Defender: check nahi hua", 11f);
     private readonly ListBox _securityList = new();
     private readonly TextBox _checklistBox = new();
@@ -1748,7 +1749,7 @@ public sealed class MainForm : Form
         _updateBanner.Dock = DockStyle.Top;
         _updateBanner.BackColor = Theme.WarningBg;
         _updateBanner.Padding = new Padding(UiLayout.ContentPadding, 10, UiLayout.ContentPadding, 10);
-        _updateBanner.Height = 84;
+        _updateBanner.Height = Theme.Px(this, 84);
         _updateBanner.Visible = false;
         _updateLabel.ForeColor = Theme.WarningInk;
         _updateLabel.Dock = DockStyle.Fill;
@@ -1758,6 +1759,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Right,
             Width = 280,
         };
+        _updateNowButton = updateNow;
         _updateBanner.Resize += (_, _) => updateNow.Width =
             Math.Clamp(_updateBanner.ClientSize.Width * 2 / 5,
                 Theme.Px(this, 170), Theme.Px(this, 280));
@@ -6683,6 +6685,13 @@ public sealed class MainForm : Form
                     $"Naya version {_lastUpdate.LatestVersion} available hai " +
                     $"(aap ke paas {AppVersion.Current}).";
                 _updateLabel.FitWidth(Theme.Px(this, 560));
+                _updateBanner.Height = Theme.Px(this, 84);
+                if (_updateNowButton is not null)
+                {
+                    _updateNowButton.Text =
+                        "Abhi Update Karo (one-tap)";
+                    _updateNowButton.Enabled = !_updateRunning;
+                }
                 _updateBanner.Visible = true;
             }
             else
@@ -6703,7 +6712,15 @@ public sealed class MainForm : Form
         if (_updateRunning) return;
         _updateRunning = true;
         try { await UpdateNowCoreAsync(); }
-        finally { _updateRunning = false; }
+        finally
+        {
+            _updateRunning = false;
+            // v0.9.8: banner kabhi "download ho raha hai" par
+            // atka nahi rahega — fail par button dobara chalta
+            // hai, label par saaf report hoti hai.
+            if (!_exiting && _updateNowButton is not null)
+                _updateNowButton.Enabled = true;
+        }
     }
 
     private async Task UpdateNowCoreAsync()
@@ -6716,14 +6733,65 @@ public sealed class MainForm : Form
         }
         try
         {
-            _updateLabel.Text = "Update download ho raha hai...";
-            await _host.DownloadAndLaunchUpdateAsync(_lastUpdate.InstallerUrl);
+            _updateBanner.Visible = true;
+            _updateBanner.Height = Theme.Px(this, 104);
+            if (_updateNowButton is not null)
+            {
+                _updateNowButton.Enabled = false;
+                _updateNowButton.Text = "Download ho raha hai...";
+            }
+            _updateLabel.Text =
+                "Update download ho raha hai...";
+            _updateLabel.FitWidth(Theme.Px(this, 560));
+            var progress = new Progress<string>(message =>
+            {
+                _updateLabel.Text = message;
+                _updateLabel.FitWidth(Theme.Px(this, 560));
+            });
+            await _host.DownloadAndLaunchUpdateAsync(
+                _lastUpdate.InstallerUrl,
+                _lastUpdate.LatestVersion,
+                _lastUpdate.InstallerSize,
+                _lastUpdate.InstallerSha256,
+                progress);
+            _updateLabel.Text =
+                "Update download mukammal aur verify ho gaya; " +
+                "installer khul raha hai...";
             _exiting = true;
             Application.Exit();
         }
+        catch (UpdateDownloadException ex)
+        {
+            // Saaf Roman Urdu report banner par hi; raw English
+            // error (masalan DNS) user ko nahi dikhta.
+            _updateBanner.Visible = true;
+            _updateBanner.Height = Theme.Px(this, 128);
+            _updateLabel.Text = ex.Report;
+            _updateLabel.FitWidth(Theme.Px(this, 560));
+            if (_updateNowButton is not null)
+            {
+                _updateNowButton.Text = "Dobara Koshish Karo";
+                _updateNowButton.Enabled = true;
+            }
+            MessageBox.Show(this, ex.Report, "PC Agent Update");
+        }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Update download fail: " + ex.Message, "PC Agent Update");
+            var report =
+                "Update nahi ho saka. Wajah: " + ex.Message +
+                " Internet theek karke \"Dobara Koshish Karo\" " +
+                "dabayein. Purana version chal raha hai, koi " +
+                "nuqsan nahi hua.";
+            _updateBanner.Visible = true;
+            _updateBanner.Height = Theme.Px(this, 128);
+            _updateLabel.Text = report;
+            _updateLabel.FitWidth(Theme.Px(this, 560));
+            if (_updateNowButton is not null)
+            {
+                _updateNowButton.Text = "Dobara Koshish Karo";
+                _updateNowButton.Enabled = true;
+            }
+            MessageBox.Show(this, report, "PC Agent Update");
         }
     }
 

@@ -4714,9 +4714,11 @@ Test("audit v0.5.3: tray order, save-settings built-only, relay/loopback hadd", 
            loopback.Contains("_handlers"),
         "loopback retry + handler hadd");
     var host = Read("src", "PcAgent.App", "AgentHost.cs");
+    var downloader = Read("src", "PcAgent.Core",
+        "UpdateDownload.cs");
     Assert(host.Contains("Task.WhenAny(boot") &&
-           host.Contains("head[0] != (byte)'M'"),
-        "boot deadline + installer MZ check");
+           downloader.Contains("head[0] != (byte)'M'"),
+        "boot deadline + installer MZ check (v0.9.8 Core)");
 });
 
 
@@ -5023,10 +5025,11 @@ TestAsync("update v0.6.3: 403/429 par release page fallback, headers pin", async
            checker.Contains("Accept.ParseAdd(ApiAccept)") &&
            checker.Contains("X-GitHub-Api-Version"),
         "check par UA + Accept + api version");
-    var host = Read("src", "PcAgent.App", "AgentHost.cs");
-    Assert(host.Contains("UpdateChecker.UserAgentValue") &&
-           host.Contains("UpdateChecker.DownloadAccept"),
-        "download par bhi wahi headers");
+    var downloader = Read("src", "PcAgent.Core",
+        "UpdateDownload.cs");
+    Assert(downloader.Contains("UpdateChecker.UserAgentValue") &&
+           downloader.Contains("UpdateChecker.DownloadAccept"),
+        "download par bhi wahi headers (v0.9.8 Core)");
 
     // Redirect se version parhna.
     AssertEq("0.6.2", UpdateChecker.VersionFromReleaseLocation(
@@ -6210,6 +6213,204 @@ Test("relay reconnect v0.9.7: bari send par kaatna mana, report", () =>
         "relay stale 60s, bari send par na kaate");
 });
 
+
+// ---------- v0.9.8 update download DNS/resume ----------
+TestAsync("update download v0.9.8: DNS retry, resume, verify, report", async () =>
+{
+    var payload = new byte[10_000];
+    payload[0] = (byte)'M'; payload[1] = (byte)'Z';
+    for (int i = 2; i < payload.Length; i++)
+        payload[i] = (byte)(i % 251);
+    var sha = HexOf(SHA256.HashData(payload));
+    var dir = TempDir("update-download");
+    var delays = new List<TimeSpan>();
+    var messages = new List<string>();
+    var offsets = new List<long>();
+    int calls = 0;
+    var downloader = new UpdateDownloader(
+        fetch: (url, offset, ifRange, ct) =>
+        {
+            calls++;
+            offsets.Add(offset);
+            if (calls == 1)
+                throw new HttpRequestException(
+                    "No such host is known. (github.com:443)",
+                    new System.Net.Sockets.SocketException(
+                        (int)System.Net.Sockets.SocketError
+                            .HostNotFound));
+            if (calls == 2)
+                // Aadha download, phir internet toota:
+                // ContentLength poora, body aadha.
+                return Task.FromResult(
+                    new UpdateDownloadResponse
+                    {
+                        StatusCode = 200,
+                        Body = new MemoryStream(
+                            payload[..4_000]),
+                        ContentLength = payload.Length,
+                        ETag = "\"v98\"",
+                    });
+            AssertEq(4_000L, offset, "resume wahi se");
+            AssertEq("\"v98\"", ifRange);
+            return Task.FromResult(new UpdateDownloadResponse
+            {
+                StatusCode = 206,
+                Body = new MemoryStream(payload[4_000..]),
+                ContentLength = payload.Length - 4_000,
+                RangeStart = 4_000,
+                RangeTotal = payload.Length,
+                ETag = "\"v98\"",
+            });
+        },
+        delay: (wait, ct) =>
+        {
+            delays.Add(wait);
+            return Task.CompletedTask;
+        });
+    var dest = Path.Combine(dir, "PC-Agent-0.9.8-Setup.exe");
+    var result = await downloader.DownloadAsync(
+        "https://github.com/kingaamir022-sketch/pc-agent/" +
+        "releases/download/v0.9.8/PC-Agent-0.9.8-Setup.exe",
+        dest, payload.Length, sha,
+        new SyncProgress<UpdateDownloadProgress>(
+            p => messages.Add(p.Message)));
+    AssertEq(3, result.Attempts);
+    Assert(result.Resumed, "resume hua");
+    AssertEq((long)payload.Length, result.Bytes);
+    Assert(File.ReadAllBytes(dest).SequenceEqual(payload),
+        "file byte barabar");
+    Assert(!File.Exists(dest + ".part"), "part saaf");
+    AssertEq(2, delays.Count);
+    AssertEq(TimeSpan.FromSeconds(1), delays[0]);
+    AssertEq(TimeSpan.FromSeconds(2), delays[1]);
+    Assert(messages.Any(m => m.Contains("DNS") &&
+                             m.Contains("dobara koshish")),
+        "DNS par khud dobara report: " +
+        string.Join(" | ", messages));
+    Assert(messages.Any(m => m.Contains("mehfooz")),
+        "aadha mehfooz report");
+
+    // DNS har dafa fail: saaf Roman Urdu report, raw English
+    // nahi, koshish gintee + agla step saath.
+    var failer = new UpdateDownloader(
+        fetch: (url, offset, ifRange, ct) =>
+            throw new HttpRequestException(
+                "No such host is known. (github.com:443)",
+                new System.Net.Sockets.SocketException(
+                    (int)System.Net.Sockets.SocketError
+                        .HostNotFound)),
+        delay: (wait, ct) => Task.CompletedTask,
+        maxAttempts: 3);
+    try
+    {
+        await failer.DownloadAsync(
+            "https://github.com/x/y.exe",
+            Path.Combine(dir, "fail.exe"));
+        Assert(false, "fail hona chahiye tha");
+    }
+    catch (UpdateDownloadException ex)
+    {
+        AssertEq(3, ex.Attempts);
+        Assert(ex.Report.Contains("DNS"), ex.Report);
+        Assert(ex.Report.Contains("3 koshish"), ex.Report);
+        Assert(ex.Report.Contains("Dobara Koshish Karo"),
+            ex.Report);
+        Assert(ex.Report.Contains("Purana version"),
+            ex.Report);
+        Assert(!ex.Report.Contains("No such host"), ex.Report);
+    }
+
+    // SHA-256 ghalat file: phenk kar saaf dobara, kharab
+    // installer kabhi nahi chalta.
+    int hashCalls = 0;
+    var wrong = (byte[])payload.Clone();
+    wrong[100] ^= 0xFF;
+    var hashDownloader = new UpdateDownloader(
+        fetch: (url, offset, ifRange, ct) =>
+        {
+            hashCalls++;
+            if (hashCalls == 2)
+                AssertEq(0L, offset, "kharab file resume nahi");
+            return Task.FromResult(new UpdateDownloadResponse
+            {
+                StatusCode = 200,
+                Body = new MemoryStream(
+                    hashCalls == 1 ? wrong : payload),
+                ContentLength = payload.Length,
+            });
+        },
+        delay: (wait, ct) => Task.CompletedTask);
+    var hashDest = Path.Combine(dir, "hash.exe");
+    var hashResult = await hashDownloader.DownloadAsync(
+        "https://github.com/x/y.exe", hashDest,
+        payload.Length, sha);
+    AssertEq(2, hashResult.Attempts);
+    Assert(File.ReadAllBytes(hashDest).SequenceEqual(payload));
+
+    // Server resume na de (200): shuru se mukammal.
+    int restartCalls = 0;
+    var restartDownloader = new UpdateDownloader(
+        fetch: (url, offset, ifRange, ct) =>
+        {
+            restartCalls++;
+            return Task.FromResult(new UpdateDownloadResponse
+            {
+                StatusCode = 200,
+                Body = new MemoryStream(restartCalls == 1
+                    ? payload[..3_000]
+                    : payload),
+                ContentLength = payload.Length,
+            });
+        },
+        delay: (wait, ct) => Task.CompletedTask);
+    var restartDest = Path.Combine(dir, "restart.exe");
+    await restartDownloader.DownloadAsync(
+        "https://github.com/x/y.exe", restartDest,
+        payload.Length, sha);
+    Assert(File.ReadAllBytes(restartDest)
+        .SequenceEqual(payload), "200 par saaf mukammal");
+
+    // Release API se size + digest parhna (verify ke liye).
+    var releaseJson =
+        "{\"tag_name\":\"v0.9.8\",\"assets\":[{" +
+        "\"name\":\"PC-Agent-0.9.8-Setup.exe\"," +
+        "\"browser_download_url\":\"https://example.com/s.exe\"," +
+        "\"size\":10000,\"digest\":\"sha256:" + sha + "\"}]}";
+    var check = await new UpdateChecker(
+        _ => Task.FromResult((200, releaseJson)))
+        .CheckAsync("0.9.7", forceFresh: true);
+    AssertEq((long?)payload.Length, check.InstallerSize);
+    AssertEq(sha, check.InstallerSha256);
+
+    // Banner atka nahi: source pin.
+    var rootDir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (rootDir is not null &&
+           !File.Exists(Path.Combine(
+               rootDir.FullName, "VERSION")))
+        rootDir = rootDir.Parent;
+    var main = File.ReadAllText(Path.Combine(
+        rootDir!.FullName, "src", "PcAgent.App",
+        "MainForm.cs"));
+    Assert(main.Contains("Dobara Koshish Karo") &&
+           main.Contains("UpdateDownloadException") &&
+           main.Contains("_updateNowButton.Enabled = true"),
+        "banner report + dobara button");
+    var host = File.ReadAllText(Path.Combine(
+        rootDir.FullName, "src", "PcAgent.App",
+        "AgentHost.cs"));
+    Assert(host.Contains("new UpdateDownloader()") &&
+           host.Contains("PcAgent-Update"),
+        "host resume wali jagah + downloader");
+    var core = File.ReadAllText(Path.Combine(
+        rootDir.FullName, "src", "PcAgent.Core",
+        "UpdateDownload.cs"));
+    Assert(core.Contains("PooledConnectionLifetime") &&
+           core.Contains("RangeHeaderValue") &&
+           core.Contains("BackoffFor"),
+        "DNS taaza + Range resume + backoff");
+});
+
+
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)
 {
@@ -6228,6 +6429,13 @@ foreach (var (name, run) in tests)
 Console.WriteLine($"---\n{passed} passed, {failed} failed, {passed + failed} total");
 try { Directory.Delete(tempRoot, recursive: true); } catch { }
 return failed == 0 ? 0 : 1;
+
+sealed class SyncProgress<T> : IProgress<T>
+{
+    private readonly Action<T> _report;
+    public SyncProgress(Action<T> report) => _report = report;
+    public void Report(T value) => _report(value);
+}
 
 /// <summary>Fake OS layer: records calls, file ops real (temp dirs), shell via /bin/sh.</summary>
 sealed class FakeOs : IOsLayer

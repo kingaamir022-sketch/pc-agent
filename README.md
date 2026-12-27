@@ -198,6 +198,24 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.9.8 — update download DNS/network fix
+
+- Update download par internet/DNS masla aye (masalan
+  "No such host is known") to app khud 6 koshish karti hai,
+  har koshish ke baad ruk kar (1, 2, 4, 8, 15 second), har
+  koshish par DNS taaza parha jata hai.
+- Aadha download mehfooz rehta hai; agli koshish ya app
+  dobara khulne par download wahi se jaari hota hai
+  (resume), shuru se nahi.
+- Mukammal file size + SHA-256 (release se mile to) + asal
+  installer nishan se verify hoti hai; kharab file phenk kar
+  saaf dobara download hota hai, verify se pehle installer
+  kabhi nahi chalta.
+- Phir bhi na ho to banner par saaf Roman Urdu report —
+  wajah, kitni koshish, kitna download mehfooz, agla step —
+  aur "Dobara Koshish Karo" button. Banner "download ho raha
+  hai" par atka nahi rehta; purana version chalta rehta hai.
+
 ### v0.9.7 — rukay to report + speed
 
 - Kaam darmiyan mein rukay (agent offline, login khatam, app

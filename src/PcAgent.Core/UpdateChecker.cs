@@ -57,7 +57,11 @@ public sealed record UpdateCheckResult(
     string? InstallerName,
     string Message,
     DateTimeOffset CheckedAt,
-    bool FromCache);
+    bool FromCache,
+    // v0.9.8: release asset ka size + SHA-256 (API digest),
+    // download verify ke liye. Fallback par maloom nahi.
+    long? InstallerSize = null,
+    string? InstallerSha256 = null);
 
 /// <summary>
 /// GitHub Releases update check. Truthful states: a failed/offline/404 check
@@ -257,6 +261,8 @@ public sealed class UpdateChecker
             if (string.IsNullOrWhiteSpace(tag) || !SemVer.TryParse(tag, out _))
                 return Failed(current, now, "Release ka version samajh nahi aya.");
             string? installerUrl = null, installerName = null;
+            long? installerSize = null;
+            string? installerSha256 = null;
             if (root.TryGetProperty("assets", out var assets) &&
                 assets.ValueKind == JsonValueKind.Array)
             {
@@ -273,6 +279,21 @@ public sealed class UpdateChecker
                             name.Contains("install", StringComparison.OrdinalIgnoreCase))
                         {
                             installerUrl = url; installerName = name;
+                            installerSize =
+                                asset.TryGetProperty("size", out var sz) &&
+                                sz.ValueKind == JsonValueKind.Number &&
+                                sz.TryGetInt64(out var size) && size > 0
+                                    ? size : null;
+                            var digest = Str(asset, "digest");
+                            if (digest is not null &&
+                                digest.StartsWith("sha256:",
+                                    StringComparison.OrdinalIgnoreCase))
+                                digest = digest[7..];
+                            installerSha256 =
+                                digest is { Length: 64 } &&
+                                digest.All(c => Uri.IsHexDigit(c))
+                                    ? digest.ToLowerInvariant()
+                                    : null;
                         }
                     }
                 }
@@ -287,10 +308,12 @@ public sealed class UpdateChecker
             return SemVer.Compare(latest, current) > 0
                 ? new UpdateCheckResult(UpdateState.UpdateAvailable, current, latest,
                     installerUrl, installerName,
-                    $"Naya version {latest} available hai.", now, false)
+                    $"Naya version {latest} available hai.", now, false,
+                    installerSize, installerSha256)
                 : new UpdateCheckResult(UpdateState.UpToDate, current, latest,
                     installerUrl, installerName,
-                    "Aap ke paas sab se naya version hai.", now, false);
+                    "Aap ke paas sab se naya version hai.", now, false,
+                    installerSize, installerSha256);
         }
         catch (Exception ex) when (ex is JsonException
             or InvalidOperationException)

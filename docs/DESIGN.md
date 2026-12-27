@@ -863,3 +863,24 @@ voice+clips CapCut mein set.
   command rabta tootne se cancel nahi; result mehfooz,
   reconnect par dobara. Offline/online report Activity Log +
   security log mein.
+
+## v0.9.8 update download fix (user screenshot: DNS fail, banner atka)
+
+- Wajah: ek hi koshish, har dafa naya random temp file (resume
+  mumkin hi nahi), raw English error, fail par banner label
+  "Update download ho raha hai..." par atka.
+- Core `UpdateDownloader`: 6 koshish, backoff 1/2/4/8/15s,
+  har koshish naya handler (DNS taaza, PooledConnectionLifetime
+  30s), pakki jagah temp/PcAgent-Update/<version> + .part +
+  meta (url/total/ETag), Range + If-Range resume, server 200
+  de to saaf shuru, 416 mukammal ho to verify, beech rukna/
+  atakna (30s stall) retryable, 408/429/5xx retryable
+  (Retry-After izzat, hadd 60s), 404 waghera foran report.
+- Verify: size (release API asset size) + SHA-256 (API digest)
+  + MZ; kharab file delete + saaf dobara. Verify se pehle
+  final naam par move/installer launch kabhi nahi.
+- Report Roman Urdu: wajah (DNS alag pehchana), koshish
+  gintee, mehfooz MB, agla step, purana version mehfooz.
+  Banner progress har koshish/MB, fail par report +
+  "Dobara Koshish Karo" enabled, finally button hamesha
+  wapas chalta hai.
