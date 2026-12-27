@@ -66,6 +66,7 @@ public sealed class MainForm : Form
     private readonly TextBox _editingSafeApps = new();
     private FloatingAssistantForm? _floating;
     private StatusPillForm? _statusPill;
+    private DateTime _lastUiRecover = DateTime.MinValue;
     private readonly ComboBox _permissionMode = new();
     private readonly TextBox _relayUrlBox = new();
     private readonly Panel _updateBanner = new();
@@ -5819,6 +5820,33 @@ public sealed class MainForm : Form
     /// <summary>v0.10.2 status patti banao (ek dafa) aur
     /// hamesha dikhao: kaam/step/gintee/timer upar chhoti
     /// patti mein, kaam wali app dhake nahi.</summary>
+    /// <summary>v0.10.3 khud recover: UI exception par modal
+    /// dialog nahi. Patti/floating dobara banao, refresh karo,
+    /// tray khabar do. Bar bar exception ho to 10s mein ek
+    /// dafa hi recover, loop na bane.</summary>
+    public void RecoverFromUiException()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired) { SafeBeginInvoke(RecoverFromUiException); return; }
+        var now = DateTime.UtcNow;
+        if (now - _lastUiRecover < TimeSpan.FromSeconds(10)) return;
+        _lastUiRecover = now;
+        try { _statusPill?.Close(); _statusPill?.Dispose(); } catch { }
+        _statusPill = null;
+        try { _floating?.Close(); _floating?.Dispose(); } catch { }
+        _floating = null;
+        _host.StartupGuard.TryRun(EnsureStatusPill, "recover_status_pill");
+        _host.StartupGuard.TryRun(EnsureFloatingAssistant, "recover_floating");
+        try { Invalidate(true); RefreshUi(); } catch { }
+        try
+        {
+            _tray?.ShowBalloonTip(5000, "PC Agent",
+                "Ek masla khud theek kar liya hai, kaam jaari hai.",
+                ToolTipIcon.Info);
+        }
+        catch { }
+    }
+
     private void EnsureStatusPill()
     {
         if (_statusPill is null || _statusPill.IsDisposed)

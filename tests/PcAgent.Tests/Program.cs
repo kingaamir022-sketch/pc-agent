@@ -6703,8 +6703,69 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.10.2", File.ReadAllText(Path.Combine(
+    AssertEq("0.10.3", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
+});
+
+// ---------- v0.10.3 crash dialog jad ----------
+Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
+    var pill = Read("src", "PcAgent.App", "StatusPillForm.cs");
+    Assert(!pill.Contains("using var timerFont") &&
+           !pill.Contains("using var labelFont") &&
+           !pill.Contains("using var detailFont"),
+        "cached shared Theme.Font dispose nahi hoga");
+    Assert(pill.Contains("try { PaintPill(e); }"),
+        "patti paint exception bahar nahi jayega");
+    var theme = Read("src", "PcAgent.App", "Theme.cs");
+    Assert(theme.Contains("FontCache.Remove"),
+        "kharab cached font khud badle");
+    var program = Read("src", "PcAgent.App", "Program.cs");
+    Assert(program.Contains("ui_thread_recovered") &&
+           program.Contains("RecoverFromUiException"),
+        "window ke baad modal dialog nahi, khud recover");
+    var main = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(main.Contains("RecoverFromUiException") &&
+           main.Contains("recover_status_pill"),
+        "patti/floating dobara ban kar recover");
+    AssertEq("0.10.3", Read("VERSION").Trim());
+    // Patti sirf kaam ke doran + mukammal report phir chhup.
+    var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    Assert(!tracker.Snapshot().PillVisible,
+        "kaam na ho to patti chhupi");
+    tracker.SetExternal(stopped: true, offline: false);
+    Assert(!tracker.Snapshot().PillVisible,
+        "kaam baghair STOP par bhi patti chhupi");
+    tracker.SetExternal(stopped: false, offline: false);
+    var id = tracker.Begin("Analyze", "Page 1", 1, 2);
+    Assert(tracker.Snapshot().PillVisible,
+        "kaam start par patti aye");
+    now = now.AddSeconds(20);
+    tracker.Pause(id, "approval intezar");
+    now = now.AddSeconds(30);
+    tracker.Resume(id, "Page 2");
+    now = now.AddSeconds(10);
+    tracker.Complete(id);
+    var done = tracker.Snapshot();
+    Assert(done.PillVisible, "mukammal report dikhe");
+    Assert(done.DetailLine.Contains("Kul time 1:00") &&
+           done.DetailLine.Contains("asal kaam 0:30") &&
+           done.DetailLine.Contains("ruka 0:30") &&
+           done.DetailLine.Contains("approval intezar") &&
+           done.DetailLine.Contains("steps:") &&
+           done.DetailLine.Contains("Page 1"),
+        "mukammal sab update: " + done.DetailLine);
+    now = now.AddSeconds(9);
+    Assert(!tracker.Snapshot().PillVisible,
+        "report ke baad patti chhup jaye");
 });
 
 int passed = 0, failed = 0;

@@ -204,17 +204,23 @@ internal static class Program
             UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) =>
         {
+            // v0.10.3: window nazar aa chuki ho to kaam beech
+            // modal crash dialog kabhi nahi. Log karo, khud
+            // recover karo (patti/floating dobara, refresh),
+            // kaam jaari rahe. Dialog sirf startup par jab
+            // window hi nazar na aayi ho.
+            if (Volatile.Read(ref windowShown) == 1)
+            {
+                guard.RecordError(e.Exception, "ui_thread_recovered");
+                try { form?.RecoverFromUiException(); } catch { }
+                return;
+            }
             guard.RecordCrash(e.Exception, "ui_thread");
             if (CrashDialogWithRestart("ui_thread",
                     appStillRunning: true, allowContinue: true,
                     StartupGuard.CrashDetailLine(e.Exception,
                         guard.LastStep)))
                 ExitApp();
-            else
-            {
-                try { form?.ShowWindowFromSecondLaunch(); }
-                catch { }
-            }
         };
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {

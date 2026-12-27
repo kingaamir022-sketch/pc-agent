@@ -65,7 +65,8 @@ public sealed record WorkStatusSnapshot(
     IReadOnlyList<WorkStepTiming> StepTimings,
     TimeSpan ActiveElapsed = default,
     TimeSpan PausedElapsed = default,
-    IReadOnlyList<WorkPauseEvent>? PauseEvents = null)
+    IReadOnlyList<WorkPauseEvent>? PauseEvents = null,
+    bool PillVisible = false)
 {
     public string ActiveText =>
         WorkStatusTracker.FormatDuration(ActiveElapsed);
@@ -95,10 +96,18 @@ public sealed record WorkStatusSnapshot(
                 parts.Add(StepName);
             if (ProgressText.Length > 0) parts.Add(ProgressText);
             if (Reason.Length > 0) parts.Add(Reason);
-            if (PausedElapsed > TimeSpan.Zero)
-                parts.Add($"ruka {PausedText}");
             if (State == WorkPillState.Completed)
-                parts.Add($"asal kaam {ActiveText}");
+            {
+                // Mukammal update sab saaf: kul, asal, ruka
+                // wajah samet, har step ka time.
+                parts.Add(TimeReport);
+                if (StepTimings.Count > 0)
+                    parts.Add("steps: " + string.Join(", ",
+                        StepTimings.Select(t =>
+                            $"{t.Step} {t.DurationText}")));
+            }
+            else if (PausedElapsed > TimeSpan.Zero)
+                parts.Add($"ruka {PausedText}");
             return string.Join("  ·  ", parts);
         }
     }
@@ -115,6 +124,7 @@ public sealed record WorkStatusSnapshot(
         completed = Completed,
         total = Total,
         progressText = ProgressText,
+        pillVisible = PillVisible,
         reason = Reason,
         timerRunning = TimerRunning,
         activeSeconds = Math.Round(
@@ -184,6 +194,11 @@ public sealed class WorkStatusTracker
     /// "Ruka hua hai — wajah" dikhayegi, khamoshi nahi.</summary>
     public static readonly TimeSpan DefaultNoProgressAfter =
         TimeSpan.FromSeconds(15);
+    /// <summary>Mukammal/fail ke baad patti itni dair report
+    /// dikha kar chhup jayegi (user correction: patti sirf
+    /// kaam ke doran, hamesha yahin nahi).</summary>
+    public static readonly TimeSpan FinishedPillGrace =
+        TimeSpan.FromSeconds(8);
 
     private readonly object _lock = new();
     private readonly Func<DateTimeOffset> _clock;
@@ -560,7 +575,14 @@ public sealed class WorkStatusTracker
                 // Kul timer rukay/offline/STOP par bhi chalta
                 // hai; sirf mukammal/ruka-fail ke baad band.
                 _stack.Count > 0,
-                timings, active, pausedElapsed, pauseEvents);
+                timings, active, pausedElapsed, pauseEvents,
+                // Patti sirf kaam start honay par: active kaam
+                // ho to dikhe, mukammal/fail ke baad kuch dair
+                // report dikha kar chhup jaye. Kaam na ho to
+                // STOP/offline par bhi chhupi rahe.
+                PillVisible: _stack.Count > 0 ||
+                    (session?.FinishedAt is { } finished &&
+                     now - finished < FinishedPillGrace));
         }
     }
 

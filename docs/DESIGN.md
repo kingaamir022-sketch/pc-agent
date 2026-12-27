@@ -946,3 +946,22 @@ voice+clips CapCut mein set.
 - App `StatusPillForm`: upar beech chhoti pill, TopMost,
   focus nahi cheenti, drag jagah yaad, double-click app,
   500ms refresh sirf tabdeeli/second par paint, DPI scale.
+
+## v0.10.3 crash dialog jad
+
+- Wajah sabit: StatusPillForm.OnPaint `using var` se
+  Theme.Font ke cached shared font (13 Bold, 11.5 Bold,
+  10 Regular) dispose kar deta tha. Agli paint / doosre
+  controls wahi disposed font istemal karke UI thread
+  exception dete thay, Program modal crash dialog dikhata
+  tha kaam beech.
+- Fix: shared font dispose nahi; Theme.Font cache kharab
+  (disposed) font khud badal deta hai; patti/floating paint
+  guarded; window nazar aane ke baad UI exception par modal
+  dialog nahi — log + RecoverFromUiException (patti/floating
+  dobara, refresh, tray khabar, 10s throttle). Dialog sirf
+  startup par jab window nazar hi na aayi ho.
+- Patti visibility correction: sirf active kaam par dikhe,
+  kaam na ho to chhupi (STOP/offline par bhi), mukammal/fail
+  report 8 second dikha kar chhup jaye. Mukammal DetailLine
+  mein kul/asal/ruka wajah + step times sab saaf.

@@ -46,7 +46,14 @@ internal static class Theme
         lock (FontCache)
         {
             if (FontCache.TryGetValue((size, style), out var cached))
-                return cached;
+            {
+                // v0.10.3 jad: kisi paint ne cached shared font
+                // dispose kar diya tha, phir har agli paint
+                // exception deti thi. Kharab cached font khud
+                // badal do, app khud recover ho jaye.
+                try { _ = cached.Size; return cached; }
+                catch { FontCache.Remove((size, style)); }
+            }
             Font created;
             try { created = new Font("Segoe UI", size, style); }
             catch

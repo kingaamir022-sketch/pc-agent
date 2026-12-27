@@ -722,6 +722,11 @@ internal sealed class FloatingAssistantForm : Form
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        try { PaintBubble(e); } catch { }
+    }
+
+    private void PaintBubble(PaintEventArgs e)
+    {
         base.OnPaint(e);
         if (_panelOpen) return;
         var g = e.Graphics;

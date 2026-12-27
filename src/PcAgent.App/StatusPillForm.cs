@@ -74,15 +74,14 @@ internal sealed class StatusPillForm : Form
     private int Px(double logical) =>
         (int)Math.Ceiling(logical * ScaleFactor);
 
-    /// <summary>Patti dikhao (hamesha): yaad rakhi jagah ya
-    /// screen upar beech, screen ke andar clamp.</summary>
+    /// <summary>Patti sirf kaam ke doran: timer chalta rahe
+    /// taake kaam start hotay hi aye; kaam na ho to chhupi,
+    /// mukammal report kuch dair dikha kar chhup jaye.</summary>
     public void ShowPill()
     {
         if (IsDisposed) return;
-        RefreshPill(forcePlace: true);
-        if (!Visible) Show();
-        TopMost = true;
         _timer.Start();
+        RefreshPill(forcePlace: true);
     }
 
     /// <summary>Har aadha second: STOP/offline asal halat
@@ -105,9 +104,16 @@ internal sealed class StatusPillForm : Form
                 snapshot.State, snapshot.Label,
                 snapshot.WorkName, snapshot.StepName,
                 snapshot.ProgressText, snapshot.Reason,
-                snapshot.ElapsedText);
+                snapshot.ElapsedText, snapshot.PillVisible);
             var changed = signature != _signature;
             _snapshot = snapshot;
+            if (!snapshot.PillVisible)
+            {
+                if (Visible) Hide();
+                _signature = signature;
+                return;
+            }
+            if (!Visible) Show();
             if (changed || forcePlace)
             {
                 _signature = signature;
@@ -122,7 +128,10 @@ internal sealed class StatusPillForm : Form
     private void PlacePill(bool forcePlace)
     {
         var work = WorkingArea();
-        var height = Px(StatusPillLayout.HeightLogical);
+        var height = Px(_snapshot?.State ==
+                WorkPillState.Completed
+            ? StatusPillLayout.HeightLogical + 28
+            : StatusPillLayout.HeightLogical);
         var desired = DesiredWidthPx();
         var (x, y, width, h) = StatusPillLayout.Place(
             work.X, work.Y, work.Width, work.Height,
@@ -236,6 +245,14 @@ internal sealed class StatusPillForm : Form
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        // v0.10.3: paint exception kaam beech crash dialog na
+        // laye. Theme.Font cached shared hai — dispose karna
+        // agli paint ko gira deta tha (asal jad).
+        try { PaintPill(e); } catch { }
+    }
+
+    private void PaintPill(PaintEventArgs e)
+    {
         base.OnPaint(e);
         var snapshot = _snapshot;
         if (snapshot is null) return;
@@ -265,7 +282,7 @@ internal sealed class StatusPillForm : Form
 
         // Dayein timer minute:second hamesha saaf.
         var timerText = snapshot.ElapsedText;
-        using var timerFont = Theme.Font(13f, FontStyle.Bold);
+        var timerFont = Theme.Font(13f, FontStyle.Bold);
         var timerSize = TextRenderer.MeasureText(
             timerText, timerFont);
         var timerRect = new Rectangle(
@@ -280,7 +297,7 @@ internal sealed class StatusPillForm : Form
         var textWidth = Math.Max(Px(120),
             Width - textX - timerSize.Width - pad - Px(12));
         // Pehli line: halat (rang wala lafz).
-        using var labelFont = Theme.Font(11.5f, FontStyle.Bold);
+        var labelFont = Theme.Font(11.5f, FontStyle.Bold);
         TextRenderer.DrawText(g, snapshot.Label, labelFont,
             new Rectangle(textX, Px(3), textWidth, Px(24)),
             dotColor,
@@ -292,13 +309,17 @@ internal sealed class StatusPillForm : Form
         if (detail.Length == 0)
             detail = snapshot.State == WorkPillState.Ready
                 ? "PC Agent tayyar hai" : "";
-        using var detailFont = Theme.Font(10f);
+        var detailFont = Theme.Font(10f);
         TextRenderer.DrawText(g, detail, detailFont,
-            new Rectangle(textX, Px(25), textWidth, Px(24)),
+            new Rectangle(textX, Px(25), textWidth,
+                Math.Max(Px(24), Height - Px(28))),
             Theme.Muted,
             TextFormatFlags.Left |
-            TextFormatFlags.VerticalCenter |
-            TextFormatFlags.EndEllipsis);
+            (snapshot.State == WorkPillState.Completed
+                ? TextFormatFlags.WordBreak |
+                  TextFormatFlags.EndEllipsis
+                : TextFormatFlags.VerticalCenter |
+                  TextFormatFlags.EndEllipsis));
     }
 
     protected override void OnResize(EventArgs e)

@@ -198,6 +198,20 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.10.3 — crash dialog kaam beech nahi
+
+- Status patti paint shared font band kar deti thi, is liye
+  agli paint par "PC Agent mein ek masla aa gaya hai" dialog
+  aa sakta tha. Woh jad theek hai.
+- Window khulne ke baad UI masla ho to modal dialog nahi
+  ayega: app khud patti/floating dobara bana kar recover
+  karegi, tray khabar degi, kaam jaari rahega.
+- Status patti ab hamesha nahi rehti: sirf kaam start
+  honay par aati hai, kaam na ho to chhupi rehti hai.
+  Kaam mukammal hotay hi kul time, asal kaam, ruka time
+  wajah ke saath aur har step ka time dikha kar kuch dair
+  baad chhup jati hai.
+
 ### v0.10.2 — status patti + timer
 
 - Screen upar chhoti status patti hamesha rehti hai, kaam
