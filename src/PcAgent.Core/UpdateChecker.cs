@@ -73,10 +73,21 @@ public sealed class UpdateChecker
     public const string Repo = "kingaamir022-sketch/pc-agent";
     public static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(15);
 
+    // v0.10.6: ek nakam check par rukna nahi. API, phir release-page
+    // fallback, phir thodi dair baad khud dobara — kul 3 koshishen.
+    // Screenshot wala "Parameter is not valid" jaisa English andar ka
+    // error user ko kabhi nahi dikhega; wajah Roman Urdu mein hogi.
+    public const int MaxAttempts = 3;
+    public static readonly TimeSpan[] RetryDelays =
+        [TimeSpan.FromSeconds(1.2), TimeSpan.FromSeconds(3)];
+
     // GitHub API bina User-Agent ke 403 deta hai, aur bina token ke
     // rate-limit (403/429) bhi aam hai — dono par sahi headers lazmi
     // hain, phir bhi rukay to release page wala fallback chalta hai.
-    public static string UserAgentValue => "PcAgent/" + AppVersion.Current;
+    public static string UserAgentValue => "PcAgent/" +
+        new string(AppVersion.Current
+            .Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_')
+            .ToArray());
     public const string ApiAccept = "application/vnd.github+json";
     public const string ApiVersion = "2022-11-28";
     public const string DownloadAccept = "application/octet-stream";
@@ -86,16 +97,20 @@ public sealed class UpdateChecker
     /// <summary>Fallback: (status, Location header). Status 0 = network fail.</summary>
     private readonly Func<CancellationToken, Task<(int Status, string Location)>> _fallback;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly SemaphoreSlim _gate = new(1, 1);
     private UpdateCheckResult? _cache;
 
     public UpdateChecker(
         Func<CancellationToken, Task<(int, string)>>? fetch = null,
         Func<DateTimeOffset>? clock = null,
-        Func<CancellationToken, Task<(int, string)>>? fallback = null)
+        Func<CancellationToken, Task<(int, string)>>? fallback = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         _fetch = fetch ?? DefaultFetchAsync;
         _fallback = fallback ?? DefaultFallbackAsync;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _delay = delay ?? Task.Delay;
     }
 
     private static HttpClient NewHttp()
@@ -120,6 +135,10 @@ public sealed class UpdateChecker
                 return (0, "");
             return ((int)resp.StatusCode,
                 System.Text.Encoding.UTF8.GetString(bytes));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
@@ -146,6 +165,10 @@ public sealed class UpdateChecker
             return ((int)resp.StatusCode,
                 resp.Headers.Location?.ToString() ?? "");
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch
         {
             return (0, "");
@@ -161,7 +184,9 @@ public sealed class UpdateChecker
         if (at < 0) return null;
         var tag = location[(at + marker.Length)..]
             .Split('/', '?', '#')[0];
-        tag = Uri.UnescapeDataString(tag).Trim().TrimStart('v', 'V');
+        try { tag = Uri.UnescapeDataString(tag); }
+        catch { return null; }
+        tag = tag.Trim().TrimStart('v', 'V');
         return SemVer.TryParse(tag, out _) ? tag : null;
     }
 
@@ -184,61 +209,170 @@ public sealed class UpdateChecker
                     InstallerUrlFor(latest), $"PC-Agent-{latest}-Setup.exe",
                     "Aap ke paas sab se naya version hai.", now, false);
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch { return null; }
     }
+
+    /// <summary>Andar ka English exception user ko nahi dikhana.
+    /// Wajah hamesha saaf Roman Urdu mein, asal exception message
+    /// (masalan "Parameter is not valid") kabhi shamil nahi.</summary>
+    public static string RomanUrduFailure(Exception? ex = null) => ex switch
+    {
+        HttpRequestException =>
+            "Internet ya GitHub se rabta nahi ho saka, is liye " +
+            "update check nahi ho saka.",
+        TaskCanceledException or TimeoutException =>
+            "GitHub ne waqt par jawab nahi diya, is liye update " +
+            "check nahi ho saka.",
+        JsonException =>
+            "GitHub ka jawab samajh nahi aya, is liye update " +
+            "check nahi ho saka.",
+        _ =>
+            "App ke andar update check mein masla aya, is liye " +
+            "check mukammal nahi ho saka.",
+    };
 
     public async Task<UpdateCheckResult> CheckAsync(string currentVersion,
         bool forceFresh = false, CancellationToken ct = default)
     {
+        // Ek waqt mein ek hi check: khamosh auto-check aur button
+        // wala check takra kar cache/UI kharab na karein.
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await CheckCoreAsync(currentVersion, forceFresh, ct)
+                .ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<UpdateCheckResult> CheckCoreAsync(
+        string currentVersion, bool forceFresh, CancellationToken ct)
+    {
         var now = _clock();
+        if (!SemVer.TryParse(currentVersion, out _))
+            return Failed(currentVersion, now,
+                "App ka mojooda version samajh nahi aya, is liye " +
+                "update check nahi ho saka.");
         if (!forceFresh && _cache is not null && now - _cache.CheckedAt < CacheTtl)
             return _cache with { FromCache = true };
 
-        UpdateCheckResult result;
-        try
+        UpdateCheckResult? result = null;
+        for (int attempt = 1; attempt <= MaxAttempts; attempt++)
         {
-            var (status, body) = await _fetch(ct).ConfigureAwait(false);
-            // 403/429 = GitHub rate-limit (bina token hadd chhoti hai):
-            // release page se version parho, woh bhi na chale to saaf
-            // batao ke thodi dair baad dobara koshish karein.
-            if (status is 403 or 429)
+            bool retryable = true;
+            try
             {
-                result = await FallbackAsync(currentVersion, now, ct)
-                    .ConfigureAwait(false)
-                    ?? Failed(currentVersion, now,
-                        "GitHub ne abhi update check rok diya hai " +
-                        "(rate-limit). Thodi dair baad dobara " +
-                        "koshish karein.");
-            }
-            else
-            {
-                result = status switch
+                var (status, body) = await _fetch(ct)
+                    .ConfigureAwait(false);
+                if (status == 200)
                 {
-                    200 => ParseRelease(currentVersion, body, now),
-                    404 => Failed(currentVersion, now,
-                        "Abhi koi release publish nahi hui (GitHub 404). No release published yet."),
-                    0 => Failed(currentVersion, now,
-                        "Internet nahi mila, update check nahi ho saka. Offline — could not check."),
-                    _ => await FallbackAsync(currentVersion, now, ct)
-                            .ConfigureAwait(false)
-                        ?? Failed(currentVersion, now,
-                            $"Update check fail hua (GitHub HTTP {status}). " +
-                            "Thodi dair baad dobara koshish karein."),
-                };
+                    result = ParseRelease(currentVersion, body, _clock());
+                    if (result.State != UpdateState.CheckFailed)
+                        break;
+                    // Jawab kharab/installer ghayab: doosra rasta.
+                    result = await FallbackAsync(
+                        currentVersion, _clock(), ct)
+                        .ConfigureAwait(false) ?? result;
+                    if (result.State != UpdateState.CheckFailed)
+                        break;
+                }
+                else if (status == 404)
+                {
+                    // Release page se bhi tasdeeq; 404 dobara
+                    // koshish se nahi badlega, is liye retry nahi.
+                    result = await FallbackAsync(
+                        currentVersion, _clock(), ct)
+                        .ConfigureAwait(false)
+                        ?? Failed(currentVersion, _clock(),
+                            "Abhi koi naya update publish nahi hua. " +
+                            "Doosre raste se bhi check kar liya hai.");
+                    retryable = false;
+                    break;
+                }
+                else
+                {
+                    // 0 offline/timeout, 403/429 rate-limit, 5xx ya
+                    // koi aur HTTP masla: pehle release-page fallback.
+                    var fallback = await FallbackAsync(
+                        currentVersion, _clock(), ct)
+                        .ConfigureAwait(false);
+                    if (fallback is not null)
+                    {
+                        result = fallback;
+                        break;
+                    }
+                    result = Failed(currentVersion, _clock(), status switch
+                    {
+                        403 or 429 =>
+                            "GitHub ne abhi update check rok diya hai " +
+                            "(rate-limit), is liye check nahi ho saka.",
+                        0 =>
+                            "Internet nahi mila ya GitHub ne jawab " +
+                            "nahi diya, is liye update check nahi " +
+                            "ho saka.",
+                        >= 500 =>
+                            "GitHub ki taraf se masla aya, is liye " +
+                            "update check nahi ho saka.",
+                        _ =>
+                            "GitHub se update ki maloomat nahi mili, " +
+                            "is liye check nahi ho saka.",
+                    });
+                }
             }
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
-        {
-            result = Failed(currentVersion, now, "Update check fail: " + ex.Message);
+            catch (OperationCanceledException)
+                when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Timeout wala OperationCanceledException bhi yahan:
+                // woh user ki cancel nahi, dobara koshish hogi.
+                var fallback = await FallbackAsync(
+                    currentVersion, _clock(), ct)
+                    .ConfigureAwait(false);
+                if (fallback is not null)
+                {
+                    result = fallback;
+                    break;
+                }
+                result = Failed(currentVersion, _clock(),
+                    RomanUrduFailure(ex));
+            }
+
+            if (!retryable || attempt == MaxAttempts) break;
+            await _delay(RetryDelays[attempt - 1], ct)
+                .ConfigureAwait(false);
         }
 
-        // A failed check must not overwrite a good cache with "up to date",
-        // but the failure itself is what we report now (truthful state).
-        if (result.State != UpdateState.CheckFailed) _cache = result;
-        else if (_cache is not null)
-            result = result with { LatestVersion = _cache.LatestVersion };
+        result ??= Failed(currentVersion, _clock(),
+            RomanUrduFailure());
+        if (result.State == UpdateState.CheckFailed)
+        {
+            if (!result.Message.Contains("Doosre raste"))
+                result = result with
+                {
+                    Message = result.Message +
+                    $" App ne khud {MaxAttempts} dafa koshish ki hai; " +
+                        "thodi dair baad khud dobara koshish karegi, " +
+                        "aap chahein to Update Check dobara dabaa sakte hain.",
+                };
+            // A failed check must not overwrite a good cache with
+            // "up to date", but the failure is reported truthfully.
+            if (_cache is not null)
+                result = result with
+                {
+                    LatestVersion = _cache.LatestVersion,
+                };
+        }
+        else
+        {
+            _cache = result;
+        }
         return result;
     }
 
@@ -315,10 +449,10 @@ public sealed class UpdateChecker
                     "Aap ke paas sab se naya version hai.", now, false,
                     installerSize, installerSha256);
         }
-        catch (Exception ex) when (ex is JsonException
-            or InvalidOperationException)
+        catch (Exception ex)
         {
-            return Failed(current, now, "GitHub jawab samajh nahi aya (bad JSON).");
+            return Failed(current, now, RomanUrduFailure(
+                ex is JsonException ? ex : new JsonException()));
         }
     }
 }

@@ -198,6 +198,19 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.10.6 — update check khud theek ho jaye
+
+- Update check ek nakami par nahi rukega: GitHub API,
+  phir release-page ka doosra rasta, phir thodi dair baad
+  khud dobara — kul **3 koshishen**. Phir bhi na ho to app
+  khud baad mein dobara check karegi.
+- "Parameter is not valid" jaisa andar ka English error
+  ab nahi ayega. Wajah saaf **Roman Urdu** mein hogi:
+  internet/GitHub jawab/app ke andar ka masla, aur app ne
+  kitni dafa khud koshish ki.
+- Update banner ka kharab font bhi khud taaza ho jayega,
+  taake update milne par banner naapte hi check fail na ho.
+
 ### v0.10.5 — background kaam + "Samne dekho" toggle
 
 - Agent ko kaam kaha aur aap ko bhi usi waqt apna kaam

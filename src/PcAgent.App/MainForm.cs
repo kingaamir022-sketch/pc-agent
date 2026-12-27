@@ -20,6 +20,9 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private bool _exiting;
     private UpdateCheckResult? _lastUpdate;
+    private bool _updateCheckRunning;
+    private bool _updateRetryScheduled;
+    private int _updateBackgroundRetries;
 
     private readonly Dictionary<string, Panel> _sections = new();
     private readonly Dictionary<string, NavButton> _nav = new();
@@ -6812,12 +6815,34 @@ public sealed class MainForm : Form
         }
     }
 
-    private async Task CheckUpdateAsync(bool silent = false)
+    private async Task CheckUpdateAsync(bool silent = false,
+        bool backgroundRetry = false)
     {
+        if (_updateCheckRunning) return;
+        if (!backgroundRetry) _updateBackgroundRetries = 0;
+        _updateCheckRunning = true;
         try
         {
             _lastUpdate = await _host.UpdateChecker.CheckAsync(
                 AppVersion.Current, forceFresh: !silent);
+        }
+        catch (Exception ex)
+        {
+            // Andar ka English error (masalan "Parameter is not
+            // valid") user ko kabhi nahi; wajah Roman Urdu mein.
+            _lastUpdate = new UpdateCheckResult(
+                UpdateState.CheckFailed, AppVersion.Current,
+                null, null, null,
+                UpdateChecker.RomanUrduFailure(ex) +
+                " App thodi dair baad khud dobara koshish karegi.",
+                DateTimeOffset.UtcNow, false);
+        }
+        finally { _updateCheckRunning = false; }
+
+        // UI dikhana check se alag: banner/font ka masla ho to
+        // check ka natija jhoota fail nahi banta.
+        try
+        {
             if (_lastUpdate.State == UpdateState.UpdateAvailable)
             {
                 _updateLabel.Text =
@@ -6839,10 +6864,44 @@ public sealed class MainForm : Form
                 if (!silent) MessageBox.Show(this, _lastUpdate.Message, "PC Agent Update");
             }
         }
-        catch (Exception ex)
+        catch
         {
-            if (!silent)
-                MessageBox.Show(this, "Update check fail: " + ex.Message, "PC Agent Update");
+            try
+            {
+                if (_lastUpdate.State ==
+                    UpdateState.UpdateAvailable)
+                {
+                    _updateLabel.Text =
+                        $"Naya version {_lastUpdate.LatestVersion} " +
+                        "available hai.";
+                    _updateBanner.Visible = true;
+                }
+                else if (!silent)
+                {
+                    MessageBox.Show(this, _lastUpdate.Message,
+                        "PC Agent Update");
+                }
+            }
+            catch { /* banner na dikhe to bhi app na ruke */ }
+        }
+
+        // Fail ho to khud dobara: 30 second baad khamosh check.
+        // Ek waqt mein sirf ek scheduled retry, loop nahi.
+        if (_lastUpdate.State != UpdateState.CheckFailed)
+            _updateBackgroundRetries = 0;
+        else if (!_updateRetryScheduled && !_exiting &&
+                 _updateBackgroundRetries < 3)
+        {
+            int[] retryDelaysMs = [30_000, 120_000, 300_000];
+            int delayMs =
+                retryDelaysMs[_updateBackgroundRetries++];
+            _updateRetryScheduled = true;
+            _ = DelayedAsync(delayMs, async () =>
+            {
+                _updateRetryScheduled = false;
+                await CheckUpdateAsync(silent: true,
+                    backgroundRetry: true);
+            });
         }
     }
 

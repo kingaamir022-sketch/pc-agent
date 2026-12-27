@@ -837,8 +837,13 @@ internal sealed class SidebarChatRow : Button
 /// </summary>
 internal sealed class WrapLabel : Label
 {
+    private readonly float _fontSize;
+    private readonly bool _bold;
+
     public WrapLabel(string text, float size = 10.5f, bool bold = false, bool muted = false)
     {
+        _fontSize = size;
+        _bold = bold;
         Text = text;
         Font = Theme.Font(size, bold ? FontStyle.Bold : FontStyle.Regular);
         ForeColor = muted ? Theme.Muted : Theme.Ink;
@@ -848,15 +853,53 @@ internal sealed class WrapLabel : Label
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
     }
 
+    // v0.10.6 jad: purani app mein shared font dispose honay ke
+    // baad mojooda label ke paas wahi kharab font reh jata tha;
+    // update banner naapte hi "Parameter is not valid" aa jata
+    // tha. Naap fail ho to taaza font le kar khud dobara naapo.
+    private Font FreshFont()
+    {
+        Font = Theme.Font(_fontSize,
+            _bold ? FontStyle.Bold : FontStyle.Regular);
+        return Font;
+    }
+
+    private Size Measure(int width)
+    {
+        try
+        {
+            return TextRenderer.MeasureText(Text, Font,
+                new Size(width, int.MaxValue),
+                TextFormatFlags.WordBreak |
+                TextFormatFlags.TextBoxControl);
+        }
+        catch (Exception ex) when (ex is ArgumentException
+            or ObjectDisposedException)
+        {
+            return TextRenderer.MeasureText(Text, FreshFont(),
+                new Size(width, int.MaxValue),
+                TextFormatFlags.WordBreak |
+                TextFormatFlags.TextBoxControl);
+        }
+    }
+
+    private int SafeFontHeight()
+    {
+        try { return Font.Height; }
+        catch (Exception ex) when (ex is ArgumentException
+            or ObjectDisposedException)
+        {
+            return FreshFont().Height;
+        }
+    }
+
     public void FitWidth(int width)
     {
         if (width <= 40) return;
         Width = width;
-        var measured = TextRenderer.MeasureText(Text, Font,
-            new Size(width, int.MaxValue),
-            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+        var measured = Measure(width);
         Height = Theme.LogicalFromMeasured(this,
-                Math.Max(measured.Height, Font.Height)) +
+                Math.Max(measured.Height, SafeFontHeight())) +
             Theme.Px(this, 10);
     }
 
@@ -864,21 +907,33 @@ internal sealed class WrapLabel : Label
     {
         var width = proposedSize.Width > 40 ? proposedSize.Width
             : Width > 40 ? Width : 320;
-        var measured = TextRenderer.MeasureText(Text, Font,
-            new Size(width, int.MaxValue),
-            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+        var measured = Measure(width);
         return new Size(width,
             Theme.LogicalFromMeasured(this,
-                Math.Max(measured.Height, Font.Height)) +
+                Math.Max(measured.Height, SafeFontHeight())) +
             Theme.Px(this, 10));
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         Theme.Erase(e.Graphics, this);
-        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor,
-            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl |
-            TextFormatFlags.Top | TextFormatFlags.Left);
+        try
+        {
+            TextRenderer.DrawText(e.Graphics, Text, Font,
+                ClientRectangle, ForeColor,
+                TextFormatFlags.WordBreak |
+                TextFormatFlags.TextBoxControl |
+                TextFormatFlags.Top | TextFormatFlags.Left);
+        }
+        catch (Exception ex) when (ex is ArgumentException
+            or ObjectDisposedException)
+        {
+            TextRenderer.DrawText(e.Graphics, Text, FreshFont(),
+                ClientRectangle, ForeColor,
+                TextFormatFlags.WordBreak |
+                TextFormatFlags.TextBoxControl |
+                TextFormatFlags.Top | TextFormatFlags.Left);
+        }
     }
 }
 

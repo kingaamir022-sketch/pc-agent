@@ -947,6 +947,26 @@ voice+clips CapCut mein set.
   focus nahi cheenti, drag jagah yaad, double-click app,
   500ms refresh sirf tabdeeli/second par paint, DPI scale.
 
+## v0.10.6 update check jad fix
+
+- Screenshot v0.10.2: "Update check fail: Parameter is not
+  valid." Jad do jagah band ki: (1) Core `UpdateChecker`
+  exception ka English message user ko deta tha aur ek
+  nakami par ruk jata tha; (2) mojooda `WrapLabel` ke paas
+  dispose shuda shared font reh sakta tha, banner naapte
+  hi GDI+ "Parameter is not valid" deta tha.
+- Core: `MaxAttempts = 3`, delays 1.2s/3s, har nakami
+  (offline 0, 403/429, 5xx, kharab jawab, installer ghayab,
+  exception/timeout) par release-page fallback, phir
+  dobara koshish. 404 par fallback tasdeeq, retry nahi.
+  `RomanUrduFailure` wajah Roman Urdu mein; asal
+  `ex.Message` kabhi shamil nahi. Ek waqt mein ek check
+  (semaphore), cache fail se kharab nahi hota.
+- App: check aur banner UI alag; UI masla check ko fail
+  nahi banata. Fail par khud background dobara check
+  30s/2m/5m (kul 3), loop nahi. `WrapLabel` naap/paint
+  fail par `FreshFont()` se khud recover.
+
 ## v0.10.5 background kaam + Samne dekho toggle
 
 - User wazahat: agent ko kaam kaha, mujko bhi usi waqt

@@ -700,11 +700,17 @@ TestAsync("update: available / up-to-date / 404 / offline truthful states", asyn
         .CheckAsync("0.2.0", forceFresh: true);
     AssertEq(UpdateState.UpToDate, upToDate.State);
 
-    var notFound = await new UpdateChecker(_ => Task.FromResult((404, "")))
+    var notFound = await new UpdateChecker(
+            _ => Task.FromResult((404, "")),
+            fallback: _ => Task.FromResult((404, "")),
+            delay: (_, _) => Task.CompletedTask)
         .CheckAsync("0.1.0", forceFresh: true);
     AssertEq(UpdateState.CheckFailed, notFound.State);
 
-    var offline = await new UpdateChecker(_ => Task.FromResult((0, "")))
+    var offline = await new UpdateChecker(
+            _ => Task.FromResult((0, "")),
+            fallback: _ => Task.FromResult((0, "")),
+            delay: (_, _) => Task.CompletedTask)
         .CheckAsync("0.1.0", forceFresh: true);
     AssertEq(UpdateState.CheckFailed, offline.State);
 });
@@ -720,7 +726,9 @@ TestAsync("update: cache TTL, force-fresh, stale cache, failure keeps last known
         return Task.FromResult(fail
             ? (0, "")
             : (200, """{"tag_name":"v0.2.0","assets":[{"name":"PC-Agent-Setup.exe","browser_download_url":"https://example.com/setup.exe"}]}"""));
-    }, clock: () => now);
+    }, clock: () => now,
+        fallback: _ => Task.FromResult((0, "")),
+        delay: (_, _) => Task.CompletedTask);
 
     var first = await checker.CheckAsync("0.1.0");
     Assert(!first.FromCache && fetches == 1);
@@ -5154,7 +5162,8 @@ TestAsync("update v0.6.3: 403/429 par release page fallback, headers pin", async
     var got = await new UpdateChecker(
         _ => Task.FromResult((403, "")),
         fallback: _ => Task.FromResult((302,
-            "https://github.com/kingaamir022-sketch/pc-agent/releases/tag/v0.6.2")))
+            "https://github.com/kingaamir022-sketch/pc-agent/releases/tag/v0.6.2")),
+        delay: (_, _) => Task.CompletedTask)
         .CheckAsync("0.6.1", forceFresh: true);
     AssertEq(UpdateState.UpdateAvailable, got.State);
     AssertEq("0.6.2", got.LatestVersion);
@@ -5164,7 +5173,8 @@ TestAsync("update v0.6.3: 403/429 par release page fallback, headers pin", async
     // 429 aur fallback bhi band: saaf rate-limit paigham.
     var limited = await new UpdateChecker(
         _ => Task.FromResult((429, "")),
-        fallback: _ => Task.FromResult((0, "")))
+        fallback: _ => Task.FromResult((0, "")),
+        delay: (_, _) => Task.CompletedTask)
         .CheckAsync("0.6.1", forceFresh: true);
     AssertEq(UpdateState.CheckFailed, limited.State);
     Assert(limited.Message.Contains("rate-limit") &&
@@ -5175,7 +5185,8 @@ TestAsync("update v0.6.3: 403/429 par release page fallback, headers pin", async
     var same = await new UpdateChecker(
         _ => Task.FromResult((403, "")),
         fallback: _ => Task.FromResult((302,
-            "https://github.com/kingaamir022-sketch/pc-agent/releases/tag/v0.6.3")))
+            "https://github.com/kingaamir022-sketch/pc-agent/releases/tag/v0.6.3")),
+        delay: (_, _) => Task.CompletedTask)
         .CheckAsync("0.6.3", forceFresh: true);
     AssertEq(UpdateState.UpToDate, same.State);
 });
@@ -6809,7 +6820,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.10.5", File.ReadAllText(Path.Combine(
+    AssertEq("0.10.6", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6840,7 +6851,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.10.5", Read("VERSION").Trim());
+    AssertEq("0.10.6", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -6883,7 +6894,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.10.5", Read("VERSION").Trim());
+    AssertEq("0.10.6", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -6979,6 +6990,104 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
            main.Contains("FormWindowState.Minimized"),
         "ON par Kaam page samne, OFF par window peeche");
 });
+
+// ---------- v0.10.6 update check jad fix ----------
+TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error nahi", async () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
+    AssertEq("0.10.6", Read("VERSION").Trim());
+    AssertEq(3, UpdateChecker.MaxAttempts);
+
+    const string releaseJson =
+        "{\"tag_name\":\"v0.10.6\",\"assets\":[{" +
+        "\"name\":\"PC-Agent-0.10.6-Setup.exe\"," +
+        "\"browser_download_url\":\"https://example.com/setup.exe\"}]}";
+
+    // Screenshot wala masla: pehle "Parameter is not valid",
+    // phir khud dobara koshish par update mil gaya.
+    int calls = 0;
+    var recovered = await new UpdateChecker(_ =>
+    {
+        calls++;
+        if (calls == 1)
+            throw new ArgumentException(
+                "Parameter is not valid.");
+        return Task.FromResult((200, releaseJson));
+    }, fallback: _ => Task.FromResult((0, "")),
+       delay: (_, _) => Task.CompletedTask)
+        .CheckAsync("0.10.2", forceFresh: true);
+    AssertEq(UpdateState.UpdateAvailable, recovered.State);
+    AssertEq(2, calls);
+
+    // Har dafa wahi andar ka error: 3 koshishen, wajah Roman
+    // Urdu, English exception message bilkul nahi.
+    calls = 0;
+    int fallbacks = 0;
+    var failed = await new UpdateChecker(_ =>
+    {
+        calls++;
+        throw new ArgumentException("Parameter is not valid.");
+    }, fallback: _ =>
+    {
+        fallbacks++;
+        return Task.FromResult((0, ""));
+    }, delay: (_, _) => Task.CompletedTask)
+        .CheckAsync("0.10.2", forceFresh: true);
+    AssertEq(UpdateState.CheckFailed, failed.State);
+    AssertEq(3, calls);
+    AssertEq(3, fallbacks);
+    Assert(failed.Message.Contains("App ke andar") &&
+           failed.Message.Contains("khud 3 dafa koshish") &&
+           failed.Message.Contains("dobara koshish") &&
+           !failed.Message.Contains("Parameter is not valid") &&
+           !failed.Message.Contains("Update check fail:"),
+        "Roman Urdu wajah: " + failed.Message);
+
+    // Offline par bhi release-page fallback se update mil jaye.
+    var viaFallback = await new UpdateChecker(
+        _ => Task.FromResult((0, "")),
+        fallback: _ => Task.FromResult((302,
+            "https://github.com/kingaamir022-sketch/pc-agent/releases/tag/v0.10.6")),
+        delay: (_, _) => Task.CompletedTask)
+        .CheckAsync("0.10.2", forceFresh: true);
+    AssertEq(UpdateState.UpdateAvailable, viaFallback.State);
+    AssertEq("0.10.6", viaFallback.LatestVersion);
+
+    // Kharab jawab par fallback, phir bhi na chale to Roman Urdu.
+    var badBody = await new UpdateChecker(
+        _ => Task.FromResult((200, "not json")),
+        fallback: _ => Task.FromResult((0, "")),
+        delay: (_, _) => Task.CompletedTask)
+        .CheckAsync("0.10.2", forceFresh: true);
+    AssertEq(UpdateState.CheckFailed, badBody.State);
+    Assert(badBody.Message.Contains("jawab samajh nahi aya") &&
+           !badBody.Message.Contains("bad JSON"),
+        "kharab jawab Roman Urdu: " + badBody.Message);
+
+    // Source pin: banner font khud recover, app khud dobara
+    // check schedule karti hai, English ex.Message nahi dikhta.
+    var theme = Read("src", "PcAgent.App", "Theme.cs");
+    Assert(theme.Contains("FreshFont()") &&
+           theme.Contains("Parameter is not valid"),
+        "WrapLabel kharab font khud badle");
+    var main = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(main.Contains("RomanUrduFailure(ex)") &&
+           main.Contains("_updateBackgroundRetries") &&
+           main.Contains("30_000") &&
+           !main.Contains("\"Update check fail: \" + ex.Message"),
+        "app Roman Urdu + khud dobara check");
+    var checker = Read("src", "PcAgent.Core", "UpdateChecker.cs");
+    Assert(checker.Contains("MaxAttempts = 3") &&
+           checker.Contains("FallbackAsync") &&
+           !checker.Contains("\"Update check fail: \" + ex.Message"),
+        "core 3 koshishen + fallback, English error nahi");
+});
+
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)
