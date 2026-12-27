@@ -78,12 +78,18 @@ public sealed class DispatcherOptions
 public sealed class CommandDispatcher
 {
     private readonly DispatcherOptions _opt;
+    // v0.10.4: STOP pehle se ON ho (update/restart) to har command
+    // par login revoke NAHI — warna STOP mein login karte hi agla
+    // status check session khatam kar deta tha, login hota hi nahi
+    // tha. Revoke sirf STOP dabne ki tabdeeli par.
+    private bool _wasStopped;
     public HealthMonitor Health { get; }
     public CareManager Care { get; }
 
     public CommandDispatcher(DispatcherOptions options)
     {
         _opt = options;
+        _wasStopped = options.Stop.IsStopped;
         Health = options.Health ?? CreateDefaultHealth(options);
         Care = options.Care ?? CreateDefaultCare(options);
     }
@@ -466,8 +472,10 @@ public sealed class CommandDispatcher
         if (_opt.Stop.IsStopped)
         {
             _opt.Tasks.PauseActive("emergency_stop");
-            _opt.Session.Revoke();
+            if (!_wasStopped) _opt.Session.Revoke();
+            _wasStopped = true;
         }
+        else _wasStopped = false;
         if (_opt.Stop.IsStopped && type != CommandTypes.StatusPing &&
             type != CommandTypes.HealthStatus &&
             type != CommandTypes.CareStatus &&
@@ -2529,7 +2537,8 @@ public sealed class CommandDispatcher
             if (_opt.Stop.IsStopped)
             {
                 _opt.Tasks.PauseActive("emergency_stop");
-                _opt.Session.Revoke();
+                if (!_wasStopped) _opt.Session.Revoke();
+                _wasStopped = true;
                 return Partial(i, ErrorCodes.Stopped,
                     "Agent STOP mode mein hai. PC par app se dobara ON " +
                     "karein. (Emergency stop is active.)");

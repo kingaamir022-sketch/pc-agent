@@ -2132,6 +2132,21 @@ public sealed class MainForm : Form
         // Data refresh switch ke BAAD, deferred: pehli paint
         // tayyar data ke saath ho chuki, ab sirf badli values.
         QueueDeferredRefresh();
+        if (id == "login")
+            BeginInvoke(() =>
+            {
+                // Login page khulte hi password khane par cursor
+                // (Gmail pehle se likhi hoti hai).
+                if (_host.Login.IsConfigured &&
+                    !_host.LoginSnapshot().LoggedIn)
+                {
+                    _loginPwBox.Focus();
+                    _loginPwBox.SelectionStart =
+                        _loginPwBox.TextLength;
+                }
+                else if (!_host.Login.IsConfigured)
+                    _setupEmailBox.Focus();
+            });
         if (id == "khyal" && !_careFolderReportFetched)
             _ = RefreshCareFolderReportAsync();
     }
@@ -3444,7 +3459,17 @@ public sealed class MainForm : Form
     private Panel PasswordRow(string label, TextBox box, string placeholder)
     {
         Theme.StyleTextBox(box);
+        // v0.10.4: password khana hamesha type ke liye tayyar —
+        // enabled, read-only nahi, click par focus+cursor.
+        box.Enabled = true;
+        box.ReadOnly = false;
+        box.TabStop = true;
+        box.Cursor = Cursors.IBeam;
         box.UseSystemPasswordChar = true;
+        box.MouseDown += (_, _) =>
+        {
+            if (!box.Focused) box.Focus();
+        };
         // Label pehle se bata raha hai — placeholder dohra nahi
         // (v0.5.1 video: password placeholder dohra nazar aata tha).
         box.PlaceholderText = "";
@@ -3457,7 +3482,11 @@ public sealed class MainForm : Form
             Margin = new Padding(10, 8, 0, 0),
         };
         show.CheckedChanged += (_, _) =>
+        {
             box.UseSystemPasswordChar = !show.Checked;
+            box.Focus();
+            box.SelectionStart = box.TextLength;
+        };
         var row = new TableLayoutPanel
         {
             ColumnCount = 3,
@@ -3478,6 +3507,7 @@ public sealed class MainForm : Form
             TextAlign = ContentAlignment.MiddleLeft,
             BackColor = Theme.CardBg,
         };
+        lab.Click += (_, _) => box.Focus();
         box.Dock = DockStyle.Fill;
         box.Margin = new Padding(12, 0, 0, 0);
         row.Controls.Add(lab, 0, 0);
@@ -3540,7 +3570,8 @@ public sealed class MainForm : Form
             "Voice par sirf aam kaam hoga, security kaam voice par mana hai"));
         Theme.StyleTextBox(_loginEmailBox);
         _loginEmailBox.PlaceholderText = "aapki@gmail.com";
-        _loginEmailBox.Text = _host.Settings.LoginEmail;
+        _loginEmailBox.Text = _host.Login.ConfiguredEmail.Length > 0
+            ? _host.Login.ConfiguredEmail : _host.Settings.LoginEmail;
         Row(login, FormRow("Gmail", _loginEmailBox));
         Row(login, PasswordRow("Password", _loginPwBox, "Apna password"));
         _lockoutLabel.ForeColor = Theme.Danger;
@@ -5850,8 +5881,19 @@ public sealed class MainForm : Form
     private void EnsureStatusPill()
     {
         if (_statusPill is null || _statusPill.IsDisposed)
+            // v0.10.5 toggle: ON ("Samne dekho") par agent
+            // window samne + Kaam page khula, kaam nazar aye;
+            // OFF ("Background") par window minimize/peeche,
+            // user apne kaam par wapas, agent background
+            // mein karta rahe. Baghair toggle window khud
+            // samne nahi aati, focus nahi chhinta.
             _statusPill = new StatusPillForm(_host,
-                openApp: () => ShowWindow(),
+                openApp: () =>
+                {
+                    ShowWindow();
+                    ShowSection("kaam");
+                },
+                sendToBackground: SendWindowToBackground,
                 saveSettings: () => _host.SaveSettings());
         _statusPill.ShowPill();
     }
@@ -5980,6 +6022,27 @@ public sealed class MainForm : Form
             try { BringToFront(); Activate(); }
             finally { TopMost = false; }
             Focus();
+        }
+        catch { }
+    }
+
+    /// <summary>v0.10.5 toggle OFF (Background): agent window
+    /// minimize/peeche, user ki app samne wapas. App band
+    /// nahi hoti, kaam background mein jaari rehta hai,
+    /// patti par toggle phir ON kar sakte hain.</summary>
+    private void SendWindowToBackground()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            SafeBeginInvoke(SendWindowToBackground);
+            return;
+        }
+        try
+        {
+            if (Visible &&
+                WindowState != FormWindowState.Minimized)
+                WindowState = FormWindowState.Minimized;
         }
         catch { }
     }
@@ -6478,16 +6541,19 @@ public sealed class MainForm : Form
     {
         var configured = _host.Login.IsConfigured;
         SetWrap(_loginStatusLabel, _host.LoginStatusText);
-        if (_setupCard is not null) _setupCard.Visible = !configured;
-        if (_loginCard is not null)
-            _loginCard.Visible = configured && !snap.LoggedIn;
-        if (_loggedInCard is not null)
-            _loggedInCard.Visible = configured && snap.LoggedIn;
-        if (_changePwCard is not null)
-            _changePwCard.Visible = configured && snap.LoggedIn;
-        if (_resetCard is not null) _resetCard.Visible = configured;
-        if (_loginBannerCard is not null)
-            _loginBannerCard.Visible = !snap.LoggedIn;
+        // Sirf asal tabdeeli par Visible badlo: har refresh par
+        // parent card chhoona password khane ka focus gira
+        // sakta tha (v0.10.4).
+        void Vis(Control? c, bool v)
+        {
+            if (c is not null && c.Visible != v) c.Visible = v;
+        }
+        Vis(_setupCard, !configured);
+        Vis(_loginCard, configured && !snap.LoggedIn);
+        Vis(_loggedInCard, configured && snap.LoggedIn);
+        Vis(_changePwCard, configured && snap.LoggedIn);
+        Vis(_resetCard, configured);
+        Vis(_loginBannerCard, !snap.LoggedIn);
         var lockout = _host.Login.LockoutUntil;
         var locked = lockout is { } until &&
             until > DateTimeOffset.UtcNow;
@@ -6506,7 +6572,8 @@ public sealed class MainForm : Form
             : "");
         if (_loginEmailBox.Text.Length == 0 &&
             _host.Settings.LoginEmail.Length > 0)
-            _loginEmailBox.Text = _host.Settings.LoginEmail;
+            _loginEmailBox.Text = _host.Login.ConfiguredEmail.Length > 0
+            ? _host.Login.ConfiguredEmail : _host.Settings.LoginEmail;
     }
 
     private void RefreshSteps()

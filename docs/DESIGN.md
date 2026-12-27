@@ -947,6 +947,51 @@ voice+clips CapCut mein set.
   focus nahi cheenti, drag jagah yaad, double-click app,
   500ms refresh sirf tabdeeli/second par paint, DPI scale.
 
+## v0.10.5 background kaam + Samne dekho toggle
+
+- User wazahat: agent ko kaam kaha, mujko bhi usi waqt
+  kaam karna hai to agent background mein karta rahe;
+  mera kaam ho jaye to mein option ON karon to mujko
+  kaam nazar aye jo kar raha hai. Toggle sirf kaam doran.
+- Core snapshot `ViewWorkButtonVisible` = sirf active
+  session (`_stack.Count > 0`, ruka/STOP/offline doran
+  bhi); kaam na ho ya mukammal/fail report grace ho to
+  false. `ShowWorkInFront` default OFF/background, naya
+  top-level kaam aur mukammal/fail par reset;
+  `ToggleShowWorkInFront` kaam baghair ON nahi hota.
+  Button text OFF "Samne dekho", ON "Background".
+  Payload `viewWorkButtonVisible/Text`, `showWorkInFront`.
+  `StatusPillLayout.PlaceViewWorkButton` dayein kinara
+  darmiyan, DPI logical size 116x34.
+- App patti par painted toggle (child control nahi):
+  hover rang, ON hara/OFF neela, drag se alag click
+  pehchan. ON par `ShowWindow + ShowSection("kaam")`,
+  OFF par `SendWindowToBackground` (minimize, app/kaam
+  band nahi). Patti WS_EX_NOACTIVATE barqarar — click
+  se pehle focus kabhi nahi chhinta, background kaam
+  user ka kaam nahi rokta, window khud samne nahi aati.
+
+## v0.10.4 login session mehfooz
+
+- Jad: session sirf memory mein tha, update/restart par
+  khatam; STOP ON halat mein har command/status session
+  revoke kar deta tha, is liye login hota hi nahi tha.
+- Fix: session DPAPI login.bin mein mehfooz (waqt/Gmail
+  check, 8 ghante hadd), restart par wapas lekin fresh
+  nahi — sensitive par password dobara. Logout/STOP dabna
+  mehfooz session saaf karta hai. Dispatcher revoke sirf
+  STOP tabdeeli par; STOP update se khud nahi badalta.
+- Password focus jad: patti har 500ms TopMost=true aur
+  sirf ShowWithoutActivation tha, focus chheen sakti thi.
+  Ab patti+gol button WS_EX_NOACTIVATE, TopMost sirf
+  tabdeeli par, panel khulne par hi activate. Password
+  khana enabled/TabStop/click-focus, label click focus,
+  login page par cursor password mein, refresh card
+  Visible sirf tabdeeli par. Kaam na ho patti chhupi.
+- Login fail wajah saaf Roman Urdu (Gmail/password/khali/
+  lockout baqi waqt), lockout+failed restart par barqarar,
+  login box mein set Gmail.
+
 ## v0.10.3 crash dialog jad
 
 - Wajah sabit: StatusPillForm.OnPaint `using var` se

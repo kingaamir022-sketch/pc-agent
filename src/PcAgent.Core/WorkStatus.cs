@@ -66,8 +66,18 @@ public sealed record WorkStatusSnapshot(
     TimeSpan ActiveElapsed = default,
     TimeSpan PausedElapsed = default,
     IReadOnlyList<WorkPauseEvent>? PauseEvents = null,
-    bool PillVisible = false)
+    bool PillVisible = false,
+    // v0.10.5 background kaam toggle: button sirf jab agent
+    // asal mein kaam kar raha ho (active session). Kaam na
+    // ho / mukammal report grace mein button nahi.
+    // ShowWorkInFront OFF (default) = background, user apna
+    // kaam kare; ON = kaam samne nazar aye.
+    bool ViewWorkButtonVisible = false,
+    bool ShowWorkInFront = false)
 {
+    public string ViewWorkButtonText => ShowWorkInFront
+        ? WorkStatusTracker.BackgroundButtonText
+        : WorkStatusTracker.ShowInFrontButtonText;
     public string ActiveText =>
         WorkStatusTracker.FormatDuration(ActiveElapsed);
     public string PausedText =>
@@ -125,6 +135,9 @@ public sealed record WorkStatusSnapshot(
         total = Total,
         progressText = ProgressText,
         pillVisible = PillVisible,
+        viewWorkButtonVisible = ViewWorkButtonVisible,
+        viewWorkButtonText = ViewWorkButtonText,
+        showWorkInFront = ShowWorkInFront,
         reason = Reason,
         timerRunning = TimerRunning,
         activeSeconds = Math.Round(
@@ -165,6 +178,34 @@ public static class StatusPillLayout
     public const int TopMarginLogical = 8;
     public const int MinWidthLogical = 380;
     public const int MaxWidthLogical = 760;
+    /// <summary>v0.10.5 toggle button size (logical, DPI se
+    /// scale): "Samne dekho"/"Background" 150% par saaf
+    /// parha jaye, text kata nahi.</summary>
+    public const int ViewWorkButtonWidthLogical = 116;
+    public const int ViewWorkButtonHeightLogical = 34;
+    public const int ViewWorkButtonGapLogical = 10;
+
+    /// <summary>Button patti ke dayein kinare, darmiyan mein.
+    /// Timer is ke bayein aata hai; text jagah is ke hisaab
+    /// se kam hoti hai, kuch dhakta nahi.</summary>
+    public static (int X, int Y, int Width, int Height)
+        PlaceViewWorkButton(int pillWidthPx, int pillHeightPx,
+            int padPx, int buttonWidthPx, int buttonHeightPx)
+    {
+        var width = Math.Clamp(buttonWidthPx, 1,
+            Math.Max(1, pillWidthPx - padPx * 2));
+        var height = Math.Clamp(buttonHeightPx, 1,
+            Math.Max(1, pillHeightPx - 8));
+        var x = Math.Max(padPx, pillWidthPx - padPx - width);
+        var y = Math.Max(0, (pillHeightPx - height) / 2);
+        return (x, y, width, height);
+    }
+
+    public static bool ViewWorkButtonContains(
+        (int X, int Y, int Width, int Height) rect,
+        int pointX, int pointY) =>
+        pointX >= rect.X && pointX < rect.X + rect.Width &&
+        pointY >= rect.Y && pointY < rect.Y + rect.Height;
 
     public static (int X, int Y, int Width, int Height) Place(
         int workX, int workY, int workWidth, int workHeight,
@@ -199,6 +240,15 @@ public sealed class WorkStatusTracker
     /// kaam ke doran, hamesha yahin nahi).</summary>
     public static readonly TimeSpan FinishedPillGrace =
         TimeSpan.FromSeconds(8);
+    /// <summary>v0.10.5 toggle (user wazahat: agent ko kaam
+    /// kaha, mujko bhi usi waqt kaam karna hai to agent
+    /// background mein karta rahe; mera kaam ho jaye to
+    /// option ON karon to kaam nazar aye jo kar raha hai).
+    /// Default background/OFF; ON par agent window/Kaam page
+    /// samne; phir OFF par wapas background. Toggle sirf
+    /// kaam ke doran hai.</summary>
+    public const string ShowInFrontButtonText = "Samne dekho";
+    public const string BackgroundButtonText = "Background";
 
     private readonly object _lock = new();
     private readonly Func<DateTimeOffset> _clock;
@@ -207,6 +257,7 @@ public sealed class WorkStatusTracker
     private Session? _lastFinished;
     private bool _stopped;
     private bool _offline;
+    private bool _showWorkInFront;
     private string _externalReason = "";
 
     public WorkStatusTracker(Func<DateTimeOffset>? clock = null,
@@ -263,6 +314,10 @@ public sealed class WorkStatusTracker
         lock (_lock)
         {
             var now = Now();
+            // Naya kaam hamesha background se shuru: window
+            // khud samne aa kar user ka kaam nahi rokegi.
+            // Andar wala kaam ho to toggle halat barqarar.
+            if (_stack.Count == 0) _showWorkInFront = false;
             // Neeche walay kaam ka kul timer chalta rahega,
             // sirf asal-kaam time andar walay ke doran rukega.
             if (_stack.Count > 0) FreezeActive(_stack[^1], now);
@@ -405,6 +460,7 @@ public sealed class WorkStatusTracker
             session.CompletedWork = true;
             _stack.Remove(session);
             _lastFinished = session;
+            if (_stack.Count == 0) _showWorkInFront = false;
             RestartTop(now);
         }
     }
@@ -436,7 +492,35 @@ public sealed class WorkStatusTracker
             session.Reason = clean;
             _stack.Remove(session);
             _lastFinished = session;
+            if (_stack.Count == 0) _showWorkInFront = false;
             RestartTop(now);
+        }
+    }
+
+    /// <summary>v0.10.5 toggle badlo. Sirf active kaam par
+    /// chalega; kaam na ho to ON nahi hoga (button bhi nahi
+    /// aata). Wapas nayi halat milti hai: true = samne
+    /// dekho ON, false = background.</summary>
+    public bool ToggleShowWorkInFront()
+    {
+        lock (_lock)
+        {
+            if (_stack.Count == 0)
+            {
+                _showWorkInFront = false;
+                return false;
+            }
+            _showWorkInFront = !_showWorkInFront;
+            return _showWorkInFront;
+        }
+    }
+
+    public bool SetShowWorkInFront(bool showInFront)
+    {
+        lock (_lock)
+        {
+            _showWorkInFront = showInFront && _stack.Count > 0;
+            return _showWorkInFront;
         }
     }
 
@@ -582,7 +666,14 @@ public sealed class WorkStatusTracker
                 // STOP/offline par bhi chhupi rahe.
                 PillVisible: _stack.Count > 0 ||
                     (session?.FinishedAt is { } finished &&
-                     now - finished < FinishedPillGrace));
+                     now - finished < FinishedPillGrace),
+                // Button sirf active kaam par (ruka/STOP/
+                // offline ke doran bhi, taake user dekh sakay
+                // kaam kahan ruka hai). Mukammal/fail ke baad
+                // report grace mein button nahi — kaam khatam.
+                ViewWorkButtonVisible: _stack.Count > 0,
+                ShowWorkInFront: _stack.Count > 0 &&
+                    _showWorkInFront);
         }
     }
 

@@ -198,6 +198,39 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.10.5 — background kaam + "Samne dekho" toggle
+
+- Agent ko kaam kaha aur aap ko bhi usi waqt apna kaam
+  karna hai to agent **background** mein karta rahega:
+  status patti aur gol button keyboard focus kabhi nahi
+  chheenenge, window khud samne nahi ayegi, aap ka kaam
+  nahi rukega.
+- Jab agent kaam kar raha ho, status patti par toggle
+  button ayega: pehle **"Samne dekho"** (OFF/background).
+  Aap ka kaam ho jaye to isay ON karein — agent window
+  samne aa kar Kaam page khul jayega, jo kaam kar raha
+  hai woh nazar ayega, button **"Background"** (hara)
+  ho jayega. Phir click/OFF karne par window peeche
+  chali jayegi aur agent background mein jaari rahega.
+- Toggle sirf kaam ke doran hai: kaam na ho to button
+  bhi nahi ayega aur patti bhi chhupi rahegi. Naya kaam
+  hamesha background se shuru hoga. Kaam mukammal honay
+  par report dikha kar patti chhup jayegi.
+
+### v0.10.4 — login update ke baad mehfooz
+
+- Login session ab mehfooz save hota hai (wahi PC/user):
+  update/restart ke baad waqt baqi ho to dobara login nahi
+  mangega. Sensitive kaam par password dobara lagega.
+- STOP pehle se ON ho to status check login khatam nahi
+  karega; STOP update/restart se khud nahi badlega.
+- Password khana click par focus/cursor pakdega; status
+  patti aur gol button keyboard focus kabhi nahi
+  chheenenge, kaam na ho to patti bilkul nahi ayegi.
+- Login na ho to wajah saaf ayegi: Gmail ghalat, password
+  ghalat, khali, ya kitni dair band hai. Login box mein set
+  ki hui Gmail pehle se likhi ayegi.
+
 ### v0.10.3 — crash dialog kaam beech nahi
 
 - Status patti paint shared font band kar deti thi, is liye

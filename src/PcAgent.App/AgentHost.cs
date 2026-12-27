@@ -156,6 +156,20 @@ public sealed class AgentHost : IDisposable
                 Security.Record(evt, evt.Contains("fail") ||
                     evt.Contains("lock") ? "medium" : "info",
                     null, null, detail));
+        if (LoginSession.IsLoggedIn())
+            LoginStatusText =
+                "Login hai ✔ Mehfooz session wapas aa gaya hai, " +
+                "dobara login ki zarurat nahi. Sensitive kaam par " +
+                "password dobara lagega.";
+        else if (Login.IsConfigured)
+            LoginStatusText =
+                "Login set hai (" + Login.MaskedEmail + "), lekin " +
+                "session khatam hai. Login page par wahi Gmail aur " +
+                "apna password likhein.";
+        if (Stop.IsStopped)
+            LoginStatusText +=
+                " STOP mode ON hai — update/restart se STOP khud " +
+                "nahi badla. Kaam ke liye pehle Dobara ON karein.";
         StartupGuard.Step("host_stores");
         Tasks = new TaskCheckpointManager(
             new ProtectedJsonStore<TaskStoreDocument>(
@@ -245,6 +259,13 @@ public sealed class AgentHost : IDisposable
                     "STOP mode hai. Dobara ON karke Login page se " +
                     "phir login karein.";
             }
+            if (!stopped)
+                LoginStatusText = LoginSession.IsLoggedIn()
+                    ? "Dobara ON ho gaya. Login hai, kaam chal sakta hai."
+                    : "Dobara ON ho gaya. Ab Login page se login karein" +
+                      (Login.IsConfigured
+                          ? " (set Gmail: " + Login.MaskedEmail + ")."
+                          : ".");
             WorkStatus.SetExternal(stopped, offline: false);
             SendLoginStatusToRelay();
             StateChanged?.Invoke();

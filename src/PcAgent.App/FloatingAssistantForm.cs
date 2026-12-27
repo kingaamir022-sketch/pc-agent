@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using PcAgent.Core;
 
 namespace PcAgent.App;
@@ -151,6 +152,48 @@ internal sealed class FloatingAssistantForm : Form
     /// <summary>Assistant dikhao bina focus chheene: user jo kaam
     /// kar raha hai woh na ruke. Panel khulne par focus milega.</summary>
     protected override bool ShowWithoutActivation => !_panelOpen;
+
+    // v0.10.4: gol button WS_EX_NOACTIVATE — keyboard focus
+    // kabhi nahi chheenega (password type rukta tha). Panel
+    // khulne par style hata kar Activate, band par wapas.
+    private const int WsExNoActivate = 0x08000000;
+    private const int GwlExStyle = -20;
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr(
+        IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr(
+        IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            if (!_panelOpen)
+            {
+                cp.ExStyle |= WsExNoActivate;
+                cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW
+            }
+            return cp;
+        }
+    }
+
+    private void SetNoActivate(bool noActivate)
+    {
+        try
+        {
+            if (!IsHandleCreated) return;
+            var style = GetWindowLongPtr(Handle, GwlExStyle).ToInt64();
+            var next = noActivate
+                ? style | WsExNoActivate
+                : style & ~WsExNoActivate;
+            if (next != style)
+                SetWindowLongPtr(Handle, GwlExStyle,
+                    new IntPtr(next));
+        }
+        catch { }
+    }
 
     private double ScaleFactor =>
         Math.Clamp(DeviceDpi / 96.0, 0.75, 3.0);
@@ -564,8 +607,9 @@ internal sealed class FloatingAssistantForm : Form
         Location = _bubbleLocation;
         ApplyRegion();
         RefreshState();
+        SetNoActivate(true);
         if (!Visible) Show();
-        TopMost = true;
+        if (!TopMost) TopMost = true;
         Invalidate();
     }
 
@@ -593,6 +637,7 @@ internal sealed class FloatingAssistantForm : Form
         ApplyRegion();
         RefreshState();
         LayoutPanel();
+        SetNoActivate(false);
         try { Activate(); } catch { }
         if (FloatingAssistant.CanSend(_state))
             _composerBox.Focus();

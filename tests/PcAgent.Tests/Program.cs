@@ -38,10 +38,10 @@ string TempDir(string name)
     ConnectorRegistry? connectors = null, HealthMonitor? health = null,
     ShellManager? shell = null, AgentSettings? settings = null,
     CommentReplyGuard? commentGuard = null,
-    WorkStatusTracker? workStatus = null)
+    WorkStatusTracker? workStatus = null, EmergencyStopState? stop = null)
 {
     var os = new FakeOs();
-    var stop = new EmergencyStopState();
+    stop ??= new EmergencyStopState();
     // Default: logged-in + fresh session, so other tests exercise the
     // command itself. Login-gate tests pass an explicit session state.
     session ??= LoggedInSession();
@@ -1286,12 +1286,16 @@ Test("login service: change password + reset, credential survives restart", () =
         "purana password nahi chalega");
     Assert(login.LoginLocal("aamir@gmail.com", "nayapassword1").Ok);
 
-    // Restart simulation: nayi service, wahi file — login phir bhi hoga,
-    // lekin session khud-ba-khud ON nahi hoga.
+    // Restart simulation (v0.10.4): mehfooz session wapas aata hai,
+    // dobara login nahi mangta; fresh nahi milta.
     var restarted = new LoginService(
         new ProtectedJsonStore<LoginCredentialDocument>(path));
-    Assert(restarted.IsConfigured && !restarted.Session.IsLoggedIn());
+    Assert(restarted.IsConfigured && restarted.Session.IsLoggedIn(),
+        "update/restart par session mehfooz");
+    Assert(!restarted.Session.IsFresh(),
+        "restart par sensitive fresh password dobara lagega");
     Assert(restarted.LoginLocal("aamir@gmail.com", "nayapassword1").Ok);
+    Assert(restarted.Session.IsFresh());
 
     var reset = restarted.ResetLocal();
     Assert(reset.Ok);
@@ -1299,6 +1303,106 @@ Test("login service: change password + reset, credential survives restart", () =
     Assert(!restarted.LoginLocal("aamir@gmail.com", "nayapassword1").Ok);
     Assert(restarted.SetupLocal("aamir@gmail.com", "password123", "password123").Ok,
         "reset ke baad nayi setup ho sakti hai");
+});
+
+Test("login v0.10.4: session restart mehfooz, wajah saaf, lockout barqarar", () =>
+{
+    var dir = TempDir("login-v0104");
+    var path = Path.Combine(dir, "login.json");
+    var now = new DateTimeOffset(2026, 12, 27, 10, 0, 0, TimeSpan.Zero);
+    var login = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    Assert(login.SetupLocal("aamir@gmail.com", "password123", "password123").Ok);
+    // Update/restart: nayi service wahi file, login barqarar, fresh nahi.
+    now = now.AddHours(2);
+    var restarted = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    Assert(restarted.Session.IsLoggedIn(), "restart par dobara login nahi");
+    Assert(!restarted.Session.IsFresh(), "sensitive fresh dobara password");
+    AssertEq("aamir@gmail.com", restarted.ConfiguredEmail);
+    // Wajah saaf: ghalat Gmail alag, ghalat password alag, khali alag.
+    restarted.Logout();
+    var wrongGmail = restarted.LoginLocal("koi@gmail.com", "password123");
+    Assert(!wrongGmail.Ok && wrongGmail.Message.Contains("Yeh Gmail set nahi"),
+        wrongGmail.Message);
+    var wrongPw = restarted.LoginLocal("aamir@gmail.com", "ghalat-password");
+    Assert(!wrongPw.Ok && wrongPw.Message.Contains("Password ghalat hai"),
+        wrongPw.Message);
+    Assert(restarted.LoginLocal("", "password123").Message.Contains("Gmail khali"));
+    Assert(restarted.LoginLocal("aamir@gmail.com", "").Message.Contains("Password khali"));
+    // Logout ke baad restart par session wapas nahi.
+    var afterLogout = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    Assert(!afterLogout.Session.IsLoggedIn(), "logout mehfooz session saaf");
+    // Lockout restart par bhi barqarar (3 ghalat ho chuke, 2 aur).
+    Assert(!afterLogout.LoginLocal("aamir@gmail.com", "ghalat-password").Ok);
+    Assert(!afterLogout.LoginLocal("aamir@gmail.com", "ghalat-password").Ok);
+    var fifth = afterLogout.LoginLocal("aamir@gmail.com", "ghalat-password");
+    Assert(!fifth.Ok && fifth.ErrorCode == "login_locked_out", fifth.Message);
+    var lockedRestart = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    var during = lockedRestart.LoginLocal("aamir@gmail.com", "password123");
+    Assert(!during.Ok && during.ErrorCode == "login_locked_out" &&
+           during.Message.Contains("Login band hai"), during.Message);
+    // Session waqt khatam: 8 ghante baad restore nahi.
+    now = now.AddMinutes(6);
+    Assert(lockedRestart.LoginLocal("aamir@gmail.com", "password123").Ok);
+    now = now.AddHours(9);
+    var expired = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    Assert(!expired.Session.IsLoggedIn(), "waqt khatam session wapas nahi");
+});
+
+TestAsync("login v0.10.4: STOP pehle se ON ho to status login revoke nahi", async () =>
+{
+    var session = LoggedInSession();
+    var stop = new EmergencyStopState(initiallyStopped: true);
+    var (dispatcher, _, _) = MakeDispatcher(session: session, stop: stop);
+    var ping = await dispatcher.DispatchAsync(CommandObj.Create("status.ping"));
+    Assert(ping.Ok && session.IsLoggedIn(),
+        "STOP mein login/status session khatam na kare");
+    var click = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new { x = 1, y = 2, button = "left", count = 1 }));
+    Assert(!click.Ok && click.Error!.Code == ErrorCodes.Stopped);
+    Assert(session.IsLoggedIn(), "STOP kaam roke, login nahi khatam kare");
+    stop.ReEnableLocal();
+    var click2 = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new { x = 1, y = 2, button = "left", count = 1 }));
+    Assert(click2.Ok, "Dobara ON par wahi login chalega");
+});
+
+Test("password focus v0.10.4: patti/overlay focus nahi chheenegi", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
+    var pill = Read("src", "PcAgent.App", "StatusPillForm.cs");
+    Assert(pill.Contains("0x08000000") &&
+           pill.Contains("WS_EX_NOACTIVATE"),
+        "patti NOACTIVATE, keyboard focus nahi chheenegi");
+    Assert(!pill.Contains("if (Visible) TopMost = true;"),
+        "har tick TopMost focus nahi chheenega");
+    var floating = Read("src", "PcAgent.App", "FloatingAssistantForm.cs");
+    Assert(floating.Contains("WsExNoActivate") &&
+           floating.Contains("SetNoActivate(true)") &&
+           floating.Contains("SetNoActivate(false)"),
+        "gol button NOACTIVATE, panel par hi activate");
+    var main = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(main.Contains("box.ReadOnly = false") &&
+           main.Contains("box.TabStop = true") &&
+           main.Contains("lab.Click") &&
+           main.Contains("_loginPwBox.Focus()"),
+        "password khana enabled, click/label par focus+cursor");
+    Assert(main.Contains("void Vis(Control? c, bool v)"),
+        "refresh parent card bila wajah nahi chhooyega");
 });
 
 TestAsync("stop persistence: STOP restart par bhi ON, session revoke, local re-enable", async () =>
@@ -1330,8 +1434,9 @@ TestAsync("stop persistence: STOP restart par bhi ON, session revoke, local re-e
         });
     Assert(restartedStop.IsStopped, "restart par STOP ON rehna chahiye");
 
-    // Dispatcher: STOP mein sirf ping/health.status pass, kaam band,
-    // login session revoke ho jata hai.
+    // Dispatcher: STOP mein sirf ping/health.status pass, kaam band.
+    // v0.10.4: pehle se ON STOP login revoke nahi karta (login
+    // STOP mein bhi ho sakta hai, kaam Dobara ON ke baad).
     var session = LoggedInSession();
     var (dispatcher, os, _) = MakeDispatcher(session: session);
     // MakeDispatcher apna stop banata hai; is test ke liye wahi istemal
@@ -1348,7 +1453,7 @@ TestAsync("stop persistence: STOP restart par bhi ON, session revoke, local re-e
     var work = await stopDispatcher.DispatchAsync(
         CommandObj.Create("app.open", new { target = "chrome" }));
     Assert(!work.Ok && work.Error!.Code == ErrorCodes.Stopped);
-    Assert(!session.IsLoggedIn(), "STOP par session revoke hona chahiye");
+    Assert(session.IsLoggedIn(), "pehle se ON STOP login revoke nahi karega");
     var ping = await stopDispatcher.DispatchAsync(
         CommandObj.Create("status.ping"));
     Assert(ping.Ok && DataJson(ping).Contains("\"stopped\":true"), DataJson(ping));
@@ -1356,15 +1461,16 @@ TestAsync("stop persistence: STOP restart par bhi ON, session revoke, local re-e
         CommandObj.Create("health.status"));
     Assert(health.Ok, JsonSerializer.Serialize(health, JsonUtil.Options));
 
-    // Sirf local re-enable: persist false, phir login chahiye hoga
-    // (session pehle hi revoke ho chuka hai).
+    // Sirf local re-enable: persist false. v0.10.4: pehle se ON
+    // STOP ne login revoke nahi kiya, wahi session chalega.
     restartedStop.ReEnableLocal();
     Assert(!restartedStop.IsStopped);
     Assert(!AgentSettings.Load(settingsPath).EmergencyStopped);
     var afterStop = await stopDispatcher.DispatchAsync(
         CommandObj.Create("app.open", new { target = "chrome" }));
-    Assert(!afterStop.Ok && afterStop.Error!.Code == ErrorCodes.LoginRequired,
-        "STOP ke baad dobara login lazmi hai");
+    Assert(afterStop.Ok,
+        "Dobara ON par mehfooz login chalega: " +
+        JsonSerializer.Serialize(afterStop, JsonUtil.Options));
 });
 
 
@@ -6703,7 +6809,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.10.3", File.ReadAllText(Path.Combine(
+    AssertEq("0.10.5", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6734,7 +6840,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.10.3", Read("VERSION").Trim());
+    AssertEq("0.10.5", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -6766,6 +6872,112 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     now = now.AddSeconds(9);
     Assert(!tracker.Snapshot().PillVisible,
         "report ke baad patti chhup jaye");
+});
+
+// ---------- v0.10.5 background toggle ----------
+Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
+    AssertEq("0.10.5", Read("VERSION").Trim());
+    var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    // Kaam na ho: na patti, na button.
+    var snap = tracker.Snapshot();
+    Assert(!snap.PillVisible && !snap.ViewWorkButtonVisible,
+        "kaam na ho to button nahi");
+    tracker.SetExternal(stopped: true, offline: false);
+    Assert(!tracker.Snapshot().ViewWorkButtonVisible,
+        "kaam baghair STOP par button nahi");
+    Assert(!tracker.ToggleShowWorkInFront() &&
+           !tracker.Snapshot().ShowWorkInFront,
+        "kaam na ho to toggle ON nahi hoga");
+    tracker.SetExternal(stopped: false, offline: false);
+    // Kaam start: default background/OFF, button "Samne
+    // dekho". User apna kaam kare, agent peeche kare.
+    var id = tracker.Begin("Background video", "Export", 1, 4);
+    snap = tracker.Snapshot();
+    Assert(snap.PillVisible && snap.ViewWorkButtonVisible,
+        "kaam doran toggle aye");
+    Assert(!snap.ShowWorkInFront, "default background OFF");
+    AssertEq("Samne dekho", snap.ViewWorkButtonText);
+    // User ka kaam ho gaya, option ON: kaam samne nazar aye.
+    Assert(tracker.ToggleShowWorkInFront(),
+        "toggle ON ho");
+    snap = tracker.Snapshot();
+    Assert(snap.ShowWorkInFront, "samne dekho ON");
+    AssertEq("Background", snap.ViewWorkButtonText);
+    // Phir OFF: wapas background.
+    Assert(!tracker.ToggleShowWorkInFront(),
+        "toggle OFF ho");
+    AssertEq("Samne dekho",
+        tracker.Snapshot().ViewWorkButtonText);
+    // Dobara ON karke mukammal: toggle khud reset.
+    Assert(tracker.ToggleShowWorkInFront(), "phir ON");
+    // Ruka/STOP/offline doran bhi button rahe (dekh sakay
+    // kaam kahan ruka hai), kaam abhi khatam nahi.
+    tracker.Pause(id, "approval intezar");
+    Assert(tracker.Snapshot().ViewWorkButtonVisible,
+        "ruka kaam par button rahe");
+    tracker.Resume(id);
+    tracker.SetExternal(stopped: false, offline: true,
+        "relay offline hai");
+    Assert(tracker.Snapshot().ViewWorkButtonVisible,
+        "offline doran button rahe");
+    tracker.SetExternal(stopped: false, offline: false);
+    // Mukammal: report grace mein patti, button nahi.
+    tracker.Complete(id);
+    snap = tracker.Snapshot();
+    Assert(snap.PillVisible && !snap.ViewWorkButtonVisible &&
+           !snap.ShowWorkInFront,
+        "mukammal report par button nahi, toggle reset");
+    now = now.AddSeconds(9);
+    snap = tracker.Snapshot();
+    Assert(!snap.PillVisible && !snap.ViewWorkButtonVisible,
+        "report ke baad sab chhup jaye");
+    // Fail ke baad bhi button nahi (kaam chal nahi raha).
+    var id2 = tracker.Begin("Doosra kaam", "Step", 1, 2);
+    snap = tracker.Snapshot();
+    Assert(snap.ViewWorkButtonVisible &&
+           !snap.ShowWorkInFront,
+        "doosra kaam background se shuru, toggle wapas");
+    Assert(tracker.ToggleShowWorkInFront(), "ON doosra");
+    tracker.Fail(id2, "masla aa gaya", 1, 2);
+    snap = tracker.Snapshot();
+    Assert(!snap.ViewWorkButtonVisible &&
+           !snap.ShowWorkInFront,
+        "fail ke baad button nahi, toggle reset");
+    // Button jagah: patti dayein andar, click pehchan.
+    var rect = StatusPillLayout.PlaceViewWorkButton(
+        760, 78, 24, 156, 51);
+    Assert(rect.X + rect.Width <= 760 - 24 + 1 &&
+           rect.Y >= 0 && rect.Y + rect.Height <= 78,
+        "button patti andar dayein");
+    Assert(StatusPillLayout.ViewWorkButtonContains(rect,
+            rect.X + 5, rect.Y + 5) &&
+           !StatusPillLayout.ViewWorkButtonContains(rect,
+            rect.X - 5, rect.Y + 5),
+        "button click jagah sahi");
+    // Source pin: painted button, NOACTIVATE focus mehfooz,
+    // click par Kaam page samne, khud samne nahi aata.
+    var pill = Read("src", "PcAgent.App", "StatusPillForm.cs");
+    Assert(pill.Contains("ViewWorkButtonVisible") &&
+           pill.Contains("ToggleShowWorkInFront") &&
+           pill.Contains("_sendToBackground") &&
+           pill.Contains("_viewWorkButtonRect.Contains") &&
+           pill.Contains("WS_EX_NOACTIVATE") &&
+           pill.Contains("ShowWithoutActivation"),
+        "toggle patti par, focus nahi chheenta");
+    var main = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(main.Contains("ShowSection(\"kaam\")") &&
+           main.Contains("SendWindowToBackground") &&
+           main.Contains("FormWindowState.Minimized"),
+        "ON par Kaam page samne, OFF par window peeche");
 });
 
 int passed = 0, failed = 0;

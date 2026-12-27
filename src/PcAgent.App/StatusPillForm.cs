@@ -13,8 +13,20 @@ namespace PcAgent.App;
 /// timer chalta rehta hai, ruka time/wajah alag dikhta hai. Progress na ho to
 /// Core tracker khud "Ruka hua hai — wajah" kar deta hai,
 /// khamoshi nahi.
-/// Patti focus nahi cheenti (ShowWithoutActivation), drag se
-/// jagah badle aur yaad rahe, double-click par app khule.
+/// Patti focus nahi cheenti (ShowWithoutActivation +
+/// WS_EX_NOACTIVATE), drag se jagah badle aur yaad rahe,
+/// double-click par app khule.
+/// v0.10.5 background kaam toggle (user wazahat: agent ko
+/// kaam kaha, mujko bhi usi waqt kaam karna hai to agent
+/// background mein karta rahe; mera kaam ho jaye to option
+/// ON karon to kaam nazar aye jo kar raha hai): kaam doran
+/// patti par toggle button — default "Samne dekho" (OFF,
+/// background), click/ON par agent window/Kaam page samne
+/// aur button "Background" (hara), phir click/OFF par
+/// window peeche aur user apne kaam par wapas. Kaam na ho
+/// to button bhi nahi, patti bhi nahi. Button painted hai
+/// (child control nahi) taake click se pehle keyboard
+/// focus kabhi na chhine — user ka apna kaam nahi rukta.
 /// 150% scaling auto-fit: size DeviceDpi se, text kata nahi
 /// (lamba naam chhota karke … ke saath).
 /// </summary>
@@ -22,6 +34,7 @@ internal sealed class StatusPillForm : Form
 {
     private readonly AgentHost _host;
     private readonly Action _openApp;
+    private readonly Action _sendToBackground;
     private readonly Action _saveSettings;
     private readonly System.Windows.Forms.Timer _timer = new()
         { Interval = 500 };
@@ -29,15 +42,18 @@ internal sealed class StatusPillForm : Form
     private string _signature = "";
     private bool _mouseDown;
     private bool _dragging;
+    private Rectangle _viewWorkButtonRect = Rectangle.Empty;
+    private bool _viewWorkHover;
     private Point _dragStartCursor;
     private Point _dragStartForm;
     private bool _placed;
 
     public StatusPillForm(AgentHost host, Action openApp,
-        Action saveSettings)
+        Action sendToBackground, Action saveSettings)
     {
         _host = host;
         _openApp = openApp;
+        _sendToBackground = sendToBackground;
         _saveSettings = saveSettings;
         Text = "PC Agent Status";
         try { Icon = Logo.CreateIcon(32); } catch { }
@@ -54,6 +70,14 @@ internal sealed class StatusPillForm : Form
         MouseDown += OnMouseDown;
         MouseMove += OnMouseMove;
         MouseUp += OnMouseUp;
+        MouseLeave += (_, _) =>
+        {
+            if (_viewWorkHover)
+            {
+                _viewWorkHover = false;
+                Invalidate();
+            }
+        };
         DoubleClick += (_, _) => _openApp();
         DpiChanged += (_, _) =>
         {
@@ -68,6 +92,22 @@ internal sealed class StatusPillForm : Form
     }
 
     protected override bool ShowWithoutActivation => true;
+
+    // v0.10.4 jad: ShowWithoutActivation sirf pehli Show par tha;
+    // har 500ms TopMost=true keyboard focus chheen sakta tha
+    // (password khana click par type nahi hota tha).
+    // WS_EX_NOACTIVATE: patti kabhi active window nahi banti,
+    // keyboard focus hamesha kaam wali app/password khane par.
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+            cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW
+            return cp;
+        }
+    }
 
     private double ScaleFactor =>
         Math.Clamp(DeviceDpi / 96.0, 0.75, 3.0);
@@ -104,11 +144,15 @@ internal sealed class StatusPillForm : Form
                 snapshot.State, snapshot.Label,
                 snapshot.WorkName, snapshot.StepName,
                 snapshot.ProgressText, snapshot.Reason,
-                snapshot.ElapsedText, snapshot.PillVisible);
+                snapshot.ElapsedText, snapshot.PillVisible,
+                snapshot.ViewWorkButtonVisible,
+                snapshot.ShowWorkInFront);
             var changed = signature != _signature;
             _snapshot = snapshot;
             if (!snapshot.PillVisible)
             {
+                _viewWorkButtonRect = Rectangle.Empty;
+                _viewWorkHover = false;
                 if (Visible) Hide();
                 _signature = signature;
                 return;
@@ -120,7 +164,7 @@ internal sealed class StatusPillForm : Form
                 PlacePill(forcePlace);
                 Invalidate();
             }
-            if (Visible) TopMost = true;
+            if (Visible && !TopMost) TopMost = true;
         }
         catch { /* patti ki wajah se app na rukay */ }
     }
@@ -187,6 +231,11 @@ internal sealed class StatusPillForm : Form
         // Lamba detail = chaudi patti, hadd ke andar.
         var logical = StatusPillLayout.MinWidthLogical +
             Math.Min(380, detail.Length * 4);
+        // Toggle button ki jagah alag, text na kate.
+        if (snapshot?.ViewWorkButtonVisible == true)
+            logical += StatusPillLayout
+                .ViewWorkButtonWidthLogical +
+                StatusPillLayout.ViewWorkButtonGapLogical;
         logical = Math.Clamp(logical,
             StatusPillLayout.MinWidthLogical,
             StatusPillLayout.MaxWidthLogical);
@@ -216,7 +265,21 @@ internal sealed class StatusPillForm : Form
 
     private void OnMouseMove(object? sender, MouseEventArgs e)
     {
-        if (!_mouseDown || e.Button != MouseButtons.Left) return;
+        if (!_mouseDown)
+        {
+            // Button par hover rang badle; focus phir bhi
+            // nahi chhinta (NOACTIVATE form hai).
+            var hover = _snapshot?.ViewWorkButtonVisible ==
+                    true &&
+                _viewWorkButtonRect.Contains(e.Location);
+            if (hover != _viewWorkHover)
+            {
+                _viewWorkHover = hover;
+                Invalidate();
+            }
+            return;
+        }
+        if (e.Button != MouseButtons.Left) return;
         var dx = Cursor.Position.X - _dragStartCursor.X;
         var dy = Cursor.Position.Y - _dragStartCursor.Y;
         if (!_dragging && Math.Abs(dx) + Math.Abs(dy) > Px(6))
@@ -230,7 +293,30 @@ internal sealed class StatusPillForm : Form
     {
         if (e.Button != MouseButtons.Left || !_mouseDown) return;
         _mouseDown = false;
-        if (!_dragging) return;
+        if (!_dragging)
+        {
+            // Toggle click sirf kaam doran: ON ("Samne
+            // dekho") = agent window/Kaam page samne; OFF
+            // ("Background") = window peeche, user apne
+            // kaam par. Sirf user ke click par focus
+            // badlega, background kaam khud kabhi samne
+            // aa kar user ka kaam nahi rokega.
+            if (_snapshot?.ViewWorkButtonVisible == true &&
+                _viewWorkButtonRect.Contains(e.Location))
+            {
+                try
+                {
+                    var showInFront = _host.WorkStatus
+                        .ToggleShowWorkInFront();
+                    if (showInFront) _openApp();
+                    else _sendToBackground();
+                    _signature = "";
+                    RefreshPill();
+                }
+                catch { }
+            }
+            return;
+        }
         _dragging = false;
         var work = Screen.FromControl(this).WorkingArea;
         Location = new Point(
@@ -275,6 +361,18 @@ internal sealed class StatusPillForm : Form
             _ => Theme.Danger,
         };
         var pad = Px(16);
+        // v0.10.5 toggle button sirf active kaam par.
+        _viewWorkButtonRect = snapshot.ViewWorkButtonVisible
+            ? ToRectangle(StatusPillLayout.PlaceViewWorkButton(
+                Width, Height, pad,
+                Px(StatusPillLayout.ViewWorkButtonWidthLogical),
+                Px(StatusPillLayout
+                    .ViewWorkButtonHeightLogical)))
+            : Rectangle.Empty;
+        var buttonReserve = _viewWorkButtonRect.IsEmpty
+            ? 0
+            : _viewWorkButtonRect.Width +
+              Px(StatusPillLayout.ViewWorkButtonGapLogical);
         var dot = Px(14);
         using (var fill = new SolidBrush(dotColor))
             g.FillEllipse(fill, pad, (Height - dot) / 2,
@@ -286,8 +384,8 @@ internal sealed class StatusPillForm : Form
         var timerSize = TextRenderer.MeasureText(
             timerText, timerFont);
         var timerRect = new Rectangle(
-            Width - pad - timerSize.Width, Px(4),
-            timerSize.Width, Px(26));
+            Width - pad - buttonReserve - timerSize.Width,
+            Px(4), timerSize.Width, Px(26));
         TextRenderer.DrawText(g, timerText, timerFont,
             timerRect, Theme.Ink,
             TextFormatFlags.Right |
@@ -295,7 +393,8 @@ internal sealed class StatusPillForm : Form
 
         var textX = pad + dot + Px(10);
         var textWidth = Math.Max(Px(120),
-            Width - textX - timerSize.Width - pad - Px(12));
+            Width - textX - timerSize.Width - buttonReserve -
+            pad - Px(12));
         // Pehli line: halat (rang wala lafz).
         var labelFont = Theme.Font(11.5f, FontStyle.Bold);
         TextRenderer.DrawText(g, snapshot.Label, labelFont,
@@ -320,7 +419,35 @@ internal sealed class StatusPillForm : Form
                   TextFormatFlags.EndEllipsis
                 : TextFormatFlags.VerticalCenter |
                   TextFormatFlags.EndEllipsis));
+
+        if (!_viewWorkButtonRect.IsEmpty)
+        {
+            using var buttonPath = Theme.Rounded(
+                _viewWorkButtonRect,
+                Math.Max(8, _viewWorkButtonRect.Height / 2));
+            // ON (samne) hara, OFF (background) neela;
+            // hover par gehra rang.
+            var buttonColor = snapshot.ShowWorkInFront
+                ? (_viewWorkHover
+                    ? Color.FromArgb(21, 128, 61)
+                    : Theme.Success)
+                : (_viewWorkHover
+                    ? Theme.PrimaryDark : Theme.Primary);
+            using (var fill = new SolidBrush(buttonColor))
+                g.FillPath(fill, buttonPath);
+            TextRenderer.DrawText(g,
+                snapshot.ViewWorkButtonText,
+                Theme.Font(10.5f, FontStyle.Bold),
+                _viewWorkButtonRect, Color.White,
+                TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis);
+        }
     }
+
+    private static Rectangle ToRectangle(
+        (int X, int Y, int Width, int Height) rect) =>
+        new(rect.X, rect.Y, rect.Width, rect.Height);
 
     protected override void OnResize(EventArgs e)
     {

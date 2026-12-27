@@ -281,16 +281,24 @@ public sealed class LoginSessionState
         DateTimeOffset expiresAt, DateTimeOffset freshUntil, string maskedEmail) =>
         MarkLoggedIn(sessionId, verifiedAt, expiresAt, freshUntil, maskedEmail);
 
+    /// <summary>Session revoke par (STOP/logout) — LoginService
+    /// mehfooz session bhi saaf karta hai taake restart par wapas
+    /// na aye (v0.10.4).</summary>
+    public event Action? Revoked;
+
     public void Revoke()
     {
+        bool had;
         lock (_lock)
         {
+            had = SessionId is not null || ExpiresAt is not null;
             SessionId = null;
             LoggedInAt = null;
             ExpiresAt = null;
             FreshUntil = null;
             MaskedEmail = "";
         }
+        if (had) { try { Revoked?.Invoke(); } catch { } }
     }
 
     public object Snapshot()
@@ -327,6 +335,14 @@ public sealed class LoginCredentialDocument
     [JsonPropertyName("hashB64")] public string HashB64 { get; set; } = "";
     [JsonPropertyName("iterations")] public int Iterations { get; set; }
     [JsonPropertyName("createdAtUtc")] public string CreatedAtUtc { get; set; } = "";
+    // v0.10.4: mehfooz session (wahi PC/user, DPAPI login.bin) —
+    // update/restart par dobara login nahi mangna. Password/hash
+    // nahi, sirf session waqt. Fresh waqt restart par khatam.
+    [JsonPropertyName("sessionId")] public string SessionId { get; set; } = "";
+    [JsonPropertyName("sessionLoggedInAtUtc")] public string SessionLoggedInAtUtc { get; set; } = "";
+    [JsonPropertyName("sessionExpiresAtUtc")] public string SessionExpiresAtUtc { get; set; } = "";
+    [JsonPropertyName("failedAttempts")] public int FailedAttempts { get; set; }
+    [JsonPropertyName("lockoutUntilUtc")] public string LockoutUntilUtc { get; set; } = "";
 }
 
 public sealed record LoginResult(bool Ok, string? ErrorCode, string Message);
@@ -368,7 +384,104 @@ public sealed class LoginService
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         Session = session ?? new LoginSessionState(_clock);
         _logEvent = logEvent;
+        RestorePersistedState();
+        Session.Revoked += ClearPersistedSession;
     }
+
+    private bool _clearingSession;
+
+    /// <summary>v0.10.4 jad fix: session sirf memory mein tha, har
+    /// update/restart par login khatam ho jata tha. Ab DPAPI
+    /// login.bin mein mehfooz session wapas aata hai agar waqt
+    /// baqi ho aur Gmail wahi set wali ho. Fresh (sensitive)
+    /// restart par NAHI milta — sensitive kaam par password
+    /// dobara lazmi. Lockout bhi restart par barqarar.</summary>
+    private void RestorePersistedState()
+    {
+        try
+        {
+            var doc = Doc();
+            _failedAttempts = Math.Clamp(doc.FailedAttempts, 0,
+                MaxFailedAttempts);
+            if (DateTimeOffset.TryParse(doc.LockoutUntilUtc,
+                    out var lockUntil) && lockUntil > _clock())
+                LockoutUntil = lockUntil;
+            if (!IsConfigured) return;
+            var now = _clock();
+            if (string.IsNullOrWhiteSpace(doc.SessionId) ||
+                !DateTimeOffset.TryParse(doc.SessionLoggedInAtUtc,
+                    out var loggedInAt) ||
+                !DateTimeOffset.TryParse(doc.SessionExpiresAtUtc,
+                    out var expiresAt))
+                return;
+            // Waqt ki hifazat: aage ki tareekh / 8 ghante se lamba
+            // session kabhi qabool nahi.
+            if (loggedInAt > now.AddMinutes(5) ||
+                expiresAt <= now ||
+                expiresAt > loggedInAt + SessionTtl + TimeSpan.FromMinutes(5))
+            {
+                ClearPersistedSession();
+                return;
+            }
+            Session.MarkLoggedIn(doc.SessionId, loggedInAt, expiresAt,
+                now, EmailUtil.Mask(doc.Email)); // fresh = abhi khatam
+            Log("login_session_restored",
+                "Mehfooz login session wapas aa gaya: " +
+                EmailUtil.Mask(doc.Email) +
+                " (sensitive kaam par password dobara lagega).");
+        }
+        catch { /* kharab halat par login dobara, app khule */ }
+    }
+
+    private void PersistSession(string sessionId, DateTimeOffset now)
+    {
+        try
+        {
+            var doc = Doc();
+            doc.SessionId = sessionId;
+            doc.SessionLoggedInAtUtc = now.ToString("o");
+            doc.SessionExpiresAtUtc = (now + SessionTtl).ToString("o");
+            doc.FailedAttempts = 0;
+            doc.LockoutUntilUtc = "";
+            _store.Save(doc);
+        }
+        catch { }
+    }
+
+    private void ClearPersistedSession()
+    {
+        if (_clearingSession) return;
+        _clearingSession = true;
+        try
+        {
+            var doc = Doc();
+            if (doc.SessionId.Length == 0 &&
+                doc.SessionExpiresAtUtc.Length == 0) return;
+            doc.SessionId = "";
+            doc.SessionLoggedInAtUtc = "";
+            doc.SessionExpiresAtUtc = "";
+            _store.Save(doc);
+        }
+        catch { }
+        finally { _clearingSession = false; }
+    }
+
+    private void PersistFailures()
+    {
+        try
+        {
+            var doc = Doc();
+            doc.FailedAttempts = _failedAttempts;
+            doc.LockoutUntilUtc = LockoutUntil?.ToString("o") ?? "";
+            _store.Save(doc);
+        }
+        catch { }
+    }
+
+    /// <summary>Set ki hui Gmail (sirf is PC ki app UI ke liye,
+    /// taake login box mein wahi Gmail pehle se likhi aye).</summary>
+    public string ConfiguredEmail =>
+        IsConfigured ? EmailUtil.Normalize(Doc().Email) : "";
 
     private static LoginResult SaveFailed() => new(false,
         "login_save_failed",
@@ -405,30 +518,36 @@ public sealed class LoginService
             salt, Math.Clamp(iterations, 1, 1_000_000),
             HashAlgorithmName.SHA256, HashBytes);
 
-    private void OpenSession(string email, DateTimeOffset now) =>
-        Session.MarkLoggedIn(Guid.NewGuid().ToString(), now,
+    private void OpenSession(string email, DateTimeOffset now)
+    {
+        var id = Guid.NewGuid().ToString();
+        Session.MarkLoggedIn(id, now,
             now + SessionTtl, now + FreshTtl, EmailUtil.Mask(email));
+        PersistSession(id, now);
+    }
 
     private LoginResult? LockoutRefusal(DateTimeOffset now)
     {
         if (LockoutUntil is null || now >= LockoutUntil.Value) return null;
-        var minutes = Math.Max(1,
-            (int)Math.Ceiling((LockoutUntil.Value - now).TotalMinutes));
+        var baqi = LockoutUntil.Value - now;
         return new LoginResult(false, "login_locked_out",
-            $"Bohat zyada ghalat koshishen ho gayi. Login {minutes} minute " +
-            "ke liye band hai, phir dobara try karein. " +
-            "(Too many wrong tries; login is locked for a few minutes.)");
+            $"Login band hai — bohat zyada ghalat koshishen ho gayi " +
+            $"theen. {(int)baqi.TotalMinutes}:{baqi.Seconds:00} minute " +
+            "baad dobara try karein. Sahi password bhi abhi nahi " +
+            "chalega.");
     }
 
     /// <summary>Count a wrong-password try; lock out at the limit.
     /// Returns the refusal to show.</summary>
-    private LoginResult RegisterFailure(DateTimeOffset now, string evt)
+    private LoginResult RegisterFailure(DateTimeOffset now, string evt,
+        string wajah = "Password ghalat hai")
     {
         _failedAttempts++;
         if (_failedAttempts >= MaxFailedAttempts)
         {
             _failedAttempts = 0;
             LockoutUntil = now + LockoutDuration;
+            PersistFailures();
             Log("login_locked_out",
                 "5 ghalat koshishon par login 5 minute band kar diya gaya.");
             return new LoginResult(false, "login_locked_out",
@@ -436,11 +555,12 @@ public sealed class LoginService
                 "liye band hai, phir dobara try karein. " +
                 "(Too many wrong tries; login locked for 5 minutes.)");
         }
-        Log(evt, "Ghalat password likha gaya (app mein).");
+        PersistFailures();
+        Log(evt, "Login nahi hua (app mein): " + wajah);
         var left = MaxFailedAttempts - _failedAttempts;
         return new LoginResult(false, "login_wrong",
-            $"Gmail ya password ghalat hai. Dobara check karke likhein " +
-            $"({left} koshishen baqi). (Wrong Gmail or password.)");
+            $"{wajah}. Dobara check karke likhein " +
+            $"({left} koshishen baqi, phir 5 minute band).");
     }
 
     private static LoginResult? ValidateNewPassword(string? password,
@@ -513,6 +633,14 @@ public sealed class LoginService
                     "Login abhi set nahi hai. Pehle app mein apni Gmail aur " +
                     "password set karein. (Login is not set up yet.)");
             if (LockoutRefusal(now) is { } locked) return locked;
+            if (string.IsNullOrWhiteSpace(email))
+                return new LoginResult(false, "login_email_empty",
+                    "Gmail khali hai. Set ki hui Gmail likhein: " +
+                    MaskedEmail);
+            if (string.IsNullOrEmpty(password))
+                return new LoginResult(false, "login_password_empty",
+                    "Password khali hai. Apna password likhein " +
+                    "(chat mein kabhi nahi, sirf is app mein).");
             var doc = Doc();
             bool emailOk = string.Equals(EmailUtil.Normalize(email),
                 EmailUtil.Normalize(doc.Email), StringComparison.Ordinal);
@@ -526,8 +654,8 @@ public sealed class LoginService
                 or ArgumentNullException)
             {
                 return new LoginResult(false, "login_not_configured",
-                    "Login data kharab hai. App se login reset karke dobara " +
-                    "set karein. (Stored login data is corrupt; reset it.)");
+                    "Login data kharab hai, is liye password check nahi " +
+                    "ho saka. Neeche login reset karke dobara set karein.");
             }
             // Always derive, even on a wrong email, so timing does not
             // reveal which part was wrong.
@@ -535,7 +663,10 @@ public sealed class LoginService
             bool passwordOk = expected.Length == actual.Length &&
                 CryptographicOperations.FixedTimeEquals(expected, actual);
             if (!emailOk || !passwordOk)
-                return RegisterFailure(now, "login_failed");
+                return RegisterFailure(now, "login_failed", !emailOk
+                    ? $"Yeh Gmail set nahi hai. Set ki hui Gmail " +
+                      $"{EmailUtil.Mask(doc.Email)} hai, wahi likhein"
+                    : "Password ghalat hai");
             _failedAttempts = 0;
             LockoutUntil = null;
             OpenSession(doc.Email, now);
@@ -549,6 +680,7 @@ public sealed class LoginService
     public void Logout(string reason = "")
     {
         Session.Revoke();
+        ClearPersistedSession();
         Log("login_logout",
             string.IsNullOrWhiteSpace(reason) ? "Logout ho gaya." : reason);
     }
@@ -596,8 +728,8 @@ public sealed class LoginService
                 or ArgumentNullException)
             {
                 return new LoginResult(false, "login_not_configured",
-                    "Login data kharab hai. App se login reset karke dobara " +
-                    "set karein. (Stored login data is corrupt; reset it.)");
+                    "Login data kharab hai, is liye password check nahi " +
+                    "ho saka. Neeche login reset karke dobara set karein.");
             }
             var actual = Derive(currentPassword ?? "", salt, doc.Iterations);
             bool currentOk = expected.Length == actual.Length &&
