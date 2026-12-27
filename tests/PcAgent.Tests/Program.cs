@@ -4705,7 +4705,7 @@ Test("audit v0.5.3: tray order, save-settings built-only, relay/loopback hadd", 
     Assert(mainForm.Contains("CloseReason.WindowsShutDown"),
         "windows shutdown par cancel nahi");
     var relay = Read("src", "PcAgent.App", "RelayClient.cs");
-    Assert(relay.Contains("CancelAfter(TimeSpan.FromSeconds(15))") &&
+    Assert(relay.Contains("RelayReconnect.ConnectTimeoutMs") &&
            relay.Contains("timeoutSec") &&
            relay.Contains("_queuedCommands"),
         "relay connect/send hadd + queue hadd");
@@ -4970,18 +4970,18 @@ Test("rabta v0.6.2: pong deadline, ack-resend, replaced par rukna", () =>
     // Pong na mile to mara rabta khud band + reconnect.
     Assert(relay.Contains("case \"pong\"") &&
            relay.Contains("_lastInboundTicks") &&
-           relay.Contains("TimeSpan.FromSeconds(20)") &&
-           relay.Contains("TimeSpan.FromSeconds(5)"),
-        "ping 5s, pong deadline 20s");
+           relay.Contains("RelayReconnect.PingIntervalMs") &&
+           relay.Contains("ShouldAbortForSilence"),
+        "ping 500ms, pong deadline 1.5s (5s lock)");
     // Result ack tak sambhala, reconnect par dobara.
     Assert(relay.Contains("case \"result_ack\"") &&
            relay.Contains("_unackedResults") &&
            relay.Contains("ResendUnackedAsync"),
         "result ack + resend");
     // Doosri copy jagah le to takrao band, backoff dair chale rabte par.
-    Assert(relay.Contains("closeCode == 4000 ? 20_000") &&
-           relay.Contains("TimeSpan.FromSeconds(60)"),
-        "replaced 20s rukna, backoff reset 60s");
+    Assert(relay.Contains("RelayReconnect.WaitMs") &&
+           relay.Contains("RelayReconnect.HealthyResetSeconds"),
+        "replaced rukna policy se, backoff reset 15s");
     // Bari reply ko size ke hisaab se waqt, ping queue mein nahi.
     Assert(relay.Contains("tryOnly: true") &&
            relay.Contains("bytes.Length / (64 * 1024) * 2"),
@@ -6075,6 +6075,139 @@ Test("logo+speed v0.9.6: gol logo bina safed, tez jawab, aadha kaam fail", () =>
     var dispatcher = Read("src", "PcAgent.Core", "Dispatcher.cs");
     Assert(dispatcher.Contains("FailureWithData"),
         "aadha batch outer fail, data saath");
+});
+
+
+Test("rukna-report v0.9.7: wajah/kahan/ho gaya/baqi/agla step", () =>
+{
+    var r = System.Text.Json.JsonSerializer.Serialize(
+        StopReport.Build(ErrorCodes.Timeout, "gui.batch",
+            "atak gaya", completed: 3, total: 7, failedIndex: 3),
+        JsonUtil.Options);
+    Assert(r.Contains("Kaam ruk gaya"), r);
+    Assert(r.Contains("3/7 ho gaya"), r);
+    Assert(r.Contains("4 baqi"), r);
+    Assert(r.Contains("action 4/7"), r);
+    var off = System.Text.Json.JsonSerializer.Serialize(
+        StopReport.Build("device_offline", "mouse.click", ""),
+        JsonUtil.Options);
+    Assert(off.Contains("offline"), off);
+    Assert(off.Contains("\"retrySafe\":true"), off);
+    var login = System.Text.Json.JsonSerializer.Serialize(
+        StopReport.Build(ErrorCodes.LoginRequired,
+            "mouse.click", ""), JsonUtil.Options);
+    Assert(login.Contains("login"), login);
+    Assert(login.Contains("password chat mein kabhi nahi"),
+        login);
+    // Dispatcher har failure par report lagata hai (source pin).
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var dispatcher = File.ReadAllText(Path.Combine(
+        dir!.FullName, "src", "PcAgent.Core", "Dispatcher.cs"));
+    Assert(dispatcher.Contains("StopReport.Build"),
+        "har failure par report");
+    Assert(dispatcher.Contains("catch (Exception ex)"),
+        "batch har masla partial report ke saath");
+    var controller = File.ReadAllText(Path.Combine(
+        dir.FullName, "controller", "pc_agent.py"));
+    Assert(controller.Contains("def stop_report"),
+        "controller rukna-report");
+    Assert(controller.Contains("READ_ONLY_COMMANDS"),
+        "read-only mehfooz dobara koshish");
+    Assert(controller.Contains("command_expired"),
+        "queue khatam foran report");
+});
+
+// ---------- v0.9.7 relay reconnect ----------
+Test("relay reconnect v0.9.7: bari send par kaatna mana, report", () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    // Bari result ja rahi hai, pong 30s se nahi aya: kaatna mana.
+    Assert(!RelayReconnect.ShouldAbortForSilence(
+        now, now.AddSeconds(-30), now.AddSeconds(-1),
+        sendInProgress: true), "send chal raha, socket na kaato");
+    // Outbound progress taza hai: zinda rabta.
+    Assert(!RelayReconnect.ShouldAbortForSilence(
+        now, now.AddSeconds(-30), now.AddSeconds(-1),
+        sendInProgress: false), "outbound progress = zinda");
+    // Dono taraf 1.6s khamoshi: mara rabta kaato, reconnect ho.
+    Assert(RelayReconnect.ShouldAbortForSilence(
+        now, now.AddMilliseconds(-1600),
+        now.AddMilliseconds(-1600),
+        sendInProgress: false), "dono khamosh = kaato");
+    // 1.4s khamoshi abhi kaatna nahi (ping 500ms, hadd 1.5s).
+    Assert(!RelayReconnect.ShouldAbortForSilence(
+        now, now.AddMilliseconds(-1400),
+        now.AddMilliseconds(-1400),
+        sendInProgress: false), "1.4s khamoshi = intezar");
+    AssertEq(100, RelayReconnect.WaitMs(100, null));
+    AssertEq(RelayReconnect.ReplacedWaitMs,
+        RelayReconnect.WaitMs(100, 4000));
+    AssertEq(200, RelayReconnect.NextBackoffMs(100, false));
+    AssertEq(250, RelayReconnect.NextBackoffMs(8_000, false));
+    // 5s offline lock (user ne 10 se kam kiya): sab se bura
+    // hisaab 4750ms, lock ke andar.
+    AssertEq(5_000, RelayReconnect.MaxOfflineMs);
+    AssertEq(4_750, RelayReconnect.WorstCaseOnlineMs);
+    Assert(RelayReconnect.WorstCaseOnlineMs <=
+           RelayReconnect.MaxOfflineMs,
+        $"worst {RelayReconnect.WorstCaseOnlineMs}ms > 5s");
+    // Simulation (virtual clock, asal constants): saaf tootna,
+    // pehli koshish kamyab (connect 700ms + auth 300ms).
+    int sim1 = RelayReconnect.SimulateOnlineMs(0, 700, 300);
+    Assert(sim1 <= 5_000, $"sim saaf {sim1}ms");
+    // Do nakam koshishein (connect hadd tak atki), teesri kamyab.
+    int sim2 = RelayReconnect.SimulateOnlineMs(2, 700, 300);
+    Assert(sim2 <= 5_000, $"sim 2 nakam {sim2}ms");
+    // Aadha-mara rabta: pehchan + rukna + connect/auth.
+    int sim3 = RelayReconnect.SimulateOnlineMs(
+        0, 700, 300, halfOpen: true);
+    Assert(sim3 <= 5_000, $"sim half-open {sim3}ms");
+    // Aadha-mara + ek nakam koshish, phir kamyab.
+    int sim4 = RelayReconnect.SimulateOnlineMs(
+        1, 700, 300, halfOpen: true);
+    Assert(sim4 <= 5_000, $"sim half-open+nakam {sim4}ms");
+    Console.WriteLine(
+        $"  [sim] saaf={sim1}ms 2nakam={sim2}ms " +
+        $"halfopen={sim3}ms halfopen+nakam={sim4}ms " +
+        $"worst={RelayReconnect.WorstCaseOnlineMs}ms");
+    AssertEq(100, RelayReconnect.NextBackoffMs(8_000, true));
+    var off = RelayReconnect.OfflineReport(
+        "rabta band ho gaya", 3, 1000, 2, 1);
+    Assert(off.Contains("Koshish 3") &&
+           off.Contains("khud dobara") &&
+           off.Contains("mukammal steps dobara nahi"), off);
+    var on = RelayReconnect.OnlineReport(
+        TimeSpan.FromSeconds(45), 2);
+    Assert(on.Contains("45 second offline") &&
+           on.Contains("2 ruka hua result") &&
+           on.Contains("wahi se jaari"), on);
+    // Source pin: supervisor, generation guard, wake events,
+    // shuru hua kaam cancel nahi, lock intezar alag.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    var relay = File.ReadAllText(Path.Combine(
+        root, "src", "PcAgent.App", "RelayClient.cs"));
+    Assert(relay.Contains("SuperviseAsync") &&
+           relay.Contains("SetStatusGen") &&
+           relay.Contains("NetworkAvailabilityChanged") &&
+           relay.Contains("PowerModeChanged") &&
+           relay.Contains("ShouldAbortForSilence") &&
+           relay.Contains("CancellationToken.None") &&
+           relay.Contains("relay.online") &&
+           relay.Contains("relay.offline") &&
+           relay.Contains("ConditionalWeakTable") &&
+           relay.Contains("SupervisorRestartMs"),
+        "supervisor+generation+wake+report+per-socket lock pin");
+    var logic = File.ReadAllText(Path.Combine(
+        root, "relay", "src", "logic.js"));
+    Assert(logic.Contains("socketStaleMs: 60 * 1000"),
+        "relay stale 60s, bari send par na kaate");
 });
 
 int passed = 0, failed = 0;

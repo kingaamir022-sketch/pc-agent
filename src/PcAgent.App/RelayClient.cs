@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -11,8 +12,8 @@ namespace PcAgent.App;
 ///   -> {type:"claim_ok", pairingId, deviceId, deviceToken} (store token DPAPI)
 ///   or {type:"auth", deviceId, deviceToken} -> {type:"auth_ok", deviceId}
 /// - errors: {type:"error", code, message}, close 4003 on failed first message
-/// - heartbeat {type:"ping"} every 5 s, relay {type:"pong"} jawab
-///   deta hai; 20 s tak koi jawab/message na aye to rabta mara hua
+/// - heartbeat {type:"ping"} every 500 ms, relay {type:"pong"}
+///   jawab deta hai; 1.5 s tak koi jawab/message na aye to mara
 ///   samajh kar khud band + reconnect (v0.6.2: pehle pong hi nahi
 ///   ata tha, app online samajhti rehti thi, relay offline)
 /// - result {type:"result_ack"} milne tak sambhala jata hai; rabta
@@ -23,7 +24,8 @@ namespace PcAgent.App;
 ///   {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt (epoch ms)}
 ///   (connect, login, logout aur STOP par; password/hash kabhi nahi —
 ///   login sirf is PC par app UI se hota hai)
-/// Auto-reconnect fast: 0.25s -> 10s backoff, reset after a healthy
+/// Auto-reconnect fast: 100 -> 250ms backoff (offline 5s lock),
+/// reset after a healthy
 /// connection. Sends are fragmented into 64 KiB frames; an oversize
 /// payload is dropped with a log entry instead of killing the socket.
 /// Message cap 12 MiB.
@@ -31,7 +33,12 @@ namespace PcAgent.App;
 public sealed class RelayClient : IDisposable
 {
     private readonly AgentHost _host;
-    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    // Send lock har socket ka apna: purani socket par atki bari
+    // send nayi connection ki auth ko na roke (5s lock). Frame
+    // takrao sirf ek hi socket ke andar hota hai.
+    private readonly System.Runtime.CompilerServices
+        .ConditionalWeakTable<ClientWebSocket, SemaphoreSlim>
+        _sendLocks = new();
     private CancellationTokenSource? _cts;
     private ClientWebSocket? _socket;
     private string? _pendingClaimCode;
@@ -39,6 +46,15 @@ public sealed class RelayClient : IDisposable
     private int _generation;
     private int _queuedCommands;
     private long _lastInboundTicks;
+    // v0.9.7: bari result bhejte waqt ping skip, pong nahi ata —
+    // heartbeat us khamoshi par socket kaat deta tha. Outbound
+    // progress bhi zinda honay ka saboot hai.
+    private long _lastOutboundTicks;
+    private int _sendInProgress;
+    private DateTimeOffset? _offlineSince;
+    private string _offlineReason = "";
+    private int _attempt;
+    private bool _eventsHooked;
     // Ack na mila result: commandId -> (envelopeJson, bhejne ka waqt).
     // Screenshot jaisi bari reply flap mein zaya na ho.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
@@ -59,6 +75,76 @@ public sealed class RelayClient : IDisposable
         try { StatusChanged?.Invoke(); } catch { }
     }
 
+    // Purani connection nayi ki halat na bigaade (laal atka chip).
+    private void SetStatusGen(int generation, bool connected,
+        string text)
+    {
+        if (generation == Volatile.Read(ref _generation))
+            SetStatus(connected, text);
+    }
+
+    private bool IsCurrent(int generation) =>
+        generation == Volatile.Read(ref _generation);
+
+    // Offline/online report dono log mein: kab toota/kab jura/
+    // kahan ruka/kahan se jaari.
+    private void LogRelay(string type, bool ok, string label)
+    {
+        try
+        {
+            _host.ActivityLog.Append(Guid.NewGuid().ToString("N"),
+                type, ok, ok ? null : "relay_offline", 0,
+                category: "relay", origin: "local", label: label);
+        }
+        catch { }
+        try
+        {
+            _host.Security.Record(type, ok ? "info" : "medium",
+                null, null, label);
+        }
+        catch { }
+    }
+
+    // Sleep/network wapas: backoff intezar khatam, foran koshish.
+    private void HookWakeEvents()
+    {
+        if (_eventsHooked) return;
+        _eventsHooked = true;
+        try
+        {
+            NetworkChange.NetworkAvailabilityChanged += (_, e) =>
+            {
+                if (e.IsAvailable && !IsConnected &&
+                    _cts is not null)
+                {
+                    LogRelay("relay.wake", true,
+                        "Network wapas aya — relay se foran dobara " +
+                        "jurnay ki koshish ho rahi hai.");
+                    Start();
+                }
+            };
+        }
+        catch { }
+        try
+        {
+            Microsoft.Win32.SystemEvents.PowerModeChanged +=
+                (_, e) =>
+                {
+                    if (e.Mode ==
+                            Microsoft.Win32.PowerModes.Resume &&
+                        _cts is not null)
+                    {
+                        LogRelay("relay.wake", true,
+                            "PC sleep se jaga — relay se foran " +
+                            "dobara jurnay ki koshish ho rahi hai.");
+                        try { _socket?.Abort(); } catch { }
+                        if (!IsConnected) Start();
+                    }
+                };
+        }
+        catch { }
+    }
+
     /// <summary>Start (or restart) the connection loop. Uses stored deviceToken if paired.</summary>
     public void Start()
     {
@@ -75,10 +161,11 @@ public sealed class RelayClient : IDisposable
                 "Relay URL ghalat hai, Settings mein theek karein");
             return;
         }
+        HookWakeEvents();
         var generation = Interlocked.Increment(ref _generation);
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
-        _ = Task.Run(() => RunLoopAsync(token, generation));
+        _ = Task.Run(() => SuperviseAsync(token, generation));
     }
 
     /// <summary>Claim a pairing code the user typed (relay flow).</summary>
@@ -109,64 +196,104 @@ public sealed class RelayClient : IDisposable
         return new Uri(url + "/device/ws");
     }
 
+    // Supervisor: loop umeed ke khilaf ruk jaye to report karke
+    // khud dobara shuru; app offline atki na rahe. Sirf Stop ya
+    // generation badalna rokta hai.
+    private async Task SuperviseAsync(CancellationToken ct,
+        int generation)
+    {
+        while (!ct.IsCancellationRequested && IsCurrent(generation))
+        {
+            try { await RunLoopAsync(ct, generation); }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex)
+            {
+                LogRelay("relay.offline", false,
+                    "Relay loop ruk gaya (" + ex.GetType().Name +
+                    ") — khud dobara shuru ho raha hai, kaam " +
+                    "mehfooz hai.");
+            }
+            if (ct.IsCancellationRequested ||
+                !IsCurrent(generation)) break;
+            try { await Task.Delay(
+                RelayReconnect.SupervisorRestartMs, ct); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
     private async Task RunLoopAsync(CancellationToken ct,
         int generation)
     {
-        // Fast reconnect: live, the socket flapped and a 1s->60s backoff
-        // made every command feel slow (device_offline, retry seconds
-        // later). Start at 250 ms, cap at 10 s, reset after a connection
-        // that authenticated or lived a while.
-        int backoffMs = 250;
+        // Fast reconnect backoff RelayReconnect policy se:
+        // 100ms -> 250ms (5s offline lock), sehatmand par reset.
+        int backoffMs = RelayReconnect.FirstBackoffMs;
         while (!ct.IsCancellationRequested)
         {
             var started = DateTimeOffset.UtcNow;
-            bool authedBefore = _everAuthed;
             int? closeCode = null;
+            string failReason = "";
             try
             {
-                closeCode = await ConnectOnceAsync(ct);
+                closeCode = await ConnectOnceAsync(ct, generation);
+                failReason = closeCode is null
+                    ? "rabta band ho gaya"
+                    : $"relay ne band kiya (code {closeCode})";
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
             {
-                if (generation == Volatile.Read(ref _generation))
-                    SetStatus(false,
-                        "Relay connect fail: " + ex.Message);
+                failReason = ex.Message;
+                SetStatusGen(generation, false,
+                    "Relay connect fail: " + ex.Message);
             }
             if (ct.IsCancellationRequested) break;
             if (_pendingClaimCode is not null && _host.IsPaired)
                 _pendingClaimCode = null;
-            // Backoff sirf tab reset jab rabta auth ke saath dair
-            // chala ho; har 21s par tootne wala rabta 250ms par
-            // hamesha takrata rehta tha (auth rate-limit bhi).
             bool healthy = _everAuthed
-                && DateTimeOffset.UtcNow - started > TimeSpan.FromSeconds(60);
-            if (healthy) backoffMs = 250;
-            // 4000 = doosri copy ne jagah le li: foran wapas takrane
-            // ki bajaye thoda ruko, warna do copyan ek doosri ko
-            // kaat-ti rehti hain aur device flap karta rehta hai.
-            int waitMs = closeCode == 4000 ? 20_000 : backoffMs;
+                && DateTimeOffset.UtcNow - started >
+                    TimeSpan.FromSeconds(
+                        RelayReconnect.HealthyResetSeconds);
+            bool waitingPairing = !_host.IsPaired &&
+                _pendingClaimCode is null;
+            int waitMs = RelayReconnect.WaitMs(backoffMs, closeCode);
+            if (!waitingPairing && IsCurrent(generation))
+            {
+                _attempt++;
+                _offlineSince ??= DateTimeOffset.UtcNow;
+                _offlineReason = failReason;
+                var report = RelayReconnect.OfflineReport(
+                    failReason, _attempt, waitMs,
+                    _unackedResults.Count,
+                    Volatile.Read(ref _queuedCommands));
+                SetStatusGen(generation, false, report);
+                if (_attempt == 1 || _attempt % 10 == 0)
+                    LogRelay("relay.offline", false, report);
+            }
             try { await Task.Delay(waitMs, ct); }
             catch (OperationCanceledException) { break; }
-            backoffMs = Math.Min(10_000, backoffMs * 2);
+            backoffMs = RelayReconnect.NextBackoffMs(
+                backoffMs, healthy);
         }
-        if (generation == Volatile.Read(ref _generation))
-            SetStatus(false, "Relay band hai (off)");
+        SetStatusGen(generation, false, "Relay band hai (off)");
     }
 
-    private async Task<int?> ConnectOnceAsync(CancellationToken ct)
+    private async Task<int?> ConnectOnceAsync(CancellationToken ct,
+        int generation)
     {
         using var socket = new ClientWebSocket();
         // Protocol-level ping keeps NAT/relay from dropping an idle socket.
-        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
-        _socket = socket;
-        SetStatus(false, "Relay se connect ho raha hai...");
-        // Band internet/blackhole par hamesha atka na rahe:
-        // connect ki 15 second hadd, phir backoff/reconnect.
+        socket.Options.KeepAliveInterval =
+            TimeSpan.FromSeconds(1);
+        if (IsCurrent(generation)) _socket = socket;
+        SetStatusGen(generation, false,
+            "Relay se connect ho raha hai...");
+        // Band internet/blackhole par atka na rahe: connect ki
+        // 1.5 second hadd (5s offline lock), phir reconnect.
         using (var connectCts =
             CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
-            connectCts.CancelAfter(TimeSpan.FromSeconds(15));
+            connectCts.CancelAfter(TimeSpan.FromMilliseconds(
+                RelayReconnect.ConnectTimeoutMs));
             await socket.ConnectAsync(RelayWsUri(), connectCts.Token);
         }
 
@@ -192,11 +319,14 @@ public sealed class RelayClient : IDisposable
         }
         else
         {
-            SetStatus(false, "Pairing code ka intezar hai");
+            SetStatusGen(generation, false,
+                "Pairing code ka intezar hai");
             return null; // nothing to authenticate with yet
         }
 
         Interlocked.Exchange(ref _lastInboundTicks,
+            DateTimeOffset.UtcNow.UtcTicks);
+        Interlocked.Exchange(ref _lastOutboundTicks,
             DateTimeOffset.UtcNow.UtcTicks);
         var conn = new ConnState();
         using var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -209,7 +339,8 @@ public sealed class RelayClient : IDisposable
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(20), ct);
+                await Task.Delay(TimeSpan.FromMilliseconds(
+                    RelayReconnect.AuthTimeoutMs), ct);
                 if (!conn.Authed && socket.State ==
                         WebSocketState.Open)
                 {
@@ -220,7 +351,7 @@ public sealed class RelayClient : IDisposable
         }, ct);
         try
         {
-            return await ReceiveLoopAsync(socket, conn, ct);
+            return await ReceiveLoopAsync(socket, conn, ct, generation);
         }
         finally
         {
@@ -231,7 +362,8 @@ public sealed class RelayClient : IDisposable
                 _pendingClaimCode = null;
             heartbeatCts.Cancel();
             if (ReferenceEquals(_socket, socket)) _socket = null;
-            SetStatus(false, "Relay disconnect ho gaya, dobara try hoga");
+            SetStatusGen(generation, false,
+                "Relay disconnect ho gaya, dobara try hoga");
         }
     }
 
@@ -243,19 +375,33 @@ public sealed class RelayClient : IDisposable
         {
             while (!ct.IsCancellationRequested && socket.State == WebSocketState.Open)
             {
-                await Task.Delay(TimeSpan.FromSeconds(5), ct);
-                // Pong/message 20s se nahi aya: rabta mara hua hai
+                await Task.Delay(TimeSpan.FromMilliseconds(
+                    RelayReconnect.PingIntervalMs), ct);
+                // Pong/message 1.5s se nahi aya: rabta mara hua hai
                 // (half-open). Khud band karo taake reconnect ho —
                 // warna app online, relay offline, command fail.
-                var last = new DateTimeOffset(
-                    Interlocked.Read(ref _lastInboundTicks), TimeSpan.Zero);
-                if (DateTimeOffset.UtcNow - last > TimeSpan.FromSeconds(20))
+                var lastIn = new DateTimeOffset(
+                    Interlocked.Read(ref _lastInboundTicks),
+                    TimeSpan.Zero);
+                var lastOut = new DateTimeOffset(
+                    Interlocked.Read(ref _lastOutboundTicks),
+                    TimeSpan.Zero);
+                // Bari result ja rahi ho to ping skip + pong nahi
+                // ata: woh khamoshi mara rabta nahi (v0.9.7 asal
+                // wajah). Kaato sirf dono taraf khamoshi par.
+                if (RelayReconnect.ShouldAbortForSilence(
+                        DateTimeOffset.UtcNow, lastIn, lastOut,
+                        Volatile.Read(ref _sendInProgress) > 0))
                 {
+                    LogRelay("relay.offline", false,
+                        "Relay se 1.5 second koi jawab nahi aya — " +
+                        "mara rabta kaat kar khud dobara jur raha " +
+                        "hai, kaam mehfooz hai.");
                     try { socket.Abort(); } catch { }
                     return;
                 }
                 // Ping bari result-send ke peeche queue na ho: lock
-                // busy ho to is dafa chhor do, agla ping 5s baad hai.
+                // busy ho to is dafa chhor do, agla ping 500ms baad hai.
                 await SendJsonAsync(socket, new { type = "ping" }, ct,
                     tryOnly: true);
             }
@@ -264,7 +410,7 @@ public sealed class RelayClient : IDisposable
     }
 
     private async Task<int?> ReceiveLoopAsync(ClientWebSocket socket,
-        ConnState conn, CancellationToken ct)
+        ConnState conn, CancellationToken ct, int generation)
     {
         var buffer = new byte[64 * 1024];
         while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
@@ -287,12 +433,12 @@ public sealed class RelayClient : IDisposable
             Interlocked.Exchange(ref _lastInboundTicks,
                 DateTimeOffset.UtcNow.UtcTicks);
             var text = Encoding.UTF8.GetString(ms.ToArray());
-            await HandleMessageAsync(socket, conn, text, ct);
+            await HandleMessageAsync(socket, conn, text, ct, generation);
         }
         return null;
     }
 
-    private async Task HandleMessageAsync(ClientWebSocket socket, ConnState conn, string text, CancellationToken ct)
+    private async Task HandleMessageAsync(ClientWebSocket socket, ConnState conn, string text, CancellationToken ct, int generation)
     {
         JsonElement root;
         try { root = JsonDocument.Parse(text).RootElement.Clone(); }
@@ -307,16 +453,24 @@ public sealed class RelayClient : IDisposable
                 _everAuthed = true;
                 conn.Authed = true;
                 _pendingClaimCode = null;
-                SetStatus(true, "Relay connected — pairing payload ka intezar hai");
+                SetStatusGen(generation, true,
+                    "Relay connected — pairing payload ka intezar hai");
+                NoteOnline(generation, resent: 0);
                 _host.SendLoginStatusToRelay();
                 break;
             }
             case "auth_ok":
                 _everAuthed = true;
                 conn.Authed = true;
-                SetStatus(true, "Relay connected — online hai");
+                SetStatusGen(generation, true,
+                    "Relay connected — online hai");
                 _host.SendLoginStatusToRelay();
-                _ = ResendUnackedAsync(socket, ct);
+                _ = Task.Run(async () =>
+                {
+                    int resent = await ResendUnackedAsync(
+                        socket, ct);
+                    NoteOnline(generation, resent);
+                }, ct);
                 break;
             case "pong":
                 break; // rabta zinda hai, lastInbound upar update ho gaya
@@ -347,7 +501,8 @@ public sealed class RelayClient : IDisposable
                         envelope = JsonDocument.Parse(hello.Value.EnvelopeJson).RootElement,
                         helloSignature = hello.Value.Signature,
                     }, ct);
-                    SetStatus(true, "Pair ho gaya — relay online hai");
+                    SetStatusGen(generation, true,
+                        "Pair ho gaya — relay online hai");
                 }
                 break;
             }
@@ -374,8 +529,12 @@ public sealed class RelayClient : IDisposable
                         try { await previous; } catch { }
                         try
                         {
+                            // Shuru hua kaam rabta tootne se
+                            // cancel nahi: mukammal karke result
+                            // mehfooz, online par dobara bhej do.
                             var resultJson = await _host.HandleEnvelopeJsonAsync(
-                                envelopeText, sourceIp: null, ct);
+                                envelopeText, sourceIp: null,
+                                CancellationToken.None);
                             if (resultJson is not null)
                             {
                                 // Ack milne tak sambhalo: rabta beech
@@ -388,11 +547,15 @@ public sealed class RelayClient : IDisposable
                                         (resultJson, DateTimeOffset.UtcNow);
                                     PruneUnacked();
                                 }
-                                await SendJsonAsync(socket, new
-                                {
-                                    type = "result",
-                                    envelope = JsonDocument.Parse(resultJson).RootElement,
-                                }, ct);
+                                var live = _socket;
+                                if (live is not null &&
+                                    live.State ==
+                                        WebSocketState.Open)
+                                    await SendJsonAsync(live, new
+                                    {
+                                        type = "result",
+                                        envelope = JsonDocument.Parse(resultJson).RootElement,
+                                    }, CancellationToken.None);
                             }
                         }
                         catch (Exception ex)
@@ -409,7 +572,7 @@ public sealed class RelayClient : IDisposable
                             Interlocked.Decrement(
                                 ref _queuedCommands);
                         }
-                    }, ct);
+                    });
                 }
                 break;
             }
@@ -422,11 +585,28 @@ public sealed class RelayClient : IDisposable
                 _pendingClaimCode = null;
                 _host.Security.AuthFailure(null,
                     $"Relay error {code}: {message}");
-                SetStatus(false, $"Relay error ({code}): {message}");
+                SetStatusGen(generation, false,
+                    $"Relay error ({code}): {message}");
                 break;
             }
             // "pong" is not expected; anything else is ignored.
         }
+    }
+
+    private void NoteOnline(int generation, int resent)
+    {
+        if (!IsCurrent(generation)) return;
+        var since = _offlineSince;
+        _offlineSince = null;
+        _attempt = 0;
+        if (since is null) return;
+        LogRelay("relay.online", true,
+            RelayReconnect.OnlineReport(
+                DateTimeOffset.UtcNow - since.Value, resent) +
+            (_offlineReason.Length > 0
+                ? $" Tootne ki wajah thi: {_offlineReason}."
+                : ""));
+        _offlineReason = "";
     }
 
     // ---- login halat (sirf status; password/hash kabhi nahi) ----
@@ -481,10 +661,11 @@ public sealed class RelayClient : IDisposable
         }
     }
 
-    private async Task ResendUnackedAsync(ClientWebSocket socket,
-        CancellationToken ct)
+    private async Task<int> ResendUnackedAsync(
+        ClientWebSocket socket, CancellationToken ct)
     {
         PruneUnacked();
+        int sent = 0;
         foreach (var kv in _unackedResults.OrderBy(kv => kv.Value.At))
         {
             try
@@ -494,9 +675,11 @@ public sealed class RelayClient : IDisposable
                     type = "result",
                     envelope = JsonDocument.Parse(kv.Value.Json).RootElement,
                 }, ct);
+                sent++;
             }
-            catch { return; } // rabta phir gaya, agli dafa phir try
+            catch { break; }
         }
+        return sent;
     }
 
     private async Task SendJsonAsync(ClientWebSocket socket, object payload,
@@ -505,54 +688,70 @@ public sealed class RelayClient : IDisposable
         var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, JsonUtil.Options));
         if (bytes.Length > EnvelopeCrypto.MaxEnvelopeBytes)
         {
-            // Never let one oversize result kill the socket: drop + log.
             _host.Security.AuthFailure(null,
                 $"Relay par {bytes.Length} bytes ka message cap se bara tha, " +
                 "socket bachane ke liye drop kar diya.");
             return;
         }
-        using var sendCts =
-            CancellationTokenSource.CreateLinkedTokenSource(ct);
-        // Bari reply (screenshot) ko size ke hisaab se waqt do:
-        // pehle har send ki 20s hadd thi, slow uplink par bari
-        // reply beech mein kat kar poora socket gira deti thi.
-        var timeoutSec = Math.Min(120,
-            20 + bytes.Length / (64 * 1024) * 2);
-        sendCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+        // Lock intezar send timeout mein nahi gina jata (v0.9.7):
+        // bari send ke peeche khara message pehle timeout par
+        // poora socket abort kar deta tha. Intezar timeout par
+        // socket nahi kaat-te, message mehfooz rehta hai.
+        var sendLock = _sendLocks.GetValue(socket,
+            _ => new SemaphoreSlim(1, 1));
         if (tryOnly)
         {
-            if (!await _sendLock.WaitAsync(0, sendCts.Token)) return;
+            if (!await sendLock.WaitAsync(0, ct)) return;
         }
-        else
+        else if (!await sendLock.WaitAsync(
+                     TimeSpan.FromSeconds(130), ct))
         {
-            await _sendLock.WaitAsync(sendCts.Token);
+            throw new TimeoutException(
+                "Relay send queue bhari hai; message mehfooz hai, " +
+                "dobara bheja jayega.");
         }
+        Interlocked.Increment(ref _sendInProgress);
         try
         {
-            // Fragment large messages into 64 KiB frames: one giant frame
-            // was dropped/flapped by the path live (screenshot result).
-            const int chunk = 64 * 1024;
-            for (int offset = 0; offset < bytes.Length; offset += chunk)
+            using var sendCts =
+                CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var timeoutSec = Math.Min(120,
+                20 + bytes.Length / (64 * 1024) * 2);
+            sendCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+            try
             {
-                int count = Math.Min(chunk, bytes.Length - offset);
-                bool last = offset + count >= bytes.Length;
-                await socket.SendAsync(
-                    new ArraySegment<byte>(bytes, offset, count),
-                    WebSocketMessageType.Text, last, sendCts.Token);
+                const int chunk = 64 * 1024;
+                for (int offset = 0; offset < bytes.Length; offset += chunk)
+                {
+                    int count = Math.Min(chunk, bytes.Length - offset);
+                    bool last = offset + count >= bytes.Length;
+                    await socket.SendAsync(
+                        new ArraySegment<byte>(bytes, offset, count),
+                        WebSocketMessageType.Text, last, sendCts.Token);
+                    Interlocked.Exchange(ref _lastOutboundTicks,
+                        DateTimeOffset.UtcNow.UtcTicks);
+                }
+                if (bytes.Length == 0)
+                    await socket.SendAsync(bytes,
+                        WebSocketMessageType.Text, true, sendCts.Token);
             }
-            if (bytes.Length == 0)
-                await socket.SendAsync(bytes, WebSocketMessageType.Text, true, sendCts.Token);
+            catch (OperationCanceledException)
+                when (!ct.IsCancellationRequested)
+            {
+                LogRelay("relay.offline", false,
+                    "Relay ko bhejna waqt par mukammal nahi hua — " +
+                    "rabta kaat kar khud dobara jur raha hai, " +
+                    "result mehfooz hai aur dobara bheja jayega.");
+                try { socket.Abort(); } catch { }
+                throw new TimeoutException(
+                    "Relay ko bhejna waqt par mukammal nahi hua.");
+            }
         }
-        catch (OperationCanceledException)
-            when (!ct.IsCancellationRequested)
+        finally
         {
-            // Send phans gaya: socket band, reconnect hoga —
-            // send-lock hamesha band nahi rahega.
-            try { socket.Abort(); } catch { }
-            throw new TimeoutException(
-                "Relay ko bhejna waqt par mukammal nahi hua.");
+            Interlocked.Decrement(ref _sendInProgress);
+            sendLock.Release();
         }
-        finally { _sendLock.Release(); }
     }
 
     private static string? Str(JsonElement root, string name) =>

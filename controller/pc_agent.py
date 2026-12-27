@@ -78,6 +78,69 @@ DEFAULT_DIRECT_PORT = 47821
 class ControllerError(Exception):
     """Usage/connection error -> exit 2.  Message must never contain secrets."""
 
+    def __init__(self, message: str = "", report: dict | None = None):
+        super().__init__(message)
+        self.report = report
+
+
+# v0.9.7 rukna-report: kaam darmiyan mein rukay to khamoshi
+# nahi — wajah, kahan ruka, kya ho gaya, kya baqi, agla step.
+_STOP_NEXT = {
+    "device_offline": ("PC Agent offline hai (PC/app band ya "
+                       "internet nahi)",
+                       "PC on karke app kholein; online hote hi "
+                       "kaam wahin se dobara hoga", True),
+    "login_required": ("app mein login nahi hai ya session "
+                       "khatam ho gaya",
+                       "PC par app mein Gmail+password se login "
+                       "karein (password chat mein kabhi nahi)",
+                       False),
+    "timeout": ("jawab waqt par nahi aaya (agent atak sakta "
+                "hai ya rabta toota)",
+                "pehle halat check karke sirf baqi hissa "
+                "dobara karein, ho gaya hissa dobara nahi",
+                False),
+    "command_expired": ("command queue mein rehte hue muddat "
+                        "khatam ho gayi, PC tak nahi pohancha",
+                        "PC/app on check karke kaam dobara "
+                        "bhejein", True),
+    "stopped": ("agent STOP mode mein hai",
+                "PC par app se Dobara ON karein, phir login",
+                False),
+}
+
+
+def stop_report(code: str, where: str, message: str = "",
+                done: str = "yeh step mukammal nahi hua",
+                remaining: str = "baqi kaam wahin se hoga "
+                                 "jahan ruka") -> dict:
+    reason, nxt, retry = _STOP_NEXT.get(code, (
+        "kaam ke darmiyan masla aa gaya",
+        "wajah dekh kar sirf baqi hissa dobara karein", False))
+    return {
+        "stopped": True, "reasonCode": code, "reason": reason,
+        "where": where, "done": done, "remaining": remaining,
+        "nextStep": nxt, "retrySafe": retry, "resumeSafe": True,
+        "message": message,
+        "report": (f"Kaam ruk gaya — wajah: {reason}. "
+                   f"Kahan: {where}. Ho gaya: {done}. "
+                   f"Baqi: {remaining}. Agla step: {nxt}"),
+    }
+
+
+# Sirf parhne walay commands: timeout par ek dobara koshish
+# mehfooz hai (PC par kuch badalta nahi).
+READ_ONLY_COMMANDS = {
+    "status.ping", "screen.screenshot", "window.list",
+    "process.list", "system.info", "system.startup",
+    "system.services", "system.events", "file.list",
+    "file.read", "file.search", "clipboard.get",
+    "security.status", "security.events", "care.status",
+    "permission.status", "health.status", "task.list",
+    "task.get", "channel.list", "connector.list",
+    "connector.catalog", "shell.progress",
+}
+
 
 class LoginRequiredError(ControllerError):
     """Not logged in in the PC app -> exit 3, nothing was sent."""
@@ -482,7 +545,7 @@ def _wait_device_online(relay: str, device_id: str, deadline: float,
         time.sleep(0.2)
 
 
-def _send_and_wait(args, config: dict, command_type: str, params: dict,
+def _send_once(args, config: dict, command_type: str, params: dict,
                    direct: tuple[str, int] | None) -> dict:
     """Build envelope, deliver via relay or direct HTTP, return result object."""
     # Login gate (chat + voice): every command except status.ping and
@@ -567,7 +630,11 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
             if now - offline_since > 25 or now + 1 >= deadline:
                 raise ControllerError(
                     "device_offline: the PC Agent is not connected. "
-                    "Check the PC is on, online, and the app is running.")
+                    "Check the PC is on, online, and the app is running.",
+                    report=stop_report(
+                        "device_offline", command_type,
+                        "25s intezar ke baad bhi agent online "
+                        "nahi hua; command PC tak nahi pohancha"))
             time.sleep(1.0)
             _wait_device_online(relay, device_id, deadline,
                                 max_wait=5.0)
@@ -580,34 +647,71 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
             # Ab pehla check foran, phir 0.1/0.2/0.4... poll
             # interval tak barhta hai.
             poll_wait = 0.0
-            while time.monotonic() < deadline:
+            saw_pending = False
+            last_poll: dict = {}
+            extended = False
+            while True:
+                if time.monotonic() >= deadline:
+                    # v0.9.7: khamosh timeout nahi. Agent online
+                    # aur command pohanch chuka ho to ek dafa
+                    # intezar barha kar resume (kaam chal raha
+                    # hai, dobara bhejna ghalat hoga); offline
+                    # ho to wajah ke saath report.
+                    if (not extended and last_poll.get("online")
+                            and last_poll.get("delivered")):
+                        extended = True
+                        deadline = time.monotonic() + min(
+                            max(10.0, args.timeout), 60.0)
+                    else:
+                        break
                 if poll_wait > 0:
                     time.sleep(poll_wait)
+                # v0.9.7 speed: poll zyada se zyada 0.3s —
+                # jawab aa chuka ho to dair na lage.
                 poll_wait = min(
-                    max(0.1, poll_wait * 2) if poll_wait else 0.1,
-                    max(0.1, args.poll_interval))
+                    max(0.05, poll_wait * 2) if poll_wait else 0.05,
+                    0.3)
                 remaining = max(1.0, deadline - time.monotonic())
                 try:
-                    # Result relay par rehta hai: bari reply kat jaye
-                    # ya rabta gir jaye to fail nahi, deadline tak
-                    # dobara poll karo (http_json Range se resume
-                    # bhi karta hai).
                     status, poll = http_json(
                         "GET", f"{relay}/devices/{device_id}/results/{relay_command_id}",
                         use_token=True, timeout=remaining + 5)
                 except ControllerError:
                     continue
                 if status == 200 and isinstance(poll, dict):
+                    last_poll = poll
                     if isinstance(poll.get("envelope"), dict):
                         result_envelope = poll["envelope"]
                         break
+                    if poll.get("status") == "pending":
+                        saw_pending = True
                     if poll.get("status") == "done":
                         raise ControllerError("relay marked result done without an envelope")
+                elif status == 404 and saw_pending:
+                    # Command queue mein muddat khatam: deadline
+                    # tak khamosh intezar bekaar, foran report.
+                    raise ControllerError(
+                        "command_expired: command PC tak nahi "
+                        "pohancha",
+                        report=stop_report(
+                            "command_expired", command_type,
+                            "agent offline raha, queue ki muddat "
+                            "khatam ho gayi"))
                 elif status not in (200, 404):
                     raise ControllerError(f"relay result poll failed (HTTP {status})")
             if result_envelope is None:
+                online = last_poll.get("online")
+                code = ("device_offline" if online is False
+                        else "timeout")
+                detail = (
+                    f"{args.timeout}s intezar ke baad jawab nahi "
+                    f"aaya; agent online={online}, command "
+                    f"pohancha={last_poll.get('delivered')}, "
+                    f"queue mein {last_poll.get('queuedMs')}ms")
                 raise ControllerError(
-                    f"timed out after {args.timeout}s waiting for the PC Agent result")
+                    f"timed out after {args.timeout}s waiting "
+                    "for the PC Agent result",
+                    report=stop_report(code, command_type, detail))
         else:
             raise ControllerError(f"relay refused command (HTTP {status})")
 
@@ -619,6 +723,39 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
         raise ControllerError(f"result envelope verification failed: {exc}")
     if result.get("id") != command_id:
         raise ControllerError("result id does not match command id")
+    return result
+
+
+def _send_and_wait(args, config: dict, command_type: str,
+                   params: dict,
+                   direct: tuple[str, int] | None) -> dict:
+    """v0.9.7: sirf parhne wala kaam timeout/offline par ek
+    dafa khud dobara (mehfooz hai, PC par kuch badalta nahi);
+    badalne wala kaam andha dobara kabhi nahi — report milegi.
+    Login khatam niklay to cache saaf."""
+    try:
+        result = _send_once(args, config, command_type,
+                            params, direct)
+    except ControllerError as exc:
+        code = (exc.report or {}).get("reasonCode")
+        if (command_type in READ_ONLY_COMMANDS
+                and code in ("timeout", "device_offline",
+                             "command_expired")):
+            _LOGIN_CACHE.clear()
+            return _send_once(args, config, command_type,
+                              params, direct)
+        raise
+    if (not result.get("ok")
+            and (result.get("error") or {}).get("code")
+            in ("login_required", "login_fresh_required",
+                "stopped")):
+        _LOGIN_CACHE.clear()
+    if (not result.get("ok")
+            and command_type in READ_ONLY_COMMANDS
+            and (result.get("error") or {}).get("code")
+            in ("timeout", "rate_limited")):
+        return _send_once(args, config, command_type,
+                          params, direct)
     return result
 
 
@@ -710,6 +847,17 @@ def _emit_result(args, result: dict, command_type: str | None = None) -> int:
         data["screenshotBytes"] = len(image_bytes)
         result = dict(result)
         result["data"] = data
+    if not result.get("ok") and not result.get("report"):
+        err = result.get("error") or {}
+        data = result.get("data") if isinstance(
+            result.get("data"), dict) else {}
+        done = (f"{data['completed']}/{data['total']} ho gaya"
+                if "completed" in data and "total" in data
+                else "yeh step mukammal nahi hua")
+        result = dict(result, report=stop_report(
+            err.get("code") or "internal",
+            command_type or "kaam", err.get("message") or "",
+            done=done))
     _print_json(result)
     return EXIT_OK if result.get("ok") else EXIT_COMMAND_ERROR
 
@@ -778,6 +926,12 @@ def cmd_gui_batch(args) -> int:
 
 def cmd_send(args, direct: tuple[str, int] | None = None) -> int:
     params = _parse_params(args.params)
+    # v0.9.7 speed: screenshot default fast (chhoti tez
+    # tasveer); full/maxWidth khud dein to wahi chalega.
+    if (args.type == "screen.screenshot"
+            and not any(k in params for k in
+                        ("fast", "full", "maxWidth", "quality"))):
+        params["fast"] = True
     refusal = _policy_gate(args.task, args.type, params,
                            origin=getattr(args, "origin", "chat"))
     if refusal is not None:
@@ -944,14 +1098,29 @@ def _fetch_login(args, config: dict,
     return login, response
 
 
+_LOGIN_CACHE: dict = {}
+
+
 def _require_login(args, config: dict,
                    direct: tuple[str, int] | None) -> bool:
     """Login lazmi; jawab mein online halat ho to woh bhi
-    wapas karo taake alag online check na karna pare."""
+    wapas karo taake alag online check na karna pare.
+    v0.9.7 speed: 15s ke andar dobara command ho to login
+    round-trip nahi (agent khud login gate enforce karta hai,
+    yah sirf controller ki pehle-check hai)."""
+    key = (config.get("deviceId"),
+           config.get("relayUrl"), direct)
+    cached = _LOGIN_CACHE.get(key)
+    if cached and time.monotonic() - cached[0] < 15.0:
+        return cached[1]
     login, response = _fetch_login(args, config, direct)
     if not login["loggedIn"]:
+        _LOGIN_CACHE.pop(key, None)
         raise LoginRequiredError(login)
-    return isinstance(response, dict) and response.get("online") is True
+    online = isinstance(response, dict) and \
+        response.get("online") is True
+    _LOGIN_CACHE[key] = (time.monotonic(), online)
+    return online
 
 
 def cmd_login_status(args) -> int:
@@ -1717,11 +1886,18 @@ def main(argv: list[str] | None = None) -> int:
             "login": exc.login,
             "message": "Login nahi hai, is liye kaam nahi bheja. " +
                        LOGIN_GUIDANCE_ROMAN_URDU,
+            "report": stop_report(
+                "login_required", "kaam shuru honay se pehle",
+                "command PC tak bheja hi nahi gaya",
+                done="kuch nahi hua",
+                remaining="poora kaam baqi hai"),
         })
         return EXIT_POLICY
     except ControllerError as exc:
         _print_json({"ok": False, "error": {"code": "controller_error",
-                                            "message": str(exc)}})
+                                            "message": str(exc)},
+                     "report": exc.report or stop_report(
+                         "internal", "kaam ke darmiyan", str(exc))})
         return EXIT_USAGE
     except crypto.EnvelopeError as exc:
         _print_json({"ok": False, "error": {"code": "crypto_error",

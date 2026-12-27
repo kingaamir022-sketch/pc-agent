@@ -13,7 +13,12 @@ test('command flows to socket; result resolves waiter and is pollable', async ()
   const { commandId } = core.postCommand(DEVICE_ID, envelope);
   assert.equal(commandId, 'cmd-1');
   assert.deepEqual(socket.lastOfType('command'), { type: 'command', envelope });
-  assert.deepEqual(core.getResult(DEVICE_ID, 'cmd-1'), { status: 'pending', commandId: 'cmd-1' });
+  const pending = core.getResult(DEVICE_ID, 'cmd-1');
+  assert.equal(pending.status, 'pending');
+  // v0.9.7 rukna-report: wajah ke fields lazmi.
+  assert.equal(pending.online, true);
+  assert.equal(pending.delivered, true);
+  assert.equal(typeof pending.queuedMs, 'number');
 
   const wait = core.waitForResult(DEVICE_ID, 'cmd-1', 5000);
   const result = resultEnvelope('cmd-1');

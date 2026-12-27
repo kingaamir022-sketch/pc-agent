@@ -118,7 +118,10 @@ test('full HTTP flow: claim via core, payload, command 202, result poll, delete'
   assert.equal(socket.lastOfType('command').envelope.id, 'cmd-1');
 
   res = await relay.fetch(req(`/devices/${DEVICE_ID}/results/cmd-1`));
-  assert.deepEqual(await res.json(), { status: 'pending', commandId: 'cmd-1' });
+  const pendingBody = await res.json();
+  assert.equal(pendingBody.status, 'pending');
+  assert.equal(pendingBody.commandId, 'cmd-1');
+  assert.equal(typeof pendingBody.online, 'boolean');
 
   relay.core.handleDeviceMessage(DEVICE_ID,
     JSON.stringify({ type: 'result', envelope: resultEnvelope('cmd-1') }));

@@ -198,6 +198,29 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.9.7 — rukay to report + speed
+
+- Kaam darmiyan mein rukay (agent offline, login khatam, app
+  band, command fail/timeout, GUI atakna) to khamoshi nahi:
+  saaf report milti hai — wajah, kahan ruka, kya ho gaya,
+  kya baqi, agla step.
+- Agent online ho aur kaam chal raha ho to intezar barha kar
+  wahi kaam mukammal hota hai; sirf parhne wala kaam timeout
+  par ek dafa khud dobara hota hai. Badalne wala kaam andha
+  dobara kabhi nahi — pehle verify, phir sirf baqi hissa.
+- Speed: jawab check tez (poll 0.3s), login check 15s cache,
+  screenshot default fast, batch istemal.
+- Relay offline atke nahi: bari result bhejte waqt rabta khud
+  nahi kaatta, toote to 250ms se khud dobara jurta hai, sleep/
+  network wapas anay par foran koshish. **5 second lock:**
+  kaam ke darmiyan offline ho to 5s ke andar khud online
+  (internet theek ho; ping 500ms, khamoshi 1.5s, backoff
+  100-250ms, connect 1.5s + auth 1s; simulation test se
+  sabit, sab se bura hisaab 4750ms). Online
+  hote hi kaam wahi se jaari. Offline/online report
+  Activity Log mein — kab toota, kab jura, kaam wahi se jaari,
+  mukammal steps dobara nahi.
+
 ### v0.9.6 — gol logo + speed
 
 - Logo ke peeche safed background khatam: floating button par

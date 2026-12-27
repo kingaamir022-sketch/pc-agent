@@ -72,6 +72,9 @@ public sealed class ResultObj
     [JsonPropertyName("data")] public JsonNode? Data { get; set; }
     [JsonPropertyName("error")] public ErrorObj? Error { get; set; }
     [JsonPropertyName("durationMs")] public long DurationMs { get; set; }
+    /// <summary>v0.9.7: failure par rukna-report (wajah/kahan/
+    /// ho gaya/baqi/agla step). Kamyabi par null.</summary>
+    [JsonPropertyName("report")] public JsonNode? Report { get; set; }
 
     public static ResultObj Success(string id, object? data, long durationMs = 0) => new()
     { Id = id, Ok = true, Data = JsonUtil.ToNode(data), Error = null, DurationMs = durationMs };

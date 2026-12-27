@@ -255,6 +255,22 @@ public sealed class CommandDispatcher
         }
         sw.Stop();
         result.DurationMs = sw.ElapsedMilliseconds;
+        if (!result.Ok && result.Report is null &&
+            result.Error is not null)
+        {
+            // v0.9.7 rukna-report har failure ke saath: wajah,
+            // kahan ruka, kya ho gaya, kya baqi, agla step.
+            int? completed = null, total = null, failed = null;
+            if (result.Data is System.Text.Json.Nodes.JsonObject d)
+            {
+                completed = d["completed"]?.GetValue<int?>();
+                total = d["total"]?.GetValue<int?>();
+                failed = d["failedIndex"]?.GetValue<int?>();
+            }
+            result.Report = JsonUtil.ToNode(StopReport.Build(
+                result.Error.Code, type, result.Error.Message,
+                completed, total, failed));
+        }
         _opt.Log?.Append(id, type, result.Ok, result.Error?.Code,
             result.DurationMs, category,
             CommandOrigins.Name(CommandOrigins.Parse(command?.Origin)),
@@ -2464,6 +2480,20 @@ public sealed class CommandDispatcher
             catch (AgentException ex)
             {
                 return Partial(i, ex.Code, ex.Message);
+            }
+            catch (OperationCanceledException)
+            {
+                return Partial(i, ErrorCodes.Timeout,
+                    $"action {i + 1} ({name}) waqt par mukammal " +
+                    "nahi hua; GUI atak sakta hai, step uncertain hai");
+            }
+            catch (Exception ex)
+            {
+                // v0.9.7: koi bhi masla ho, aadha batch report
+                // ke saath rukay — khamoshi/poora fail nahi.
+                return Partial(i, ErrorCodes.OsError,
+                    $"action {i + 1} ({name}) par masla: " +
+                    ex.Message);
             }
             if (!string.IsNullOrWhiteSpace(commentReplyText))
                 _opt.CommentGuard.Record(commentReplyText);

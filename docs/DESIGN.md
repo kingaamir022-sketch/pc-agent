@@ -832,3 +832,34 @@ voice+clips CapCut mein set.
   result FAIL + completed/total/results data saath (pehle
   ok=true ke andar data.ok=false tha). Bound task step
   complete nahi hota, uncertain rehta hai.
+
+
+## v0.9.7 rukna-report + speed (user: darmiyan mein ruk jata hai)
+
+- Har failure ke saath `report`: wajah (Roman Urdu), kahan
+  ruka, kya ho gaya, kya baqi, agla step, retry/resume
+  mehfooz hai ya nahi. Agent (Core StopReport), controller
+  (offline/login/timeout/expired) aur relay (pending par
+  online/delivered/queuedMs) teeno wajah dete hain.
+- Online + delivered ho to controller intezar ek dafa barha
+  kar resume karta hai; queue muddat khatam ho to foran
+  report, khamosh intezar nahi. Read-only command timeout
+  par ek mehfooz dobara koshish; badalne wala kabhi andha
+  dobara nahi.
+- Speed: poll cap 0.3s, login cache 15s (agent gate asal
+  hai), screenshot default fast.
+- Relay reconnect: bari send ke doran heartbeat khamoshi par
+  socket nahi kaatta (outbound progress = zinda), send-lock
+  intezar timeout se alag, purani connection nayi online halat
+  nahi bigaadti (generation guard), supervisor loop dobara
+  shuru karta hai, sleep/network wake par foran koshish.
+  Relay stale hadd 25s -> 60s, auth hadd 30 -> 180/min
+  (redeploy lazmi). 5s offline lock (user ne 10 se kam kiya):
+  ping 500ms, khamoshi 1.5s, backoff 100-250ms, replaced
+  250ms, connect 1.5s + auth 1s, per-socket send lock taake
+  purani bari send nayi auth na roke; simulation sabit, sab
+  se bura hisaab 4750ms.
+  Shuru hua
+  command rabta tootne se cancel nahi; result mehfooz,
+  reconnect par dobara. Offline/online report Activity Log +
+  security log mein.

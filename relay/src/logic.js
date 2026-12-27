@@ -39,9 +39,15 @@ export const LIMITS = Object.freeze({
   // par pohanch jata hai. Envelope ki replay hadd 120s hai, is liye
   // queue us se chhoti rakhi hai.
   offlineQueueMs: 60 * 1000,
-  // App har 5s ping bhejti hai; itni der koi message na aye to
+  // App har 500ms ping bhejti hai; itni der koi message na aye to
   // socket mara hua (half-open) samjho, online mat dikhao.
-  socketStaleMs: 25 * 1000,
+  // v0.9.7: 25s bohat kam tha — bari result (screenshot) bhejte
+  // waqt ping queue mein rukta hai aur mukammal message anay
+  // tak lastSeen purana rehta hai; controller check usi waqt
+  // socket ko stale keh kar kaat deta tha aur app offline
+  // atki lagti thi. 60s bari send ko waqt deta hai; asal mara
+  // rabta app khud 1.5s khamoshi par kaat kar dobara jurti hai.
+  socketStaleMs: 60 * 1000,
   // Housekeeping: pairing records are kept a while after they finish so the
   // controller can still poll their final status, then pruned.
   pairingRecordRetentionMs: 24 * 60 * 60 * 1000,
@@ -49,7 +55,9 @@ export const LIMITS = Object.freeze({
   rateWindowMs: 60 * 1000,
   pairingCreatePerMinute: 10,
   claimAttemptsPerMinute: 10,
-  authAttemptsPerMinute: 30,
+  // 180: tez reconnect (5s offline lock) par sahi auth bhi
+  // ginna jata hai; 30 par flap mein app minute bhar ruk jati thi.
+  authAttemptsPerMinute: 180,
   commandsPerMinutePerDevice: 60, // zero-cost: free-tier guardrail
 });
 
@@ -603,7 +611,7 @@ export class RelayCore {
       return null;
     }
     // Half-open socket: kagaz par open, asal mein mara hua (NAT/DO
-    // restart/sleep). App har 5s ping bhejti hai, is liye 25s khamoshi
+    // restart/sleep). App har 500ms ping bhejti hai, is liye 60s khamoshi
     // ka matlab rabta khatam — online dikhana jhoot hoga aur command
     // khala mein chala jayega. Band karke offline mano; command
     // queue mein rahega aur reconnect par pohanch jayega.
@@ -708,7 +716,20 @@ export class RelayCore {
     }
     const done = this.results[deviceId]?.[commandId];
     if (done) return { status: 'done', commandId, envelope: done.envelope };
-    if (this.pending[deviceId]?.[commandId]) return { status: 'pending', commandId };
+    const pending = this.pending[deviceId]?.[commandId];
+    if (pending) {
+      // v0.9.7 rukna-report: controller ko wajah mile — device
+      // online hai ya nahi, command pohancha ya queue mein hai,
+      // kitni der se ruka hai. Khamosh timeout nahi.
+      const device = this.devices[deviceId];
+      return {
+        status: 'pending', commandId,
+        online: !!this.#liveSocket(deviceId),
+        delivered: !!pending.delivered,
+        queuedMs: Math.max(0, this.now() - pending.createdAt),
+        lastSeenAt: device?.lastSeenAt ?? null,
+      };
+    }
     throw new RelayError(404, 'result_not_found', 'No pending or retained result with this command id (results are kept 10 minutes).');
   }
 
