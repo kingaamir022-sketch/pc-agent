@@ -198,6 +198,18 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.10.1 — health dialog kaam beech nahi
+
+- Windows critical errors (24 ghante mein 5 par khabar,
+  10 par serious) par PC band nahi hota, safe-repair +
+  khabar hoti hai — yeh extreme danger nahi hai.
+- Aisi khabar par app window zabardasti samne nahi aati
+  aur "Abhi band karo" button sirf asal extreme danger
+  par dikhta hai, taake kaam beech dialog na khule.
+- Band sirf extreme danger par: active malware/intrusion,
+  CPU 100°C+, battery khatam charger baghair, hamlay ke
+  saath protection band, ya 20+ ghair-majaz koshishen.
+
 ### v0.10.0 — offline asal jad fix
 
 - Bari screenshot/result ke peeche pong rukne par app zinda

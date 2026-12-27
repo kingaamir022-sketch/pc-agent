@@ -222,7 +222,11 @@ public sealed record HealthAlert(
     string? NextAlertAtUtc,
     string? CountdownEndsAtUtc,
     long SecondsUntilShutdown,
-    IReadOnlyList<string> ResponseOptions)
+    IReadOnlyList<string> ResponseOptions,
+    // v0.10.1: true sirf asal extreme-danger shutdown flow par.
+    // Critical errors jaisi ghair-extreme khabar par false — app
+    // window samne la kar kaam beech focus nahi cheenegi.
+    bool ShutdownFlow = false)
 {
     public object Structured() => new
     {
@@ -242,6 +246,7 @@ public sealed record HealthAlert(
         nextAlertAtUtc = NextAlertAtUtc,
         countdownEndsAtUtc = CountdownEndsAtUtc,
         secondsUntilShutdown = SecondsUntilShutdown,
+        shutdownFlow = ShutdownFlow,
         responseOptions = ResponseOptions,
     };
 }
@@ -1280,7 +1285,9 @@ public sealed class HealthMonitor
         var lines = new List<string>
         {
             boot ? "⚠️ PC Agent Health Alert (PC on honay par)"
-                 : $"⚠️ PC Agent Health Alert {alertNumber}/{TotalAlerts}",
+                 : alertOnly
+                     ? "ℹ️ PC Agent Health Khabar — PC band nahi hoga"
+                     : $"⚠️ PC Agent Health Alert {alertNumber}/{TotalAlerts}",
             "Masla: " + string.Join("; ",
                 findings.Select(f => f.RomanUrduDetail)),
             $"Severity: {severity}",
@@ -1314,7 +1321,8 @@ public sealed class HealthMonitor
             string.Join("\n", lines),
             now.ToString("o"), PktTime.Format(now),
             _nextAlertAt?.ToString("o"), _countdownEndsAt?.ToString("o"),
-            secondsLeft, ResponseOptions);
+            secondsLeft, ResponseOptions,
+            ShutdownFlow: !alertOnly);
     }
 
     private async Task DeliverAlertAsync(HealthAlert alert, CancellationToken ct)

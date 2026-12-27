@@ -142,6 +142,7 @@ public sealed class MainForm : Form
     private readonly WrapLabel _connectorPageStatus = new("", 11f,
         bold: true);
     private readonly WrapLabel _healthLabel = new("", 11f);
+    private RoundedButton? _healthShutdownNow;
     private readonly ToggleSwitch _healthAutoShutdown = new();
     private readonly NumericUpDown _healthInterval = new();
     private readonly NumericUpDown _healthCountdown = new();
@@ -421,11 +422,25 @@ public sealed class MainForm : Form
 
         _host.Health.AlertRaised += alert => SafeBeginInvoke(() =>
         {
-            System.Media.SystemSounds.Exclamation.Play();
-            ShowWindow();
-            ShowSection("health");
-            _tray?.ShowBalloonTip(15000, "PC Agent Health Alert",
-                alert.RomanUrduText, ToolTipIcon.Warning);
+            // v0.10.1 (kaam beech dialog): sirf asal extreme-danger
+            // shutdown flow window samne laye. Critical errors jaisi
+            // ghair-extreme khabar par sirf tray khabar — kaam beech
+            // focus nahi cheenna, warna kaam ke click Health page ke
+            // band walay button par par kar dialog khol sakte hain.
+            if (alert.ShutdownFlow)
+            {
+                System.Media.SystemSounds.Exclamation.Play();
+                ShowWindow();
+                ShowSection("health");
+            }
+            _tray?.ShowBalloonTip(15000,
+                alert.ShutdownFlow
+                    ? "PC Agent Health Alert"
+                    : "PC Agent Health Khabar — PC band nahi hoga",
+                alert.RomanUrduText,
+                alert.ShutdownFlow
+                    ? ToolTipIcon.Warning : ToolTipIcon.Info);
+            RequestRefreshUi();
         });
         // Event refresh jama (coalesce): relay/health/security ke
         // lagataar event har dafa poora refresh na chalayen.
@@ -3638,6 +3653,11 @@ public sealed class MainForm : Form
         Row(card, ButtonRow(watching, dont));
         var now = Primary("Abhi band karo (checkpoint karke)",
             variant: "danger", icon: "power");
+        _healthShutdownNow = now;
+        // v0.10.1: band wala button sirf asal extreme-danger
+        // shutdown pending ho tab dikhe; warna chhupa rahe taake
+        // kaam beech ghalti se click ho kar dialog na khule.
+        now.Visible = _host.Health.State is "alerting" or "countdown";
         now.Click += async (_, _) =>
         {
             if (MessageBox.Show(this, 
@@ -6133,6 +6153,9 @@ public sealed class MainForm : Form
         else if (page == "health")
         {
             SetWrap(_healthLabel, _host.Health.SummaryText());
+            if (_healthShutdownNow is not null)
+                _healthShutdownNow.Visible =
+                    _host.Health.State is "alerting" or "countdown";
             RefreshTiles();
         }
         else if (page == "khyal")

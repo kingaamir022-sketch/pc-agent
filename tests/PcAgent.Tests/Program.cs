@@ -6496,6 +6496,50 @@ TestAsync("update download v0.9.8: DNS retry, resume, verify, report", async () 
 });
 
 
+// ---------- v0.10.1 health dialog kaam beech ----------
+TestAsync("health dialog v0.10.1: critical errors band nahi, window nahi cheenegi", async () =>
+{
+    // Gintee hadd: 5 warning, 10 serious, kabhi emergency nahi.
+    foreach (var (count, severity) in new[]
+        { (5, "warning"), (10, "serious"), (50, "serious") })
+    {
+        var f = HealthEvaluator.Evaluate(
+            new HealthSignalSnapshot(CriticalEventCountRecent: count),
+            new AgentSettings());
+        Assert(f.Any(x => x.Code == "critical_events" &&
+            x.Severity == severity && !x.Emergency &&
+            !x.ShutdownEligible), $"critical {count} {severity}");
+    }
+    var h = new HealthHarness(TempDir("health-dialog-v0101"));
+    h.Snapshot = new HealthSignalSnapshot(CriticalEventCountRecent: 25);
+    await h.Monitor.CheckOnceAsync();
+    AssertEq("normal", h.Monitor.State);
+    AssertEq(0, h.Shutdowns);
+    AssertEq(1, h.Alerts.Count);
+    Assert(!h.Alerts[0].ShutdownFlow, "ghair-extreme shutdown flow nahi");
+    Assert(h.Alerts[0].RomanUrduText.Contains("PC band nahi hoga"),
+        h.Alerts[0].RomanUrduText);
+    Assert(!h.Alerts[0].RomanUrduText.Contains("Alert 1/3"),
+        "1/3 wala dar nahi: " + h.Alerts[0].RomanUrduText);
+    // Asal extreme par hi shutdown flow true.
+    var h2 = new HealthHarness(TempDir("health-dialog-extreme"));
+    h2.Snapshot = new HealthSignalSnapshot(CpuTempC: 105);
+    await h2.Monitor.CheckOnceAsync();
+    Assert(h2.Alerts[0].ShutdownFlow, "extreme par flow");
+    // Source pin: window sirf ShutdownFlow par, band button chhupa.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var main = File.ReadAllText(Path.Combine(dir!.FullName,
+        "src", "PcAgent.App", "MainForm.cs"));
+    Assert(main.Contains("if (alert.ShutdownFlow)") &&
+           main.Contains("_healthShutdownNow.Visible") &&
+           main.Contains("alerting\" or \"countdown\""),
+        "window/button sirf extreme par");
+});
+
+
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)
 {

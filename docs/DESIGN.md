@@ -910,3 +910,18 @@ voice+clips CapCut mein set.
   cached result (kaam dobara nahi), relay delivered pending
   redeliver + offline queue 60->100s, controller online-wait
   15->2s. Simulation worst 4750ms <= 5s lock.
+
+## v0.10.1 health dialog kaam beech (critical errors alert)
+
+- Wajah: critical_events kabhi shutdown-eligible nahi tha
+  (5 warning, 10 serious, Level 1/2 System+Application 24h,
+  cap 50), lekin AlertRaised har alert par ShowWindow +
+  Health page khol deta tha; kaam ke click band walay button
+  par par kar "Kaam checkpoint karke PC abhi band kar dein?"
+  dialog khul sakta tha (do dafa hua). Dialog sirf us button
+  se aata hai, aur shutdown_now bhi sirf alerting/countdown
+  mein asar karta hai — phir bhi rukawat + dar ghalat tha.
+- Fix: HealthAlert.ShutdownFlow sirf asal extreme flow par;
+  ghair-extreme par sirf tray khabar "PC band nahi hoga",
+  window/focus nahi cheenna, header Alert 1/3 nahi; band
+  button sirf alerting/countdown mein visible.
