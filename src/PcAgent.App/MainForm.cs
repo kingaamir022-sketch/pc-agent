@@ -451,6 +451,14 @@ public sealed class MainForm : Form
         _refreshTimer.Tick += (_, _) =>
             _host.StartupGuard.TryRun(() =>
             {
+                // v0.9.6 speed: window tray mein chhupi ho to
+                // poora RefreshUi bekaar UI kaam tha; sirf
+                // floating halat taza rakho.
+                if (!Visible)
+                {
+                    try { _floating?.RefreshState(); } catch { }
+                    return;
+                }
                 // Switch ke dauran ruka refresh yahan poora ho
                 // jaye agar deferred post kisi wajah se na chala.
                 if (_refreshPending && !_switching)
@@ -764,7 +772,7 @@ public sealed class MainForm : Form
             Size = new Size(36, 36),
             Location = new Point(
                 (UiLayout.RailWidth - 36) / 2, 14),
-            BackColor = Theme.ContentBg,
+            BackColor = Color.Transparent,
             Cursor = Cursors.Hand,
         };
         _toolTip.SetToolTip(logo, "PC Agent — Home");
@@ -925,7 +933,7 @@ public sealed class MainForm : Form
                 UiLayout.RightAvatarSize),
             Anchor = AnchorStyles.Top,
             Margin = new Padding(0, 4, 0, 8),
-            BackColor = Theme.ContentBg,
+            BackColor = Color.Transparent,
             Cursor = Cursors.Hand,
         };
         _toolTip.SetToolTip(avatar, "Settings");
@@ -2076,11 +2084,15 @@ public sealed class MainForm : Form
             // v0.9.4: layout pehle mukammal, phir poora page
             // invalidate — purana ghost/overlap nahi rehta.
             shown.PerformLayout();
+            // v0.9.6 speed: pehle teen synchronous Refresh()
+            // har click par poora page+header+sidebar dobara
+            // paint karte thay — click jawab sust tha. Ab sirf
+            // invalidate; WinForms ek hi paint mein sab dikhata
+            // hai, ghost bhi nahi rehta (poora invalidate hai).
             shown.Invalidate(true);
             _sectionHost.Invalidate(true);
-            _sectionHost.Refresh();
-            _header.Refresh();
-            _sidebar.Refresh();
+            _header.Invalidate(true);
+            _sidebar.Invalidate(true);
         }
         finally { _switching = false; }
         if (_pendingSection is { } next && next != _currentSection)

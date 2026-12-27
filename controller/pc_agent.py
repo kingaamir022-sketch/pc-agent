@@ -258,7 +258,7 @@ def http_json(method: str, url: str, body: dict | None = None, *,
                 # command); caller result poll karke le leta hai.
                 break
         if attempt + 1 < attempts:
-            time.sleep(min(0.5 * (attempt + 1), 3.0))
+            time.sleep(min(0.2 * (attempt + 1), 1.0))
     # Deliberately do not include headers/token in the message.
     raise ControllerError(f"connection error talking to {url}: {last_exc}")
 
@@ -479,7 +479,7 @@ def _wait_device_online(relay: str, device_id: str, deadline: float,
                 return False  # device hi nahi, intezar bekaar
         if time.monotonic() >= wait_until:
             return False
-        time.sleep(0.5)
+        time.sleep(0.2)
 
 
 def _send_and_wait(args, config: dict, command_type: str, params: dict,
@@ -491,9 +491,13 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
     # so Muse can still check the PC/app state while logged out; the
     # agent enforces the same exemption (care.check/report/folderReport/
     # backupRun still need login, backupRun fresh login + approval).
+    known_online = False
     if command_type not in ("status.ping", "care.status",
                             "permission.status"):
-        _require_login(args, config, direct)
+        # v0.9.6 speed: login jawab mein online halat bhi aati
+        # hai — online ho to alag /devices check ka ek aur
+        # round-trip har command par bekaar dair tha.
+        known_online = _require_login(args, config, direct)
     shared_secret = crypto.b64d(config["sharedSecret"])
     device_id = config["deviceId"]
     command_id = str(uuid.uuid4())
@@ -528,7 +532,8 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
         # khala mein na jaye), phir bhejo. Relay khud bhi offline
         # command 60s queue rakhta hai aur reconnect par pohanchata
         # hai, is liye 202 queued par result poll hota rehta hai.
-        _wait_device_online(relay, device_id, deadline)
+        if not known_online:
+            _wait_device_online(relay, device_id, deadline)
         status, response = None, None
         offline_since = None
         while True:
@@ -570,8 +575,17 @@ def _send_and_wait(args, config: dict, command_type: str, params: dict,
             result_envelope = response["envelope"]
         elif status in (200, 201, 202) and isinstance(response, dict):
             relay_command_id = response.get("commandId") or command_id
+            # v0.9.6 speed: pehle 1s so kar phir result poochte
+            # thay — har queued command par kam az kam 1s dair.
+            # Ab pehla check foran, phir 0.1/0.2/0.4... poll
+            # interval tak barhta hai.
+            poll_wait = 0.0
             while time.monotonic() < deadline:
-                time.sleep(args.poll_interval)
+                if poll_wait > 0:
+                    time.sleep(poll_wait)
+                poll_wait = min(
+                    max(0.1, poll_wait * 2) if poll_wait else 0.1,
+                    max(0.1, args.poll_interval))
                 remaining = max(1.0, deadline - time.monotonic())
                 try:
                     # Result relay par rehta hai: bari reply kat jaye
@@ -931,10 +945,13 @@ def _fetch_login(args, config: dict,
 
 
 def _require_login(args, config: dict,
-                   direct: tuple[str, int] | None) -> None:
-    login, _ = _fetch_login(args, config, direct)
+                   direct: tuple[str, int] | None) -> bool:
+    """Login lazmi; jawab mein online halat ho to woh bhi
+    wapas karo taake alag online check na karna pare."""
+    login, response = _fetch_login(args, config, direct)
     if not login["loggedIn"]:
         raise LoginRequiredError(login)
+    return isinstance(response, dict) and response.get("online") is True
 
 
 def cmd_login_status(args) -> int:

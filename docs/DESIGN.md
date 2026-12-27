@@ -803,3 +803,32 @@ voice+clips CapCut mein set.
 - Logo: background box khatam, pura gol circle (bahar
   transparent), app/tray/floating/taskbar sab jagah gol saaf;
   Assets PNG/ICO bhi gol transparent dobara banaye.
+
+## v0.9.6 gol logo + speed (user screenshot + speed shikayat)
+
+- Wajah sabit: floating button par safed gol satah (CardBg
+  face) + 10px inset mein chhota logo tha, is liye neeli
+  circle poori gol nazar nahi aati thi; binary assets mein
+  glow seedha draw honay se alpha 34-40 reh gayi thi, peeche
+  safed jhalakta tha. Fix: floating par logo poori gol jagah
+  (0,0,size,size), koi safed satah/kinara nahi, form peeche
+  gehra rang (safed jhalak nahi), status nishan circle ke
+  andar bina safed kinare; rail/avatar/panel PictureBox
+  transparent; Logo.cs circle rect aadha pixel inset har
+  taraf barabar (pehle dayein/neeche 1px khali, kata lagta
+  tha). Assets `docs/make-logo-assets.py` se dobara: konay
+  alpha 0, beech alpha 255, mid-alpha sirf kinara.
+- Speed wajah + fix: page switch par teen synchronous
+  Refresh() (ab sirf invalidate, ek paint); prebuild
+  2500+350/page (~7s, ab 900+150, ~3s); deferred refresh
+  120→40ms; chhupi window par har 3s poora RefreshUi (ab
+  sirf floating halat); controller har command par login +
+  alag /devices online check + result se pehle 1s poll
+  intezar (ab login jawab ka online istemal, result pehla
+  check foran phir adaptive poll); screenshot
+  HighQualityBicubic + codec lookup har dafa (ab Bilinear +
+  cached codec).
+- Har kaam complete: gui.batch beech mein rukay to outer
+  result FAIL + completed/total/results data saath (pehle
+  ok=true ke andar data.ok=false tha). Bound task step
+  complete nahi hota, uncertain rehta hai.

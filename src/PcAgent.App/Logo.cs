@@ -5,7 +5,7 @@ namespace PcAgent.App;
 
 /// <summary>
 /// Original PC Agent logo (v0.3.0, user ne logo-option-4 chuna),
-/// vector drawing in code (koi copyrighted art nahi): v0.9.5
+/// vector drawing in code (koi copyrighted art nahi): v0.9.6
 /// user order — background box khatam, pura gol circle (bahar
 /// transparent, safed/kala box nahi), andar chamakta glass AI
 /// orb (cyan se banafshi gradient, safed core), gird do orbit
@@ -44,10 +44,12 @@ internal static class Logo
         float u = size / 1024f;
         float S(float v) => v * u;
 
-        // Pura gol circle background (v0.9.5): bahar transparent,
-        // koi safed/kala box nahi — tray/taskbar/floating sab
-        // jagah gol saaf nazar aata hai.
-        var rect = new RectangleF(0, 0, size - 1, size - 1);
+        // Pura gol circle (v0.9.6 user screenshot): bahar
+        // transparent, koi safed/kala box nahi. Aadha pixel
+        // inset har taraf barabar — pehle rect (0,0,size-1)
+        // se dayein/neeche 1px khali reh kar circle kata aur
+        // off-center lagta tha.
+        var rect = new RectangleF(0.5f, 0.5f, size - 1, size - 1);
         using (var path = new GraphicsPath())
         using (var grad = new LinearGradientBrush(rect,
                    Color.FromArgb(30, 27, 75), Color.FromArgb(5, 8, 30),

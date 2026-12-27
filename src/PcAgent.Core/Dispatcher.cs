@@ -228,7 +228,10 @@ public sealed class CommandDispatcher
         }
         catch (AgentException ex)
         {
-            result = ResultObj.Failure(id, ex.Code, ex.Message);
+            result = ex.ResultData is null
+                ? ResultObj.Failure(id, ex.Code, ex.Message)
+                : ResultObj.FailureWithData(id, ex.Code,
+                    ex.Message, ex.ResultData);
         }
         catch (FileNotFoundException ex)
         {
@@ -2301,15 +2304,24 @@ public sealed class CommandDispatcher
         string? boundTaskTitle = OptString(p, "taskId") is { } tid
             ? _opt.Tasks.Get(tid)?.Title : null;
 
-        object Partial(int failedIndex, string code, string message) => new
-        {
-            ok = false,
-            completed = results.Count,
-            total = actions.Count,
-            failedIndex,
-            error = new { code, message },
-            results,
-        };
+        // v0.9.6 har kaam complete: batch beech mein rukay to
+        // outer result bhi FAIL ho (pehle ok=true ke andar
+        // data.ok=false tha, aadha kaam kamyab lagta tha).
+        // completed/total + results phir bhi milte hain taake
+        // wahi se aage kaam ho, dobara shuru na karna pare.
+        object Partial(int failedIndex, string code, string message) =>
+            throw new AgentException(code, message)
+            {
+                ResultData = new
+                {
+                    ok = false,
+                    completed = results.Count,
+                    total = actions.Count,
+                    failedIndex,
+                    error = new { code, message },
+                    results,
+                },
+            };
 
         for (int i = 0; i < actions.Count; i++)
         {

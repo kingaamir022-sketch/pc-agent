@@ -82,6 +82,17 @@ public sealed class ResultObj
         Error = new ErrorObj { Code = code, Message = message },
         DurationMs = durationMs,
     };
+
+    /// <summary>Failure ke saath aadha kaam ka data bhi (v0.9.6:
+    /// gui.batch beech mein rukay to completed/total + har
+    /// action ka result mile, lekin outer ok FALSE ho — aadha
+    /// kaam mukammal kabhi na lage).</summary>
+    public static ResultObj FailureWithData(string id, string code,
+        string message, object? data) => new()
+    {
+        Id = id, Ok = false, Data = JsonUtil.ToNode(data),
+        Error = new ErrorObj { Code = code, Message = message },
+    };
 }
 
 /// <summary>Error codes from PROTOCOL.md section 3.</summary>
@@ -120,6 +131,8 @@ public static class ErrorCodes
 public sealed class AgentException : Exception
 {
     public string Code { get; }
+    /// <summary>Aadha kaam ka data (masalan gui.batch partial).</summary>
+    public object? ResultData { get; init; }
     public AgentException(string code, string message) : base(message) => Code = code;
 }
 

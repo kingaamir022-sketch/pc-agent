@@ -4047,8 +4047,10 @@ Test("startup v0.9.3: fast open, bhaari kaam window ke baad", () =>
     // Deferred tartib pin: refresh foran baad, prebuild dair se
     // saans le kar, update/security sab se baad.
     Assert(UiLayout.DeferredRefreshDelayMs < 500);
-    Assert(UiLayout.PrebuildStartDelayMs >= 2000);
-    Assert(UiLayout.PrebuildIntervalMs >= 250);
+    // v0.9.6: prebuild jaldi tayyar (900+150), window phir
+    // bhi pehle — prebuild window nazar aane ke baad hai.
+    Assert(UiLayout.PrebuildStartDelayMs is >= 500 and <= 1000);
+    Assert(UiLayout.PrebuildIntervalMs is >= 100 and <= 200);
     Assert(UiLayout.UpdateCheckDelayMs >
            UiLayout.PrebuildStartDelayMs);
     Assert(UiLayout.SecurityRefreshDelayMs >
@@ -5150,7 +5152,7 @@ TestAsync("speed v0.6.4: batch har action par Ijazat/policy check", async () =>
                 new { action = "click", x = 3, y = 4 },
             },
         }));
-    Assert(result.Ok, "partial reply data mein ata hai: " +
+    Assert(!result.Ok, "aadha batch outer fail (v0.9.6): " +
         result.Error?.Code + " " + result.Error?.Message);
     var data = result.Data!.AsObject();
     AssertEq(false, data["ok"]!.GetValue<bool>());
@@ -6028,6 +6030,51 @@ Test("design v0.9.5: icons sahi + best indigo colour pin", () =>
         "logo gol circle");
     Assert(!logoCs.Contains("RoundedF(rect"),
         "logo square background khatam");
+});
+
+
+Test("logo+speed v0.9.6: gol logo bina safed, tez jawab, aadha kaam fail", () =>
+{
+    // Prebuild jaldi tayyar, deferred refresh foran.
+    Assert(UiLayout.PrebuildStartDelayMs <= 1000);
+    Assert(UiLayout.PrebuildIntervalMs <= 200);
+    Assert(UiLayout.DeferredRefreshDelayMs <= 60);
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    string Read(params string[] parts) =>
+        File.ReadAllText(Path.Combine(
+            new[] { dir!.FullName }.Concat(parts).ToArray()));
+    var floating = Read("src", "PcAgent.App",
+        "FloatingAssistantForm.cs");
+    // Safed gol satah + andar chhota logo khatam: poora gol.
+    Assert(!floating.Contains("face = new SolidBrush(Theme.CardBg)"),
+        "floating safed satah khatam");
+    Assert(!floating.Contains("var inset = Px(10)"),
+        "floating logo inset khatam");
+    Assert(floating.Contains("g.DrawImage(logo, 0, 0, size, size)"),
+        "floating logo poori gol jagah");
+    Assert(floating.Contains("_logo.BackColor = Color.Transparent"),
+        "panel logo transparent");
+    var logoCs = Read("src", "PcAgent.App", "Logo.cs");
+    Assert(logoCs.Contains(
+        "new RectangleF(0.5f, 0.5f, size - 1, size - 1)"),
+        "logo circle har taraf barabar, kata nahi");
+    var main = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(!main.Contains("_sectionHost.Refresh()"),
+        "page switch triple paint khatam");
+    Assert(main.Contains("if (!Visible)"),
+        "chhupi window par refresh bekaar nahi");
+    var controller = Read("controller", "pc_agent.py");
+    Assert(controller.Contains("known_online"),
+        "login jawab se online, alag devices check nahi");
+    Assert(controller.Contains("poll_wait = 0.0"),
+        "result pehla check foran, 1s intezar nahi");
+    var dispatcher = Read("src", "PcAgent.Core", "Dispatcher.cs");
+    Assert(dispatcher.Contains("FailureWithData"),
+        "aadha batch outer fail, data saath");
 });
 
 int passed = 0, failed = 0;

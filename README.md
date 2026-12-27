@@ -198,6 +198,16 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.9.6 — gol logo + speed
+
+- Logo ke peeche safed background khatam: floating button par
+  poori neeli gol circle kinare tak, app/tray/taskbar sab
+  jagah transparent background, kata nahi.
+- Speed: page badalna/click jawab tez, command jawab mein
+  fazool intezar khatam, screenshot tez, pages jaldi tayyar.
+- Har kaam complete: aadha ruka kaam kamyab nahi lagta,
+  kitna hua/kitna baqi saaf milta hai.
+
 ### v0.9.5 — icons + best colour
 
 - Har icon saaf, sahi matlab wala, ek hi style; login/code

@@ -332,11 +332,16 @@ public static class UiLayout
     // window nazar aane ke kuch second baad, phir har page ke
     // darmiyan saans ki jagah; click par page waisay hi foran
     // ban jata hai agar prebuild wahan tak na pohncha ho.
-    public const int PrebuildStartDelayMs = 2500;
-    public const int PrebuildIntervalMs = 350;
+    // v0.9.6 speed: pehle 2500+350/page se saaray page
+    // ~7s mein tayyar hotay thay, jaldi click par page UI
+    // thread par banta tha aur dair lagti thi. Ab 900ms
+    // baad, 150ms saans — sab page ~3s mein tayyar, window
+    // khulna phir bhi pehle (prebuild window ke baad hai).
+    public const int PrebuildStartDelayMs = 900;
+    public const int PrebuildIntervalMs = 150;
     /// <summary>Window nazar aane ke baad pehla data refresh +
     /// floating assistant: pehli paint ke baad, pehle nahi.</summary>
-    public const int DeferredRefreshDelayMs = 120;
+    public const int DeferredRefreshDelayMs = 40;
     /// <summary>Update check network ka kaam hai: window khulne
     /// ke kuch second baad, startup ke raaste mein kabhi nahi.</summary>
     public const int UpdateCheckDelayMs = 6000;

@@ -87,10 +87,13 @@ public sealed class WindowsOsLayer : IOsLayer
         return ms.ToArray();
     }
 
+    private static readonly ImageCodecInfo? JpegCodec =
+        ImageCodecInfo.GetImageEncoders()
+            .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+
     private static byte[] EncodeJpeg(Bitmap bitmap, int quality)
     {
-        var codec = ImageCodecInfo.GetImageEncoders()
-            .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+        var codec = JpegCodec;
         using var ms = new MemoryStream();
         if (codec is null) { bitmap.Save(ms, ImageFormat.Jpeg); return ms.ToArray(); }
         using var parameters = new EncoderParameters(1);
@@ -105,7 +108,9 @@ public sealed class WindowsOsLayer : IOsLayer
         int newHeight = Math.Max(1, source.Height * newWidth / source.Width);
         var resized = new Bitmap(newWidth, newHeight, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(resized);
-        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        // v0.9.6 speed: HighQualityBicubic har screenshot par
+        // sust tha; Bilinear parhna utna hi saaf, jawab tez.
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
         g.DrawImage(source, 0, 0, newWidth, newHeight);
         return resized;
     }
@@ -206,7 +211,7 @@ public sealed class WindowsOsLayer : IOsLayer
         for (int i = 0; i < count; i++)
         {
             Send(MouseAt(cx, cy, MouseMoveFlag), MouseAt(cx, cy, down), MouseAt(cx, cy, up));
-            if (count == 2 && i == 0) await Task.Delay(80, ct);
+            if (count == 2 && i == 0) await Task.Delay(60, ct);
         }
     }
 

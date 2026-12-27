@@ -99,7 +99,11 @@ internal sealed class FloatingAssistantForm : Form
         ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.None; // manual DPI scale (v0.4.1)
         DoubleBuffered = true;
-        BackColor = Theme.ContentBg;
+        // Gol button ke kinare par safed jhalak na aye (v0.9.6
+        // user screenshot): form ka peeche wala rang logo ke
+        // gehre kinare jaisa, safed nahi. Panel apna rang
+        // Dock Fill se khud lagata hai.
+        BackColor = Color.FromArgb(5, 8, 30);
         Font = Theme.Font(11f);
         StartPosition = FormStartPosition.Manual;
         Cursor = Cursors.Hand;
@@ -162,7 +166,7 @@ internal sealed class FloatingAssistantForm : Form
 
         _logo.Image = Logo.CreateBitmapSafe(128);
         _logo.SizeMode = PictureBoxSizeMode.Zoom;
-        _logo.BackColor = Theme.ContentBg;
+        _logo.BackColor = Color.Transparent;
         _title.Text = "PC Agent";
         _title.Font = Theme.Font(13f, FontStyle.Bold);
         _title.ForeColor = Theme.Ink;
@@ -724,47 +728,26 @@ internal sealed class FloatingAssistantForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         var size = Math.Min(Width, Height);
-        // Halka saaya + safed gol satah + rang wala kinara:
-        // STOP par kinara laal (laal nishan door se nazar aye).
-        using (var shadow = new SolidBrush(
-                   Color.FromArgb(38, 22, 33, 58)))
-            g.FillEllipse(shadow, Px(2), Px(4),
-                size - Px(4), size - Px(4));
-        using (var face = new SolidBrush(Theme.CardBg))
-            g.FillEllipse(face, Px(1), Px(1),
-                size - Px(2), size - Px(2));
-        var ring = _state == FloatingAssistant.State.Stopped
-            ? Theme.Danger : Theme.Primary;
-        using (var pen = new Pen(ring, Math.Max(2f, Px(2.5))))
-            g.DrawEllipse(pen, Px(2), Px(2),
-                size - Px(5), size - Px(5));
-        // Beech mein logo.
+        // v0.9.6 user screenshot: peeche safed gol satah aur
+        // andar chhota logo tha — neeli circle poori gol nazar
+        // nahi aati thi. Ab koi safed background nahi: logo
+        // poori gol jagah bhar kar, kinare tak, kata nahi.
         try
         {
-            using var logo = Logo.CreateBitmapSafe(128);
-            var inset = Px(10);
-            // Logo gol clip mein — chat-head poora gol dikhe,
-            // chaukor konay bahar na niklein.
-            var saved = g.Save();
-            using (var clip = new GraphicsPath())
-            {
-                clip.AddEllipse(inset, inset,
-                    size - inset * 2, size - inset * 2);
-                g.SetClip(clip);
-                g.DrawImage(logo, inset, inset,
-                    size - inset * 2, size - inset * 2);
-            }
-            g.Restore(saved);
+            using var logo = Logo.CreateBitmapSafe(256);
+            g.DrawImage(logo, 0, 0, size, size);
         }
         catch { }
-        // Neeche-dayein halat ka nishan: STOP laal, login peela,
-        // tayyar hara — safed kinare ke saath.
-        var dot = Px(16);
-        var dotX = size - dot - Px(3);
-        var dotY = size - dot - Px(3);
-        using (var edge = new SolidBrush(Color.White))
-            g.FillEllipse(edge, dotX - Px(2), dotY - Px(2),
-                dot + Px(4), dot + Px(4));
+        if (_state == FloatingAssistant.State.Stopped)
+            using (var pen = new Pen(Theme.Danger,
+                       Math.Max(2f, Px(3))))
+                g.DrawEllipse(pen, Px(2), Px(2),
+                    size - Px(5), size - Px(5));
+        // Neeche-dayein halat ka chhota nishan circle ke andar:
+        // STOP laal, login peela, tayyar hara — safed kinara nahi.
+        var dot = Px(14);
+        var dotX = size - dot - Px(6);
+        var dotY = size - dot - Px(6);
         using (var fill = new SolidBrush(Theme.C(
                    FloatingAssistant.DotColor(_state))))
             g.FillEllipse(fill, dotX, dotY, dot, dot);
