@@ -895,3 +895,18 @@ voice+clips CapCut mein set.
   Banner progress har koshish/MB, fail par report +
   "Dobara Koshish Karo" enabled, finally button hamesha
   wapas chalta hai.
+
+## v0.10.0 offline asal jad (v0.9.9 par bhi beech offline)
+
+- Wajah sabit: bari result send ke baad ping usi socket par
+  result ke peeche queue, relay pong dair se; sendInProgress
+  false honay par 1.5s khamoshi heartbeat zinda socket kaat
+  deta tha. Reconnect par unacked result dobara, phir wahi
+  kaat — Reports 100s timeout, Excel scroll offline, status
+  jawab nahi (status serial command chain ke peeche bhi tha).
+- Fix: ack-grace size ke hisaab se (500KB > 10s), command
+  executing par na kaato, fast lane status/care/permission,
+  serial lane EnvelopeProcessor mein, duplicate delivery par
+  cached result (kaam dobara nahi), relay delivered pending
+  redeliver + offline queue 60->100s, controller online-wait
+  15->2s. Simulation worst 4750ms <= 5s lock.

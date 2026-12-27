@@ -145,8 +145,9 @@ TestAsync("crypto: replay + stale ts + wrong device rejected by EnvelopeProcesso
         "command", cmd.Id, "device-1", JsonSerializer.Serialize(cmd, JsonUtil.Options), secret));
     var (result1, err1) = await processor.HandleAsync(envJson);
     Assert(result1 is not null && err1 is null, err1 ?? "");
-    var (result2, err2) = await processor.HandleAsync(envJson); // replay
-    Assert(result2 is null && err2 == "duplicate_envelope", err2 ?? "null");
+    var (result2, err2) = await processor.HandleAsync(envJson); // duplicate delivery
+    // v0.10.0: wahi cached result wapas, kaam dobara nahi.
+    Assert(result2 == result1 && err2 is null, err2 ?? "null");
 
     var staleCmd = CommandObj.Create("status.ping");
     var staleJson = EnvelopeCrypto.Serialize(EnvelopeCrypto.Encrypt(
@@ -4993,7 +4994,7 @@ Test("rabta v0.6.2: pong deadline, ack-resend, replaced par rukna", () =>
     var logic = Read("relay", "src", "logic.js");
     Assert(logic.Contains("offlineQueueMs") &&
            logic.Contains("socketStaleMs") &&
-           logic.Contains("reply: { type: 'pong' }") &&
+           logic.Contains("reply: { type: 'pong', seq:") &&
            logic.Contains("result_ack"),
         "relay queue + stale + pong + ack");
     var controller = Read("controller", "pc_agent.py");
@@ -6248,6 +6249,55 @@ Test("logo v0.9.9: poora gol neela daira, kaala/safed background nahi", () =>
         "assets script neela daira + kaala saboot");
 });
 
+
+
+// ---------- v0.10.0 offline asal jad ----------
+Test("offline v0.10.0: ack-grace, fast lane, 5s simulation", () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    // Bari screenshot result (500KB) ack ka intezar: pong us ke
+    // peeche queue hai, 10s khamoshi par bhi socket na kaato.
+    Assert(!RelayReconnect.ShouldAbortForSilence(now,
+        now.AddSeconds(-10), now.AddSeconds(-10), false,
+        unackedBytes: 500_000, unackedSince: now.AddSeconds(-10),
+        commandExecuting: false), "ack grace mein na kaato");
+    // Grace khatam + khamoshi: mara rabta kaato.
+    Assert(RelayReconnect.ShouldAbortForSilence(now,
+        now.AddSeconds(-60), now.AddSeconds(-60), false,
+        unackedBytes: 500_000, unackedSince: now.AddSeconds(-60),
+        commandExecuting: false), "grace ke baad kaato");
+    // Command chal raha (encode CPU busy): na kaato.
+    Assert(!RelayReconnect.ShouldAbortForSilence(now,
+        now.AddSeconds(-10), now.AddSeconds(-10), false,
+        0, null, commandExecuting: true), "kaam chal raha");
+    Assert(RelayReconnect.AckGraceMs(500_000) > 10_000);
+    Assert(RelayReconnect.IsFastLane("status.ping") &&
+           RelayReconnect.IsFastLane("care.status") &&
+           !RelayReconnect.IsFastLane("gui.batch") &&
+           !RelayReconnect.IsFastLane("screen.screenshot"));
+    // Asal jaisa simulation waqt gin kar: aadha-mara + nakam.
+    int sim = RelayReconnect.SimulateOnlineMs(1, 700, 300,
+        halfOpen: true);
+    Console.WriteLine($"  [sim v0.10] halfopen+nakam={sim}ms " +
+        $"worst={RelayReconnect.WorstCaseOnlineMs}ms");
+    Assert(sim <= 5_000 && RelayReconnect.WorstCaseOnlineMs <= 5_000);
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    var relay = File.ReadAllText(Path.Combine(root, "src",
+        "PcAgent.App", "RelayClient.cs"));
+    Assert(!relay.Contains("_commandChain") &&
+           relay.Contains("_executingCommands") &&
+           relay.Contains("unackedBytes"),
+        "chain khatam, ack-grace pin");
+    var logic = File.ReadAllText(Path.Combine(root, "relay",
+        "src", "logic.js"));
+    Assert(logic.Contains("offlineQueueMs: 100 * 1000") &&
+           logic.Contains("cached result"),
+        "relay queue 100s + redelivery pin");
+});
 
 // ---------- v0.9.8 update download DNS/resume ----------
 TestAsync("update download v0.9.8: DNS retry, resume, verify, report", async () =>

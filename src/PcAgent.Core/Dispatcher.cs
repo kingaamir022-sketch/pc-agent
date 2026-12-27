@@ -2622,6 +2622,15 @@ public sealed class EnvelopeProcessor
     private readonly ReplayCache _replay;
     private readonly Func<byte[]?> _sharedSecret;
     private readonly string _deviceId;
+    // v0.10.0: serial lane sirf asal kaam ke liye; status/care/
+    // permission fast lane mein lambi GUI command ke peeche nahi
+    // rukte. Duplicate delivery (relay redeliver / reconnect)
+    // par wahi cached result wapas, kaam dobara kabhi nahi.
+    private readonly SemaphoreSlim _serialLane = new(1, 1);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        string, Task<(string?, string?)>> _inFlight = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        string, (string Json, DateTimeOffset At)> _doneResults = new();
 
     public EnvelopeProcessor(CommandDispatcher dispatcher, Func<byte[]?> sharedSecret,
         string deviceId, ReplayCache? replay = null)
@@ -2649,6 +2658,13 @@ public sealed class EnvelopeProcessor
         string plaintext;
         try { plaintext = EnvelopeCrypto.Decrypt(env, secret); }
         catch { return (null, "decrypt_failed"); }
+        // Duplicate delivery: wahi result wapas (kaam dobara
+        // nahi, command gum nahi). Sirf authenticated envelope
+        // yahan tak pohanchta hai, is liye mehfooz hai.
+        if (_doneResults.TryGetValue(env.Id, out var done))
+            return (done.Json, null);
+        if (_inFlight.TryGetValue(env.Id, out var running))
+            return await running.ConfigureAwait(false);
         // Replay sirf MAC/decrypt ke BAAD: unauthenticated metadata
         // asal envelope ki Id poison nahi kar sakta.
         var replayError = _replay.TryAccept(env.Id, env.Ts);
@@ -2671,10 +2687,42 @@ public sealed class EnvelopeProcessor
             envelopeOrigin != CommandOrigins.Parse(command.Origin))
             return (null, "origin_mismatch");
 
-        var result = await _dispatcher.DispatchAsync(command, ct).ConfigureAwait(false);
-        var resultJson = JsonSerializer.Serialize(result, JsonUtil.Options);
-        var resultEnv = EnvelopeCrypto.Encrypt("result", env.Id, _deviceId, resultJson,
-            secret, origin: CommandOrigins.Name(envelopeOrigin));
-        return (EnvelopeCrypto.Serialize(resultEnv), null);
+        var work = RunOnceAsync(command, env, secret,
+            envelopeOrigin, ct);
+        _inFlight[env.Id] = work;
+        try { return await work.ConfigureAwait(false); }
+        finally { _inFlight.TryRemove(env.Id, out _); }
+    }
+
+    private async Task<(string?, string?)> RunOnceAsync(
+        CommandObj command, Envelope env, byte[] secret,
+        CommandOrigin envelopeOrigin, CancellationToken ct)
+    {
+        bool fast = RelayReconnect.IsFastLane(command.Type);
+        if (!fast) await _serialLane.WaitAsync(ct)
+            .ConfigureAwait(false);
+        try
+        {
+            var result = await _dispatcher
+                .DispatchAsync(command, ct).ConfigureAwait(false);
+            var resultJson = JsonSerializer.Serialize(
+                result, JsonUtil.Options);
+            var resultEnv = EnvelopeCrypto.Encrypt("result",
+                env.Id, _deviceId, resultJson, secret,
+                origin: CommandOrigins.Name(envelopeOrigin));
+            var serialized = EnvelopeCrypto.Serialize(resultEnv);
+            _doneResults[env.Id] =
+                (serialized, DateTimeOffset.UtcNow);
+            var cutoff = DateTimeOffset.UtcNow -
+                TimeSpan.FromMinutes(10);
+            foreach (var kv in _doneResults)
+                if (kv.Value.At < cutoff)
+                    _doneResults.TryRemove(kv.Key, out _);
+            return (serialized, null);
+        }
+        finally
+        {
+            if (!fast) _serialLane.Release();
+        }
     }
 }

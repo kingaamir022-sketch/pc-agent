@@ -59,8 +59,7 @@ public sealed class RelayClient : IDisposable
     // Screenshot jaisi bari reply flap mein zaya na ho.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
         string, (string Json, DateTimeOffset At)> _unackedResults = new();
-    private Task _commandChain = Task.CompletedTask;
-    private readonly object _commandChainLock = new();
+    private int _executingCommands;
 
     public bool IsConnected { get; private set; }
     public string StatusText { get; private set; } = "Relay band hai (off)";
@@ -389,9 +388,20 @@ public sealed class RelayClient : IDisposable
                 // Bari result ja rahi ho to ping skip + pong nahi
                 // ata: woh khamoshi mara rabta nahi (v0.9.7 asal
                 // wajah). Kaato sirf dono taraf khamoshi par.
+                long unackedBytes = 0;
+                DateTimeOffset? unackedSince = null;
+                foreach (var kv in _unackedResults)
+                {
+                    unackedBytes += kv.Value.Json.Length;
+                    if (unackedSince is null ||
+                        kv.Value.At < unackedSince)
+                        unackedSince = kv.Value.At;
+                }
                 if (RelayReconnect.ShouldAbortForSilence(
                         DateTimeOffset.UtcNow, lastIn, lastOut,
-                        Volatile.Read(ref _sendInProgress) > 0))
+                        Volatile.Read(ref _sendInProgress) > 0,
+                        unackedBytes, unackedSince,
+                        Volatile.Read(ref _executingCommands) > 0))
                 {
                     LogRelay("relay.offline", false,
                         "Relay se 1.5 second koi jawab nahi aya — " +
@@ -521,59 +531,49 @@ public sealed class RelayClient : IDisposable
                         "chhor diya (dobara bhejein).");
                     break;
                 }
-                lock (_commandChainLock)
+                // v0.10.0: chain khatam — har command apni task;
+                // serial/fast lane EnvelopeProcessor mein hai,
+                // status lambi GUI command ke peeche nahi rukta.
+                Interlocked.Increment(ref _executingCommands);
+                _ = Task.Run(async () =>
                 {
-                    var previous = _commandChain;
-                    _commandChain = Task.Run(async () =>
+                    try
                     {
-                        try { await previous; } catch { }
-                        try
+                        var resultJson = await _host.HandleEnvelopeJsonAsync(
+                            envelopeText, sourceIp: null,
+                            CancellationToken.None);
+                        if (resultJson is not null)
                         {
-                            // Shuru hua kaam rabta tootne se
-                            // cancel nahi: mukammal karke result
-                            // mehfooz, online par dobara bhej do.
-                            var resultJson = await _host.HandleEnvelopeJsonAsync(
-                                envelopeText, sourceIp: null,
-                                CancellationToken.None);
-                            if (resultJson is not null)
+                            var resultId = EnvelopeId(resultJson);
+                            if (resultId is not null)
                             {
-                                // Ack milne tak sambhalo: rabta beech
-                                // mein toote to reconnect par dobara
-                                // jayega (screenshot zaya nahi).
-                                var resultId = EnvelopeId(resultJson);
-                                if (resultId is not null)
-                                {
-                                    _unackedResults[resultId] =
-                                        (resultJson, DateTimeOffset.UtcNow);
-                                    PruneUnacked();
-                                }
-                                var live = _socket;
-                                if (live is not null &&
-                                    live.State ==
-                                        WebSocketState.Open)
-                                    await SendJsonAsync(live, new
-                                    {
-                                        type = "result",
-                                        envelope = JsonDocument.Parse(resultJson).RootElement,
-                                    }, CancellationToken.None);
+                                _unackedResults[resultId] =
+                                    (resultJson, DateTimeOffset.UtcNow);
+                                PruneUnacked();
                             }
+                            var live = _socket;
+                            if (live is not null &&
+                                live.State == WebSocketState.Open)
+                                await SendJsonAsync(live, new
+                                {
+                                    type = "result",
+                                    envelope = JsonDocument.Parse(resultJson).RootElement,
+                                }, CancellationToken.None);
                         }
-                        catch (Exception ex)
-                        {
-                            // Result na jaye to log lazmi: khamoshi
-                            // se amal dobara honay ka khatra hai.
-                            _host.Security.Record("result_send_failed",
-                                "medium", null, null,
-                                "Command ka result relay ko nahi gaya: " +
-                                ex.GetType().Name);
-                        }
-                        finally
-                        {
-                            Interlocked.Decrement(
-                                ref _queuedCommands);
-                        }
-                    });
-                }
+                    }
+                    catch (Exception ex)
+                    {
+                        _host.Security.Record("result_send_failed",
+                            "medium", null, null,
+                            "Command ka result relay ko nahi gaya: " +
+                            ex.GetType().Name);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _queuedCommands);
+                        Interlocked.Decrement(ref _executingCommands);
+                    }
+                });
                 break;
             }
             case "error":

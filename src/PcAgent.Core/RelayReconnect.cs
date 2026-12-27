@@ -102,14 +102,56 @@ public static class RelayReconnect
     /// </summary>
     public static bool ShouldAbortForSilence(
         DateTimeOffset now, DateTimeOffset lastInbound,
-        DateTimeOffset lastOutboundProgress, bool sendInProgress)
+        DateTimeOffset lastOutboundProgress, bool sendInProgress) =>
+        ShouldAbortForSilence(now, lastInbound,
+            lastOutboundProgress, sendInProgress,
+            unackedBytes: 0, unackedSince: null,
+            commandExecuting: false);
+
+    /// <summary>
+    /// v0.10.0 asal jad: bari screenshot/result bhejne ke baad
+    /// ping usi socket par result ke PEECHE queue hota hai —
+    /// relay pong tab tak nahi bhej sakta jab tak poori bari
+    /// message parh/process na kar le. SendAsync local buffer
+    /// mein khatam ho jata hai, sendInProgress false, aur 1.5s
+    /// khamoshi par heartbeat zinda socket kaat deta tha.
+    /// Reconnect par wahi unacked result dobara, phir wahi kaat
+    /// — Reports/Excel scroll beech offline, status jawab nahi.
+    /// Fix: ack ka intezar karti bari result ko size ke hisaab
+    /// se grace do; command chal raha ho (screenshot encode se
+    /// CPU busy, pong dair se) to bhi na kaato. Grace khatam
+    /// ho aur phir bhi khamoshi ho to mara rabta kaato —
+    /// reconnect 5s lock ke andar rehta hai.
+    /// </summary>
+    public static int AckGraceMs(long unackedBytes) =>
+        unackedBytes <= 0 ? 0
+        : (int)Math.Min(30_000,
+            2_000 + unackedBytes / 1024 * 20);
+
+    public static bool ShouldAbortForSilence(
+        DateTimeOffset now, DateTimeOffset lastInbound,
+        DateTimeOffset lastOutboundProgress, bool sendInProgress,
+        long unackedBytes, DateTimeOffset? unackedSince,
+        bool commandExecuting)
     {
-        if (sendInProgress) return false;
+        if (sendInProgress || commandExecuting) return false;
+        if (unackedBytes > 0 && unackedSince is not null &&
+            now - unackedSince.Value <
+                TimeSpan.FromMilliseconds(AckGraceMs(unackedBytes)))
+            return false;
         var lastAlive = lastInbound > lastOutboundProgress
             ? lastInbound : lastOutboundProgress;
         return now - lastAlive >
             TimeSpan.FromMilliseconds(SilenceAbortMs);
     }
+
+    /// <summary>Fast lane: sirf parhne walay halke command jo
+    /// lambi GUI/screenshot command ke peeche queue mein nahi
+    /// rukne chahiyein (status 3 dafa jawab na milna yahi tha).
+    /// Baqi sab serial lane mein tartib se, duplicate nahi.</summary>
+    public static bool IsFastLane(string? commandType) =>
+        commandType is "status.ping" or "care.status"
+            or "permission.status";
 
     /// <summary>Offline report line (Roman Urdu): kab toota, kyun,
     /// kitni der mein dobara koshish, kaam mehfooz hai ya nahi.</summary>

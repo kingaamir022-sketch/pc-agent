@@ -185,7 +185,7 @@ test('ping refreshes lastSeen; any message counts as alive', () => {
   const before = core.listDevices()[0].lastSeenAtMs;
   clock.advance(30_000);
   assert.deepEqual(core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'ping' })),
-    { type: 'ping', reply: { type: 'pong' } });
+    { type: 'ping', reply: { type: 'pong', seq: null } });
   assert.equal(core.listDevices()[0].lastSeenAtMs, before + 30_000);
 });
 
@@ -253,4 +253,16 @@ test('hello without a claimed pairing is refused', () => {
       type: 'hello', envelope: resultEnvelope('h'), helloSignature: 'c2ln',
     })),
     'no_active_pairing', 409);
+});
+
+test('v0.10.0: delivered magar result na aya to reconnect par redeliver', () => {
+  const { core } = makeCore();
+  const { claimed, socket } = pairDevice(core);
+  const envelope = commandEnvelope('cmd-redeliver');
+  core.postCommand(DEVICE_ID, envelope);
+  assert.equal(socket.lastOfType('command').envelope.id, 'cmd-redeliver');
+  core.detachSocket(DEVICE_ID, socket);
+  const s2 = new FakeSocket();
+  core.authDevice({ deviceId: DEVICE_ID, deviceToken: claimed.deviceToken }, s2);
+  assert.equal(s2.lastOfType('command').envelope.id, 'cmd-redeliver');
 });

@@ -520,7 +520,7 @@ def _policy_gate(task: str | None, command_type: str, params: dict,
 
 
 def _wait_device_online(relay: str, device_id: str, deadline: float,
-                        max_wait: float = 15.0) -> bool:
+                        max_wait: float = 2.0) -> bool:
     """Device online honay ka thodi der intezar (rabta flap par command
     zaya na ho). Online ho jaye to True; waqt khatam ho to False —
     phir bhi command bheja jata hai, relay use queue kar leta hai."""

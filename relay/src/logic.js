@@ -38,7 +38,7 @@ export const LIMITS = Object.freeze({
   // phenka nahi jata — itni der queue mein rehta hai aur reconnect
   // par pohanch jata hai. Envelope ki replay hadd 120s hai, is liye
   // queue us se chhoti rakhi hai.
-  offlineQueueMs: 60 * 1000,
+  offlineQueueMs: 100 * 1000, // v0.10.0: 60s par Excel scroll command queue mein mar gaya (80s timeout); replay hadd 120s ke andar
   // App har 500ms ping bhejti hai; itni der koi message na aye to
   // socket mara hua (half-open) samjho, online mat dikhao.
   // v0.9.7: 25s bohat kam tha — bari result (screenshot) bhejte
@@ -578,13 +578,13 @@ export class RelayCore {
     this.sockets.set(deviceId, socket);
     const device = this.devices[deviceId];
     if (device) device.lastSeenAt = this.now();
-    // Offline queue mein pare commands ab pohancha do (tartib se).
-    // Jo pehle pohanch chuka tha woh dobara nahi jata: agent ki
-    // replay hifazat use rad kar deti aur result bhi na milta —
-    // result kho jaye to app khud ack na milne par dobara bhejti hai.
+    // Offline queue + delivered-magar-result-na-aya commands
+    // dobara pohancha do (tartib se). v0.10.0: app duplicate par
+    // cached result wapas karti hai, kaam dobara nahi hota —
+    // is liye redelivery se command gum nahi hota aur duplicate
+    // action bhi nahi hota.
     const pendingForDevice = this.pending[deviceId] ?? {};
     const queued = Object.values(pendingForDevice)
-      .filter((entry) => !entry.delivered)
       .sort((a, b) => a.createdAt - b.createdAt);
     for (const entry of queued) {
       if (this.now() - entry.createdAt >= this.limits.offlineQueueMs) continue;
@@ -770,7 +770,7 @@ export class RelayCore {
         // Pong lazmi hai (v0.6.2): pehle relay jawab hi nahi deta
         // tha, is liye app ko pata hi nahi chalta tha ke rabta mar
         // gaya hai — woh online samajhti rehti, relay offline.
-        return { type: 'ping', reply: { type: 'pong' } };
+        return { type: 'ping', reply: { type: 'pong', seq: msg.seq ?? null } };
 
       case 'result': {
         this.#validateEnvelope(msg.envelope, 'result', deviceId);
