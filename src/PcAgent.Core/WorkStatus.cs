@@ -1,0 +1,742 @@
+namespace PcAgent.Core;
+
+/// <summary>v0.10.2 status patti + timer (user order: screen
+/// upar chhoti patti hamesha, kaam wali app dhake nahi; kaam
+/// kar raha / ruka / STOP / offline / mukammal rang ke saath;
+/// kaam ka naam + abhi konsa step; timer minute:second;
+/// gintee progress masalan 23/42; kuch dair progress na ho to
+/// "Ruka hua hai — wajah", khamoshi nahi).
+/// Correction (user 2026-12-27): kaam rukay to timer NAHI
+/// rukega — start se mukammal tak kul time chalta rahega
+/// taake saaf pata chale itna time kyun laga. Rukne ka time
+/// alag note hota hai (kab, kitni dair, wajah), mukammal
+/// report mein kul time + asal kaam time + ruka time/wajah,
+/// har step ka time slow step pakarne ke liye.</summary>
+public enum WorkPillState
+{
+    Ready,
+    Working,
+    Paused,
+    Stopped,
+    Offline,
+    Completed,
+}
+
+public sealed record WorkStepTiming(
+    string Step, TimeSpan Duration, bool Finished,
+    TimeSpan PausedDuration = default)
+{
+    public string DurationText =>
+        WorkStatusTracker.FormatDuration(Duration);
+    public TimeSpan ActiveDuration =>
+        Duration > PausedDuration
+            ? Duration - PausedDuration : TimeSpan.Zero;
+    public string ActiveText =>
+        WorkStatusTracker.FormatDuration(ActiveDuration);
+    public string PausedText =>
+        WorkStatusTracker.FormatDuration(PausedDuration);
+}
+
+/// <summary>Rukne ka ek waqfa: kab ruka (kaam start ke kitni
+/// dair baad + waqt), kitni dair ruka, wajah kya thi.</summary>
+public sealed record WorkPauseEvent(
+    string Reason, string StartedAtUtc,
+    TimeSpan StartedAfter, TimeSpan Duration, bool Finished)
+{
+    public string StartedAfterText =>
+        WorkStatusTracker.FormatDuration(StartedAfter);
+    public string DurationText =>
+        WorkStatusTracker.FormatDuration(Duration);
+}
+
+public sealed record WorkStatusSnapshot(
+    WorkPillState State,
+    string Label,
+    string ColorName,
+    string WorkName,
+    string StepName,
+    TimeSpan Elapsed,
+    string ElapsedText,
+    int? Completed,
+    int? Total,
+    string ProgressText,
+    string Reason,
+    bool TimerRunning,
+    IReadOnlyList<WorkStepTiming> StepTimings,
+    TimeSpan ActiveElapsed = default,
+    TimeSpan PausedElapsed = default,
+    IReadOnlyList<WorkPauseEvent>? PauseEvents = null)
+{
+    public string ActiveText =>
+        WorkStatusTracker.FormatDuration(ActiveElapsed);
+    public string PausedText =>
+        WorkStatusTracker.FormatDuration(PausedElapsed);
+    /// <summary>Mukammal/ruka report: kul time, asal kaam
+    /// time, ruka time + wajah — sab saaf.</summary>
+    public string TimeReport =>
+        $"Kul time {ElapsedText}, asal kaam {ActiveText}, " +
+        $"ruka {PausedText}" +
+        ((PauseEvents?.Count ?? 0) > 0
+            ? " (" + string.Join("; ", PauseEvents!.Select(e =>
+                $"{e.StartedAfterText} par ruka, " +
+                $"{e.DurationText}, wajah: {e.Reason}")) + ")"
+            : "");
+    /// <summary>Patti ki doosri line: kaam — step, gintee,
+    /// wajah (rukay par wajah lazmi, khamoshi nahi).</summary>
+    public string DetailLine
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (WorkName.Length > 0) parts.Add(WorkName);
+            if (StepName.Length > 0 &&
+                !string.Equals(StepName, WorkName,
+                    StringComparison.OrdinalIgnoreCase))
+                parts.Add(StepName);
+            if (ProgressText.Length > 0) parts.Add(ProgressText);
+            if (Reason.Length > 0) parts.Add(Reason);
+            if (PausedElapsed > TimeSpan.Zero)
+                parts.Add($"ruka {PausedText}");
+            if (State == WorkPillState.Completed)
+                parts.Add($"asal kaam {ActiveText}");
+            return string.Join("  ·  ", parts);
+        }
+    }
+
+    public object ToPayload() => new
+    {
+        state = State.ToString().ToLowerInvariant(),
+        label = Label,
+        color = ColorName,
+        workName = WorkName,
+        stepName = StepName,
+        elapsedSeconds = Math.Round(Elapsed.TotalSeconds, 1),
+        elapsedText = ElapsedText,
+        completed = Completed,
+        total = Total,
+        progressText = ProgressText,
+        reason = Reason,
+        timerRunning = TimerRunning,
+        activeSeconds = Math.Round(
+            ActiveElapsed.TotalSeconds, 1),
+        activeText = ActiveText,
+        pausedSeconds = Math.Round(
+            PausedElapsed.TotalSeconds, 1),
+        pausedText = PausedText,
+        timeReport = TimeReport,
+        pauseEvents = (PauseEvents ??
+            Array.Empty<WorkPauseEvent>()).Select(e => new
+        {
+            reason = e.Reason,
+            startedAtUtc = e.StartedAtUtc,
+            startedAfterText = e.StartedAfterText,
+            seconds = Math.Round(e.Duration.TotalSeconds, 1),
+            durationText = e.DurationText,
+            finished = e.Finished,
+        }).ToList(),
+        stepTimings = StepTimings.Select(s => new
+        {
+            step = s.Step,
+            seconds = Math.Round(s.Duration.TotalSeconds, 1),
+            durationText = s.DurationText,
+            activeText = s.ActiveText,
+            pausedText = s.PausedText,
+            finished = s.Finished,
+        }).ToList(),
+    };
+}
+
+/// <summary>Patti ki jagah/size ka saaf hisaab: screen upar
+/// beech mein chhoti patti, kaam wali app ka sirf upar wala
+/// kinara dhake, poori screen kabhi nahi.</summary>
+public static class StatusPillLayout
+{
+    public const int HeightLogical = 52;
+    public const int TopMarginLogical = 8;
+    public const int MinWidthLogical = 380;
+    public const int MaxWidthLogical = 760;
+
+    public static (int X, int Y, int Width, int Height) Place(
+        int workX, int workY, int workWidth, int workHeight,
+        int desiredWidthPx, int heightPx, int topMarginPx)
+    {
+        var maxWidth = Math.Max(200, workWidth - 16);
+        var width = Math.Clamp(desiredWidthPx, 200, maxWidth);
+        var height = Math.Clamp(heightPx, 32,
+            Math.Max(32, workHeight - 16));
+        var x = workX + Math.Max(0, (workWidth - width) / 2);
+        var y = workY + Math.Max(0, Math.Min(topMarginPx,
+            workHeight - height));
+        return (x, y, width, height);
+    }
+
+    public static string Truncate(string text, int maxChars)
+    {
+        text = (text ?? "").Trim();
+        if (maxChars < 4 || text.Length <= maxChars) return text;
+        return text[..(maxChars - 1)].TrimEnd() + "…";
+    }
+}
+
+public sealed class WorkStatusTracker
+{
+    /// <summary>Itni dair naya progress na aye to patti
+    /// "Ruka hua hai — wajah" dikhayegi, khamoshi nahi.</summary>
+    public static readonly TimeSpan DefaultNoProgressAfter =
+        TimeSpan.FromSeconds(15);
+
+    private readonly object _lock = new();
+    private readonly Func<DateTimeOffset> _clock;
+    private readonly TimeSpan _noProgressAfter;
+    private readonly List<Session> _stack = new();
+    private Session? _lastFinished;
+    private bool _stopped;
+    private bool _offline;
+    private string _externalReason = "";
+
+    public WorkStatusTracker(Func<DateTimeOffset>? clock = null,
+        TimeSpan? noProgressAfter = null)
+    {
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _noProgressAfter = noProgressAfter is { } t &&
+            t > TimeSpan.Zero ? t : DefaultNoProgressAfter;
+    }
+
+    private sealed class Session
+    {
+        public required string Id;
+        public string WorkName = "";
+        public string StepName = "";
+        public int? Completed;
+        public int? Total;
+        public string Reason = "";
+        public bool Paused;
+        public bool CompletedWork;
+        public DateTimeOffset StartedAt;
+        public DateTimeOffset? FinishedAt;
+        public TimeSpan ActiveAccumulated;
+        public DateTimeOffset? ActiveSince;
+        public DateTimeOffset LastProgressAt;
+        public DateTimeOffset StepStartedAt;
+        public TimeSpan StepPausedAccumulated;
+        public DateTimeOffset? StepPauseStartedAt;
+        public TimeSpan PausedAccumulated;
+        public DateTimeOffset? PauseStartedAt;
+        public string PauseKind = "";
+        public string PauseReasonOpen = "";
+        public List<WorkPauseEvent> PauseEvents = new();
+        public List<WorkStepTiming> Timings = new();
+    }
+
+    private DateTimeOffset Now() => _clock();
+
+    private static string Clean(string? text, int max = 120)
+    {
+        var clean = CheckpointRedactor.Clean(text, max)
+            .Replace("\r", " ").Replace("\n", " ").Trim();
+        while (clean.Contains("  "))
+            clean = clean.Replace("  ", " ");
+        return clean;
+    }
+
+    /// <summary>Naya kaam shuru: timer 0 se, step + gintee ke
+    /// saath. Wapas id milta hai taake mukammal/ruka sirf isi
+    /// kaam par lage (andar wala kaam bahar wale ko na kaate).</summary>
+    public string Begin(string workName, string? stepName = null,
+        int? completed = null, int? total = null, string? id = null)
+    {
+        lock (_lock)
+        {
+            var now = Now();
+            // Neeche walay kaam ka kul timer chalta rahega,
+            // sirf asal-kaam time andar walay ke doran rukega.
+            if (_stack.Count > 0) FreezeActive(_stack[^1], now);
+            var session = new Session
+            {
+                Id = string.IsNullOrWhiteSpace(id)
+                    ? Guid.NewGuid().ToString("N") : id,
+                WorkName = Clean(workName) is { Length: > 0 } w
+                    ? w : "Kaam",
+                StepName = Clean(stepName),
+                Completed = ClampCount(completed, total),
+                Total = total is > 0 ? total : null,
+                StartedAt = now,
+                StepStartedAt = now,
+                LastProgressAt = now,
+            };
+            if (session.StepName.Length == 0)
+                session.StepName = session.WorkName;
+            _stack.Add(session);
+            MaybeStart(session, now);
+            return session.Id;
+        }
+    }
+
+    /// <summary>Abhi konsa step hai + gintee. Step badle to
+    /// purane step ka time note ho jata hai (speed ke liye).</summary>
+    public void UpdateStep(string? id, string stepName,
+        int? completed = null, int? total = null)
+    {
+        lock (_lock)
+        {
+            var session = Find(id);
+            if (session is null || session.CompletedWork) return;
+            var now = Now();
+            var clean = Clean(stepName);
+            if (clean.Length > 0 &&
+                !string.Equals(clean, session.StepName,
+                    StringComparison.Ordinal))
+            {
+                CloseStep(session, now, finished: true);
+                session.StepName = clean;
+                session.StepStartedAt = now;
+                session.StepPausedAccumulated = TimeSpan.Zero;
+                session.StepPauseStartedAt =
+                    session.PauseStartedAt is null ? null : now;
+            }
+            if (total is > 0) session.Total = total;
+            if (completed is not null)
+                session.Completed = ClampCount(completed,
+                    session.Total);
+            session.LastProgressAt = now;
+            // Naya step/progress aya = kaam phir chal raha hai
+            // (ruka waqfa band, kul timer chalta raha tha).
+            if (session.Paused && !_stopped && !_offline)
+            {
+                EndPause(session, now);
+                session.Paused = false;
+                session.Reason = "";
+                MaybeStart(session, now);
+            }
+        }
+    }
+
+    public void Progress(string? id, int completed, int? total = null,
+        string? stepName = null)
+    {
+        if (stepName is not null)
+            UpdateStep(id, stepName, completed, total);
+        else
+            UpdateStep(id, FindStepName(id), completed, total);
+    }
+
+    private string FindStepName(string? id)
+    {
+        lock (_lock) return Find(id)?.StepName ?? "";
+    }
+
+    /// <summary>Kaam ruka: kul timer NAHI rukta, rukne ka
+    /// waqfa kab/kitni dair/wajah alag note hota hai.</summary>
+    public void Pause(string? id, string reason)
+    {
+        lock (_lock)
+        {
+            var session = Find(id);
+            if (session is null || session.CompletedWork) return;
+            var clean = Clean(reason) is { Length: > 0 } r
+                ? r : "wajah maloom nahi";
+            StartPause(session, Now(), clean, "explicit");
+            session.Paused = true;
+            session.Reason = clean;
+        }
+    }
+
+    public void Resume(string? id, string? stepName = null)
+    {
+        lock (_lock)
+        {
+            var session = Find(id);
+            if (session is null || session.CompletedWork) return;
+            var now = Now();
+            EndPause(session, now);
+            session.Paused = false;
+            session.Reason = "";
+            session.LastProgressAt = now;
+            if (Clean(stepName) is { Length: > 0 } clean &&
+                clean != session.StepName)
+            {
+                CloseStep(session, now, finished: true);
+                session.StepName = clean;
+                session.StepStartedAt = now;
+                session.StepPausedAccumulated = TimeSpan.Zero;
+                session.StepPauseStartedAt = null;
+            }
+            MaybeStart(session, now);
+        }
+    }
+
+    /// <summary>Kaam mukammal: kul time (start se ab tak,
+    /// ruka waqt samet) + asal kaam + ruka time/wajah report,
+    /// gintee poori, har step ka time note.</summary>
+    public void Complete(string? id, int? completed = null,
+        int? total = null)
+    {
+        lock (_lock)
+        {
+            var session = Find(id);
+            if (session is null) return;
+            var now = Now();
+            if (total is > 0) session.Total = total;
+            session.Completed = session.Total is not null
+                ? session.Total
+                : ClampCount(completed, session.Total)
+                    ?? session.Completed;
+            EndPause(session, now);
+            FreezeActive(session, now);
+            CloseStep(session, now, finished: true);
+            session.FinishedAt = now;
+            session.Paused = false;
+            session.Reason = "";
+            session.CompletedWork = true;
+            _stack.Remove(session);
+            _lastFinished = session;
+            RestartTop(now);
+        }
+    }
+
+    /// <summary>Kaam ruk gaya (fail): mukammal nahi lagta,
+    /// "Ruka hua hai — wajah" + gintee wahin ki wahin.</summary>
+    public void Fail(string? id, string reason,
+        int? completed = null, int? total = null)
+    {
+        lock (_lock)
+        {
+            var session = Find(id);
+            if (session is null) return;
+            var now = Now();
+            if (total is > 0) session.Total = total;
+            if (completed is not null)
+                session.Completed = ClampCount(completed,
+                    session.Total);
+            var clean = Clean(reason) is { Length: > 0 } r
+                ? r : "kaam ke darmiyan masla aa gaya";
+            if (session.PauseStartedAt is null)
+                StartPause(session, now, clean, "fail");
+            EndPause(session, now);
+            FreezeActive(session, now);
+            CloseStep(session, now, finished: false);
+            session.FinishedAt = now;
+            session.Paused = true;
+            session.CompletedWork = false;
+            session.Reason = clean;
+            _stack.Remove(session);
+            _lastFinished = session;
+            RestartTop(now);
+        }
+    }
+
+    /// <summary>STOP / offline: kul timer chalta rahega,
+    /// rukne ka waqfa wajah ke saath note; wapas online/ON
+    /// ho to kaam wahin se jaari.</summary>
+    public void SetExternal(bool stopped, bool offline,
+        string? reason = null)
+    {
+        lock (_lock)
+        {
+            var now = Now();
+            var wasBlocked = _stopped || _offline;
+            _stopped = stopped;
+            _offline = offline;
+            _externalReason = Clean(reason);
+            var blocked = stopped || offline;
+            if (_stack.Count == 0) return;
+            var top = _stack[^1];
+            if (blocked && !wasBlocked)
+                StartPause(top, now,
+                    stopped ? "STOP hai" : "offline hai",
+                    "external");
+            else if (!blocked && wasBlocked &&
+                     !top.CompletedWork)
+            {
+                // Sirf bahar wala ruka khatam; pehle se explicit
+                // ruka ho to woh barqarar rahega.
+                if (top.PauseKind == "external")
+                    EndPause(top, now);
+                if (!top.Paused)
+                {
+                    top.LastProgressAt = now;
+                    MaybeStart(top, now);
+                }
+            }
+        }
+    }
+
+    public WorkStatusSnapshot Snapshot()
+    {
+        lock (_lock)
+        {
+            var now = Now();
+            var session = _stack.Count > 0
+                ? _stack[^1] : _lastFinished;
+
+            // Progress na ho to khamoshi nahi: hadd ke baad
+            // ruka hua + wajah; kul timer phir bhi chalta
+            // rahega, rukne ka waqfa hadd se note hoga.
+            if (session is not null && _stack.Count > 0 &&
+                !session.Paused && !session.CompletedWork &&
+                !_stopped && !_offline &&
+                now - session.LastProgressAt >= _noProgressAfter)
+            {
+                var pauseAt = session.LastProgressAt +
+                    _noProgressAfter;
+                var pauseReason =
+                    $"{(int)_noProgressAfter.TotalSeconds} second " +
+                    "se naya progress nahi — jawab ka intezar hai";
+                StartPause(session, pauseAt, pauseReason,
+                    "no-progress");
+                session.Paused = true;
+                session.Reason = pauseReason;
+            }
+
+            WorkPillState state;
+            string label, color, reason = "";
+            if (_stopped)
+            {
+                state = WorkPillState.Stopped;
+                label = "STOP hai";
+                color = "laal";
+                reason = _externalReason.Length > 0
+                    ? _externalReason
+                    : "Dobara ON sirf PC par app se hoga";
+            }
+            else if (_offline)
+            {
+                state = WorkPillState.Offline;
+                label = "Offline hai";
+                color = "laal";
+                reason = _externalReason.Length > 0
+                    ? _externalReason
+                    : "rabta wapas aate hi kaam wahin se jaari hoga";
+            }
+            else if (session is null)
+            {
+                state = WorkPillState.Ready;
+                label = "Tayyar hai";
+                color = "hara";
+            }
+            else if (_stack.Count > 0 && !session.Paused)
+            {
+                state = WorkPillState.Working;
+                label = "Kaam kar raha hai";
+                color = "hara";
+            }
+            else if (session.CompletedWork)
+            {
+                state = WorkPillState.Completed;
+                label = "Mukammal ho gaya";
+                color = "hara";
+            }
+            else
+            {
+                state = WorkPillState.Paused;
+                label = "Ruka hua hai";
+                color = "peela";
+                reason = session.Reason.Length > 0
+                    ? session.Reason : "wajah maloom nahi";
+            }
+
+            var elapsed = session is null
+                ? TimeSpan.Zero : ElapsedOf(session, now);
+            var active = session is null
+                ? TimeSpan.Zero : ActiveOf(session, now);
+            var pausedElapsed = session is null
+                ? TimeSpan.Zero : PausedOf(session, now);
+            var pauseEvents = session is null
+                ? new List<WorkPauseEvent>()
+                : PauseEventsOf(session, now);
+            var timings = session is null
+                ? new List<WorkStepTiming>()
+                : TimingsOf(session, now);
+            var progress = session?.Total is > 0
+                ? $"{session.Completed ?? 0}/{session.Total}"
+                : "";
+            return new WorkStatusSnapshot(
+                state, label, color,
+                session?.WorkName ?? "",
+                session?.StepName ?? "",
+                elapsed, FormatDuration(elapsed),
+                session?.Completed, session?.Total,
+                progress, reason,
+                // Kul timer rukay/offline/STOP par bhi chalta
+                // hai; sirf mukammal/ruka-fail ke baad band.
+                _stack.Count > 0,
+                timings, active, pausedElapsed, pauseEvents);
+        }
+    }
+
+    /// <summary>minute:second (ghanta ho to ghanta:minute:second).</summary>
+    public static string FormatDuration(TimeSpan value)
+    {
+        if (value < TimeSpan.Zero) value = TimeSpan.Zero;
+        var totalSeconds = (long)Math.Floor(value.TotalSeconds);
+        var seconds = totalSeconds % 60;
+        var minutes = totalSeconds / 60 % 60;
+        var hours = totalSeconds / 3600;
+        return hours > 0
+            ? $"{hours}:{minutes:00}:{seconds:00}"
+            : $"{minutes}:{seconds:00}";
+    }
+
+    private Session? Find(string? id)
+    {
+        if (!string.IsNullOrWhiteSpace(id))
+            return _stack.LastOrDefault(s => s.Id == id);
+        return _stack.Count > 0 ? _stack[^1] : null;
+    }
+
+    private static int? ClampCount(int? completed, int? total)
+    {
+        if (completed is null) return null;
+        var value = Math.Max(0, completed.Value);
+        return total is > 0 ? Math.Min(value, total.Value) : value;
+    }
+
+    private void MaybeStart(Session session, DateTimeOffset now)
+    {
+        if (_stopped || _offline || session.Paused ||
+            session.CompletedWork ||
+            _stack.Count == 0 || _stack[^1] != session)
+            return;
+        session.ActiveSince ??= now;
+    }
+
+    private static void FreezeActive(Session session,
+        DateTimeOffset now)
+    {
+        if (session.ActiveSince is { } since)
+        {
+            if (now > since)
+                session.ActiveAccumulated += now - since;
+            session.ActiveSince = null;
+        }
+    }
+
+    /// <summary>Rukne ka waqfa shuru: kab + wajah note, asal
+    /// kaam time rukta hai, kul timer chalta rehta hai.</summary>
+    private static void StartPause(Session session,
+        DateTimeOffset now, string reason, string kind)
+    {
+        FreezeActive(session, now);
+        if (session.PauseStartedAt is not null)
+        {
+            // Pehle se ruka hai: explicit wajah bahar wali par
+            // jeetay taake online honay par khud na chal pare.
+            if (kind == "explicit")
+            {
+                session.PauseKind = kind;
+                session.PauseReasonOpen = reason;
+            }
+            return;
+        }
+        session.PauseStartedAt = now;
+        session.PauseKind = kind;
+        session.PauseReasonOpen = reason;
+        session.StepPauseStartedAt ??= now;
+    }
+
+    private static void EndPause(Session session,
+        DateTimeOffset now)
+    {
+        if (session.PauseStartedAt is not { } since) return;
+        var duration = now > since ? now - since : TimeSpan.Zero;
+        session.PausedAccumulated += duration;
+        if (session.StepPauseStartedAt is { } stepSince)
+        {
+            if (now > stepSince)
+                session.StepPausedAccumulated += now - stepSince;
+            session.StepPauseStartedAt = null;
+        }
+        session.PauseEvents.Add(new WorkPauseEvent(
+            session.PauseReasonOpen,
+            since.ToString("o"),
+            since > session.StartedAt
+                ? since - session.StartedAt : TimeSpan.Zero,
+            duration, Finished: true));
+        session.PauseStartedAt = null;
+        session.PauseKind = "";
+        session.PauseReasonOpen = "";
+    }
+
+    private void RestartTop(DateTimeOffset now)
+    {
+        if (_stack.Count == 0) return;
+        var top = _stack[^1];
+        top.LastProgressAt = now;
+        MaybeStart(top, now);
+    }
+
+    /// <summary>Kul time: start se mukammal/ab tak, ruka
+    /// waqt samet. Kabhi freeze nahi hota darmiyan mein.</summary>
+    private static TimeSpan ElapsedOf(Session session,
+        DateTimeOffset now)
+    {
+        var end = session.FinishedAt ?? now;
+        return end > session.StartedAt
+            ? end - session.StartedAt : TimeSpan.Zero;
+    }
+
+    private static TimeSpan ActiveOf(Session session,
+        DateTimeOffset now) =>
+        session.ActiveAccumulated +
+        (session.ActiveSince is { } since && now > since
+            ? now - since : TimeSpan.Zero);
+
+    private static TimeSpan PausedOf(Session session,
+        DateTimeOffset now) =>
+        session.PausedAccumulated +
+        (session.PauseStartedAt is { } since && now > since
+            ? now - since : TimeSpan.Zero);
+
+    private static List<WorkPauseEvent> PauseEventsOf(
+        Session session, DateTimeOffset now)
+    {
+        var list = session.PauseEvents.ToList();
+        if (session.PauseStartedAt is { } since)
+            list.Add(new WorkPauseEvent(
+                session.PauseReasonOpen, since.ToString("o"),
+                since > session.StartedAt
+                    ? since - session.StartedAt : TimeSpan.Zero,
+                now > since ? now - since : TimeSpan.Zero,
+                Finished: false));
+        return list;
+    }
+
+    private static TimeSpan StepPausedOf(Session session,
+        DateTimeOffset now) =>
+        session.StepPausedAccumulated +
+        (session.StepPauseStartedAt is { } since && now > since
+            ? now - since : TimeSpan.Zero);
+
+    private static void CloseStep(Session session,
+        DateTimeOffset now, bool finished)
+    {
+        if (session.StepName.Length == 0) return;
+        var duration = now > session.StepStartedAt
+            ? now - session.StepStartedAt : TimeSpan.Zero;
+        if (session.Timings.Count > 0 &&
+            session.Timings[^1].Step == session.StepName &&
+            duration == TimeSpan.Zero)
+            return;
+        session.Timings.Add(new WorkStepTiming(
+            session.StepName, duration, finished,
+            StepPausedOf(session, now)));
+    }
+
+    private static List<WorkStepTiming> TimingsOf(
+        Session session, DateTimeOffset now)
+    {
+        var list = session.Timings.ToList();
+        if (session.FinishedAt is null &&
+            session.StepName.Length > 0 &&
+            (list.Count == 0 ||
+             list[^1].Step != session.StepName))
+        {
+            var duration = now > session.StepStartedAt
+                ? now - session.StepStartedAt : TimeSpan.Zero;
+            list.Add(new WorkStepTiming(
+                session.StepName, duration, Finished: false,
+                StepPausedOf(session, now)));
+        }
+        return list;
+    }
+}

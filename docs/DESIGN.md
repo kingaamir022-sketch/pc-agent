@@ -925,3 +925,24 @@ voice+clips CapCut mein set.
   ghair-extreme par sirf tray khabar "PC band nahi hoga",
   window/focus nahi cheenna, header Alert 1/3 nahi; band
   button sirf alerting/countdown mein visible.
+
+## v0.10.2 status patti + timer
+
+- User order: screen upar chhoti status patti/pill hamesha,
+  kaam wali app dhake nahi; Kaam kar raha hai / Ruka hua hai /
+  STOP hai / Offline hai / Mukammal ho gaya, rang hara/peela/
+  laal; kaam ka naam + abhi konsa step; timer minute:second,
+  kaam rukay to timer NAHI rukega (correction 2026-12-27),
+  rukne ka time kab/kitni dair/wajah alag note, mukammal
+  report kul + asal kaam + ruka time/wajah, har
+  step time note; gintee 23/42; progress na ho to Ruka hua
+  hai — wajah, khamoshi nahi.
+- Core `WorkStatusTracker`: asal commands se kaam/step/gintee
+  (params workName/workStep/workCompleted/workTotal, bound
+  task step, gui.batch action i/total), kul timer start se mukammal tak
+  kabhi freeze nahi, asal kaam/ruka time alag, no-progress
+  15s par ruka + wajah, step timings (kul/ruka/asal) speed ke
+  liye, status.ping mein workStatus payload.
+- App `StatusPillForm`: upar beech chhoti pill, TopMost,
+  focus nahi cheenti, drag jagah yaad, double-click app,
+  500ms refresh sirf tabdeeli/second par paint, DPI scale.

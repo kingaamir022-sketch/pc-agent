@@ -198,6 +198,25 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.10.2 — status patti + timer
+
+- Screen upar chhoti status patti hamesha rehti hai, kaam
+  wali app ko zyada nahi dhakti. Drag se jagah badal sakte
+  hain, jagah yaad rehti hai; double-click par app khulti hai.
+- Patti par halat rang ke saath: **Kaam kar raha hai**
+  (hara), **Ruka hua hai** (peela, wajah ke saath), **STOP
+  hai** (laal), **Offline hai** (laal), **Mukammal ho gaya**
+  (hara).
+- Kaam ka naam, abhi konsa step, gintee (masalan 23/42) aur
+  timer minute:second saaf dikhta hai. Kaam rukay to bhi
+  timer NAHI rukta — start se mukammal tak kul time chalta
+  rehta hai. Rukne ka time alag note hota hai (kab, kitni
+  dair, wajah); mukammal report mein kul time, asal kaam
+  time aur ruka time/wajah saaf milta hai. Har step ka time note hota hai taake pata chale
+  konsa step slow hai.
+- Kuch dair naya progress na aye to patti khud "Ruka hua
+  hai — wajah" dikhati hai, khamoshi nahi rehti.
+
 ### v0.10.1 — health dialog kaam beech nahi
 
 - Windows critical errors (24 ghante mein 5 par khabar,

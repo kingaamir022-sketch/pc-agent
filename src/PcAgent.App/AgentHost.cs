@@ -31,6 +31,10 @@ public sealed class AgentHost : IDisposable
     public SecurityMonitor Security { get; }
     public ActivityLog ActivityLog { get; }
     public CommandDispatcher Dispatcher { get; }
+    /// <summary>v0.10.2 status patti + timer ka tracker:
+    /// dispatcher isi mein kaam/step/gintee likhta hai, patti
+    /// isi ka snapshot dikhati hai.</summary>
+    public WorkStatusTracker WorkStatus { get; } = new();
     public WindowsOsLayer Os { get; } = new();
     public RelayClient Relay { get; }
     public LoopbackServer Loopback { get; }
@@ -196,6 +200,7 @@ public sealed class AgentHost : IDisposable
             EvidenceDirectory = Path.Combine(DataDir, "evidence"),
             // Comment reply duplicate/rate: sirf hash+waqt save hota
             // hai, reply text kabhi nahi.
+            WorkStatus = WorkStatus,
             CommentGuard = new CommentReplyGuard(
                 storePath: Path.Combine(DataDir, "comment-replies.json")),
         };
@@ -240,6 +245,7 @@ public sealed class AgentHost : IDisposable
                     "STOP mode hai. Dobara ON karke Login page se " +
                     "phir login karein.";
             }
+            WorkStatus.SetExternal(stopped, offline: false);
             SendLoginStatusToRelay();
             StateChanged?.Invoke();
         };

@@ -37,7 +37,8 @@ string TempDir(string name)
     TaskCheckpointManager? tasks = null, WorkspaceManager? workspaces = null,
     ConnectorRegistry? connectors = null, HealthMonitor? health = null,
     ShellManager? shell = null, AgentSettings? settings = null,
-    CommentReplyGuard? commentGuard = null)
+    CommentReplyGuard? commentGuard = null,
+    WorkStatusTracker? workStatus = null)
 {
     var os = new FakeOs();
     var stop = new EmergencyStopState();
@@ -50,6 +51,7 @@ string TempDir(string name)
         Os = os,
         Settings = () => settings,
         CommentGuard = commentGuard ?? new CommentReplyGuard(),
+        WorkStatus = workStatus ?? new WorkStatusTracker(),
         IsPaired = () => true,
         DeviceName = "TestPC",
         Stop = stop,
@@ -6539,6 +6541,171 @@ TestAsync("health dialog v0.10.1: critical errors band nahi, window nahi cheeneg
         "window/button sirf extreme par");
 });
 
+
+// ---------- v0.10.2 status patti + timer ----------
+TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", async () =>
+{
+    var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now,
+        TimeSpan.FromSeconds(15));
+    var snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Ready, snap.State);
+    AssertEq("hara", snap.ColorName);
+    // Kaam shuru 23/42. 65s progress na aye to ruka + wajah,
+    // lekin KUL timer chalta rahega (correction 2026-12-27).
+    var id = tracker.Begin("PageCommand recheck",
+        "Dashboard scroll", completed: 23, total: 42);
+    now = now.AddSeconds(65);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Paused, snap.State);
+    AssertEq("23/42", snap.ProgressText);
+    AssertEq("1:05", snap.ElapsedText);
+    AssertEq("0:15", snap.ActiveText);
+    AssertEq("0:50", snap.PausedText);
+    Assert(snap.TimerRunning, "kul timer ruka nahi");
+    Assert(snap.Reason.Contains("progress nahi"), snap.Reason);
+    // Naya step: purane step kul/ruka/asal time note.
+    tracker.UpdateStep(id, "All Pages scroll", 24, 42);
+    now = now.AddSeconds(10);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Working, snap.State);
+    AssertEq("Kaam kar raha hai", snap.Label);
+    AssertEq("24/42", snap.ProgressText);
+    AssertEq("1:15", snap.ElapsedText);
+    Assert(snap.StepTimings[0].Step == "Dashboard scroll" &&
+           snap.StepTimings[0].DurationText == "1:05" &&
+           snap.StepTimings[0].PausedText == "0:50" &&
+           snap.StepTimings[0].ActiveText == "0:15",
+        "step kul/ruka/asal time");
+    // Explicit ruka 5 minute: kul timer aage, ruka alag.
+    tracker.Pause(id, "approval ka intezar hai");
+    now = now.AddMinutes(5);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Paused, snap.State);
+    AssertEq("peela", snap.ColorName);
+    AssertEq("6:15", snap.ElapsedText);
+    AssertEq("0:25", snap.ActiveText);
+    AssertEq("5:50", snap.PausedText);
+    Assert(snap.TimerRunning, "ruka par bhi kul timer chale");
+    Assert(snap.PauseEvents!.Any(e =>
+        e.Reason.Contains("approval") &&
+        e.DurationText == "5:00" && !e.Finished),
+        "rukne ka waqfa kab/kitni dair/wajah");
+    tracker.Resume(id);
+    now = now.AddSeconds(10);
+    AssertEq("6:25", tracker.Snapshot().ElapsedText);
+    // Offline 2 minute + STOP 1 minute: kul timer chale.
+    tracker.SetExternal(stopped: false, offline: true,
+        "relay offline hai");
+    now = now.AddMinutes(2);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Offline, snap.State);
+    AssertEq("laal", snap.ColorName);
+    AssertEq("8:25", snap.ElapsedText);
+    tracker.SetExternal(stopped: false, offline: false);
+    now = now.AddSeconds(10);
+    tracker.SetExternal(stopped: true, offline: false);
+    now = now.AddMinutes(1);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Stopped, snap.State);
+    AssertEq("STOP hai", snap.Label);
+    AssertEq("9:35", snap.ElapsedText);
+    tracker.SetExternal(stopped: false, offline: false);
+    // Progress na ho to ruka + wajah, kul timer phir bhi chale.
+    now = now.AddSeconds(20);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Paused, snap.State);
+    AssertEq("9:55", snap.ElapsedText);
+    now = now.AddMinutes(3);
+    AssertEq("12:55", tracker.Snapshot().ElapsedText);
+    // Mukammal report: kul + asal + ruka time/wajah.
+    tracker.Progress(id, 42, 42, "Aakhri page");
+    now = now.AddSeconds(10);
+    tracker.Complete(id);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Completed, snap.State);
+    AssertEq("Mukammal ho gaya", snap.Label);
+    AssertEq("42/42", snap.ProgressText);
+    AssertEq("13:05", snap.ElapsedText);
+    AssertEq("1:10", snap.ActiveText);
+    AssertEq("11:55", snap.PausedText);
+    Assert(!snap.TimerRunning, "mukammal par timer band");
+    Assert(snap.TimeReport.Contains("Kul time 13:05") &&
+           snap.TimeReport.Contains("asal kaam 1:10") &&
+           snap.TimeReport.Contains("ruka 11:55") &&
+           snap.TimeReport.Contains("approval") &&
+           snap.TimeReport.Contains("offline"),
+        snap.TimeReport);
+    Assert(snap.StepTimings.Count >= 3 &&
+           snap.StepTimings.Any(t =>
+               t.Step == "All Pages scroll" &&
+               t.PausedDuration > TimeSpan.FromMinutes(10)),
+        "slow step ruka time samet pakra jaye");
+    now = now.AddMinutes(10);
+    AssertEq("13:05", tracker.Snapshot().ElapsedText);
+    // Fail: mukammal nahi, ruka + wajah + gintee wahin.
+    var id2 = tracker.Begin("Video export", "CapCut export",
+        3, 5);
+    now = now.AddSeconds(10);
+    tracker.Fail(id2, "CapCut jawab nahi de raha", 3, 5);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Paused, snap.State);
+    AssertEq("3/5", snap.ProgressText);
+    AssertEq("0:10", snap.ElapsedText);
+    Assert(snap.Reason.Contains("CapCut"), snap.Reason);
+    // Patti jagah: upar beech, chhoti, screen andar.
+    var (x, y, w, h) = StatusPillLayout.Place(
+        0, 0, 1920, 1040, 900, 78, 12);
+    AssertEq(78, h);
+    Assert(w <= 1904 && x >= 0 && y == 12 &&
+           x + w <= 1920, "patti upar beech andar");
+    // Asal command: gui.batch gintee + mukammal,
+    // status.ping patti nahi badalta.
+    var live = new WorkStatusTracker();
+    var (dispatcher, _, _) = MakeDispatcher(workStatus: live);
+    var batch = await dispatcher.DispatchAsync(
+        CommandObj.Create("gui.batch", new
+        {
+            workName = "PageCommand recheck",
+            actions = new object[]
+            {
+                new { action = "click", x = 10, y = 20 },
+                new { action = "wait", ms = 1 },
+                new { action = "screenshot" },
+            },
+        }));
+    Assert(batch.Ok, batch.Error?.Message);
+    snap = live.Snapshot();
+    AssertEq(WorkPillState.Completed, snap.State);
+    AssertEq("PageCommand recheck", snap.WorkName);
+    AssertEq("3/3", snap.ProgressText);
+    Assert(snap.StepTimings.Count >= 3,
+        "batch har action step time");
+    var ping = await dispatcher.DispatchAsync(
+        CommandObj.Create("status.ping"));
+    Assert(ping.Ok, ping.Error?.Message);
+    AssertEq("PageCommand recheck", live.Snapshot().WorkName);
+    Assert(ping.Data!.AsObject()["workStatus"] is not null,
+        "status.ping workStatus payload");
+    // Source pin: patti hamesha, focus nahi cheenti, upar.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var pill = File.ReadAllText(Path.Combine(dir!.FullName,
+        "src", "PcAgent.App", "StatusPillForm.cs"));
+    Assert(pill.Contains("ShowWithoutActivation") &&
+           pill.Contains("TopMost = true") &&
+           pill.Contains("snapshot.ElapsedText"),
+        "patti upar, focus nahi, kul timer");
+    var main = File.ReadAllText(Path.Combine(dir.FullName,
+        "src", "PcAgent.App", "MainForm.cs"));
+    Assert(main.Contains("EnsureStatusPill") &&
+           main.Contains("status_pill"), "patti hamesha shuru");
+    AssertEq("0.10.2", File.ReadAllText(Path.Combine(
+        dir.FullName, "VERSION")).Trim());
+});
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)

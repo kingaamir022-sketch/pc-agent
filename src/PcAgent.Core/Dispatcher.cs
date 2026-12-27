@@ -58,6 +58,10 @@ public sealed class DispatcherOptions
     /// <summary>Comment reply policy guard (duplicate + rate limit).
     /// Host app data dir mein hash-only store deta hai.</summary>
     public CommentReplyGuard CommentGuard { get; init; } = new();
+    /// <summary>v0.10.2 status patti + timer: har asal command
+    /// yahan kaam/step/gintee deti hai, patti snapshot dikhati
+    /// hai. Host app wahi instance patti ko deta hai.</summary>
+    public WorkStatusTracker WorkStatus { get; init; } = new();
     private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
     public long UptimeSec => (long)(DateTimeOffset.UtcNow - _startedAt).TotalSeconds;
 }
@@ -221,6 +225,11 @@ public sealed class CommandDispatcher
         string type = command?.Type ?? "";
         string? category = null;
         ResultObj result;
+        // v0.10.2 status patti: asal kaam shuru hotay hi naam +
+        // step + gintee + timer. Halat-check wali commands
+        // (status/health/care/permission) patti nahi badaltin,
+        // warna har check par "Mukammal" jhalakta rahega.
+        var workId = BeginWorkStatus(command, id, type);
         try
         {
             result = await DispatchInnerAsync(command!, id, type, local,
@@ -271,11 +280,141 @@ public sealed class CommandDispatcher
                 result.Error.Code, type, result.Error.Message,
                 completed, total, failed));
         }
+        FinishWorkStatus(workId, command, type, result);
         _opt.Log?.Append(id, type, result.Ok, result.Error?.Code,
             result.DurationMs, category,
             CommandOrigins.Name(CommandOrigins.Parse(command?.Origin)),
             SafeWorkLabel(command, type));
         return result;
+    }
+
+
+    private static bool IsStatusCheckOnly(string type) =>
+        type is CommandTypes.StatusPing or
+            CommandTypes.HealthStatus or
+            CommandTypes.CareStatus or
+            CommandTypes.PermissionStatus;
+
+    private static string? SafeOptString(JsonElement p, string name)
+    {
+        try { return OptString(p, name); } catch { return null; }
+    }
+
+    private static int? SafeOptInt(JsonElement p, string name)
+    {
+        try { return OptInt(p, name); } catch { return null; }
+    }
+
+    /// <summary>Status patti ke liye kaam shuru karo. Naam/step/
+    /// gintee mehfooz jagah se: params workName/workStep/
+    /// workCompleted/workTotal (controller bara kaam 23/42 de
+    /// sakta hai), bound task ka title/step, gui.batch actions,
+    /// warna saade alfaaz mein command ka naam. Script/text/
+    /// password/file content kabhi naam nahi banta.</summary>
+    private string? BeginWorkStatus(CommandObj? command,
+        string id, string type)
+    {
+        try
+        {
+            if (command is null || type.Length == 0 ||
+                IsStatusCheckOnly(type))
+                return null;
+            var p = command.Params;
+            var workName = SafeOptString(p, "workName") ??
+                SafeWorkLabel(command, type) ??
+                PlainActivity.Describe(type, true);
+            var stepName = SafeOptString(p, "workStep");
+            int? completed = SafeOptInt(p, "workCompleted");
+            int? total = SafeOptInt(p, "workTotal");
+            if (SafeOptString(p, "taskId") is { } tid &&
+                _opt.Tasks.Get(tid) is { } task)
+            {
+                if (SafeOptString(p, "workName") is null &&
+                    task.Title.Length > 0)
+                    workName = task.Title;
+                var stepIndex = SafeOptInt(p, "stepIndex");
+                var step = stepIndex is not null
+                    ? task.Steps.FirstOrDefault(
+                        x => x.Index == stepIndex.Value)
+                    : task.NextStep();
+                stepName ??= step?.Title;
+                total ??= task.Steps.Count > 0
+                    ? task.Steps.Count : null;
+                completed ??= task.Steps.Count(x =>
+                    x.Status == StepStatuses.Done);
+            }
+            if (type == CommandTypes.GuiBatch &&
+                Prop(p, "actions") is { ValueKind:
+                    JsonValueKind.Array } actions)
+            {
+                total ??= actions.GetArrayLength();
+                completed ??= 0;
+                stepName ??= "Screen par kaam shuru";
+            }
+            if (type == CommandTypes.TaskCreate &&
+                Prop(p, "steps") is { ValueKind:
+                    JsonValueKind.Array } steps)
+            {
+                total ??= steps.GetArrayLength();
+                completed ??= 0;
+            }
+            return _opt.WorkStatus.Begin(workName, stepName,
+                completed, total, id: id);
+        }
+        catch { return null; }
+    }
+
+    private void FinishWorkStatus(string? workId,
+        CommandObj? command, string type, ResultObj result)
+    {
+        if (workId is null) return;
+        try
+        {
+            int? completed = null, total = null;
+            if (result.Data is System.Text.Json.Nodes.JsonObject d)
+            {
+                completed = d["completed"]?.GetValue<int?>();
+                total = d["total"]?.GetValue<int?>();
+            }
+            if (command is not null &&
+                SafeOptString(command.Params, "taskId") is { } tid &&
+                _opt.Tasks.Get(tid) is { } task &&
+                task.Steps.Count > 0)
+            {
+                total ??= task.Steps.Count;
+                completed ??= task.Steps.Count(x =>
+                    x.Status == StepStatuses.Done);
+            }
+            completed ??= SafeOptInt(
+                command?.Params ?? default, "workCompleted");
+            total ??= SafeOptInt(
+                command?.Params ?? default, "workTotal");
+            if (result.Ok)
+            {
+                if (type == CommandTypes.TaskPause)
+                    _opt.WorkStatus.Pause(workId,
+                        "kaam roka gaya hai — resume par wahin se " +
+                        "jaari hoga");
+                else
+                    _opt.WorkStatus.Complete(workId,
+                        completed, total);
+            }
+            else
+            {
+                var reason = result.Error?.Message ??
+                    "kaam ke darmiyan masla aa gaya";
+                // Report ki saaf wajah patti par (lamba English
+                // error nahi).
+                if (result.Report is
+                    System.Text.Json.Nodes.JsonObject report &&
+                    report["reason"]?.GetValue<string>() is
+                        { Length: > 0 } cleanReason)
+                    reason = cleanReason;
+                _opt.WorkStatus.Fail(workId, reason,
+                    completed, total);
+            }
+        }
+        catch { /* patti ki wajah se kaam ka jawab na rukay */ }
     }
 
     /// <summary>Recent-work ke liye asal kaam ka mehfooz naam:
@@ -694,6 +833,8 @@ public sealed class CommandDispatcher
                             : PktTime.FormatSafe(t.PausedAtUtc),
                         pendingApproval = t.PendingApproval,
                     }).ToList(),
+                    workStatus = _opt.WorkStatus.Snapshot()
+                        .ToPayload(),
                     activeWorkspaceId = _opt.Workspaces.ActiveWorkspaceId,
                     channels = _opt.Connectors.ListChannels().Select(
                         c => ChannelPayload(c)).ToList(),
@@ -2302,6 +2443,27 @@ public sealed class CommandDispatcher
             ["wait"] = "wait",
         };
 
+    private static string el0Label(JsonElement el)
+    {
+        var name = el.ValueKind == JsonValueKind.Object
+            ? SafeOptString(el, "action") ??
+              SafeOptString(el, "type") : null;
+        return name?.Trim().ToLowerInvariant() switch
+        {
+            "click" or "mouse.click" => "click",
+            "move" or "mouse.move" => "mouse move",
+            "drag" or "mouse.drag" => "drag",
+            "scroll" or "mouse.scroll" => "scroll",
+            "type" or "keyboard.type" => "likhna",
+            "key" or "keyboard.key" => "key dabana",
+            "hotkey" or "keyboard.hotkey" => "shortcut",
+            "screenshot" or "screen.screenshot" =>
+                "screen ki tasveer",
+            "wait" => "intezar",
+            _ => "screen kaam",
+        };
+    }
+
     private async Task<object> ExecuteGuiBatchAsync(CommandObj cmd,
         int timeoutMs, CancellationToken ct)
     {
@@ -2341,6 +2503,15 @@ public sealed class CommandDispatcher
 
         for (int i = 0; i < actions.Count; i++)
         {
+            // v0.10.2 patti: abhi konsa action + gintee i/total.
+            try
+            {
+                var actionLabel = el0Label(actions[i]);
+                _opt.WorkStatus.UpdateStep(cmd.Id,
+                    $"Action {i + 1}/{actions.Count}: {actionLabel}",
+                    i, actions.Count);
+            }
+            catch { }
             var el = actions[i];
             if (el.ValueKind != JsonValueKind.Object)
                 return Partial(i, ErrorCodes.InvalidCommand,
@@ -2375,6 +2546,12 @@ public sealed class CommandDispatcher
                 if (ms > 0) await Task.Delay(ms, ct).ConfigureAwait(false);
                 results.Add(new { index = i, action = name, ok = true,
                     data = new { waitedMs = ms } });
+                try
+                {
+                    _opt.WorkStatus.Progress(cmd.Id, i + 1,
+                        actions.Count);
+                }
+                catch { }
                 continue;
             }
 
@@ -2498,6 +2675,12 @@ public sealed class CommandDispatcher
             if (!string.IsNullOrWhiteSpace(commentReplyText))
                 _opt.CommentGuard.Record(commentReplyText);
             results.Add(new { index = i, action = name, ok = true, data });
+            try
+            {
+                _opt.WorkStatus.Progress(cmd.Id, i + 1,
+                    actions.Count);
+            }
+            catch { }
         }
         return new
         {

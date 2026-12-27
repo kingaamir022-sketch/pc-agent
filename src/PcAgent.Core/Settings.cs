@@ -23,6 +23,13 @@ public sealed class AgentSettings
     public int FloatingAssistantX { get; set; } = -1;
     [JsonPropertyName("floatingAssistantY")]
     public int FloatingAssistantY { get; set; } = -1;
+    /// <summary>v0.10.2 status patti ki jagah (drag se badle to
+    /// yaad rahe); -1 = screen upar beech default. Patti hamesha
+    /// dikhti hai, band karne ka option nahi (user order).</summary>
+    [JsonPropertyName("statusPillX")]
+    public int StatusPillX { get; set; } = -1;
+    [JsonPropertyName("statusPillY")]
+    public int StatusPillY { get; set; } = -1;
     /// <summary>"ask" (default) or "normal". Neither skips sensitive approval.</summary>
     [JsonPropertyName("permissionMode")] public string PermissionMode { get; set; } = "ask";
     /// <summary>Permission center (v0.5.0): category id -> ON/OFF.
@@ -302,6 +309,10 @@ public sealed class AgentSettings
             FloatingAssistantX = -1;
         if (FloatingAssistantY < -1 || FloatingAssistantY > 100000)
             FloatingAssistantY = -1;
+        if (StatusPillX < -1 || StatusPillX > 100000)
+            StatusPillX = -1;
+        if (StatusPillY < -1 || StatusPillY > 100000)
+            StatusPillY = -1;
         RelayUrl = (RelayUrl ?? "").Trim().TrimEnd('/');
         DeviceName = (DeviceName ?? "").Trim();
         LoginEmail = EmailUtil.Normalize(LoginEmail);

@@ -65,6 +65,7 @@ public sealed class MainForm : Form
     private readonly NumericUpDown _editingThreshold = new();
     private readonly TextBox _editingSafeApps = new();
     private FloatingAssistantForm? _floating;
+    private StatusPillForm? _statusPill;
     private readonly ComboBox _permissionMode = new();
     private readonly TextBox _relayUrlBox = new();
     private readonly Panel _updateBanner = new();
@@ -473,6 +474,7 @@ public sealed class MainForm : Form
                 if (!Visible)
                 {
                     try { _floating?.RefreshState(); } catch { }
+                    try { _statusPill?.RefreshPill(); } catch { }
                     return;
                 }
                 // Switch ke dauran ruka refresh yahan poora ho
@@ -558,6 +560,10 @@ public sealed class MainForm : Form
                     // par. Fail ho to app phir bhi chalti rahe.
                     _host.StartupGuard.TryRun(EnsureFloatingAssistant,
                         "floating_assistant");
+                    // v0.10.2 status patti hamesha upar (floating
+                    // setting se alag, band nahi hoti).
+                    _host.StartupGuard.TryRun(EnsureStatusPill,
+                        "status_pill");
                     _timing?.Mark("deferred_floating_done");
                     AppendTimingLog();
                 }, "deferred_startup");
@@ -680,6 +686,9 @@ public sealed class MainForm : Form
             try { _floating?.Close(); _floating?.Dispose(); }
             catch { }
             _floating = null;
+            try { _statusPill?.Close(); _statusPill?.Dispose(); }
+            catch { }
+            _statusPill = null;
             if (_tray is not null)
             {
                 _tray.Visible = false;
@@ -5806,6 +5815,18 @@ public sealed class MainForm : Form
     }
 
     // ---------- v0.7.1 floating assistant ----------
+
+    /// <summary>v0.10.2 status patti banao (ek dafa) aur
+    /// hamesha dikhao: kaam/step/gintee/timer upar chhoti
+    /// patti mein, kaam wali app dhake nahi.</summary>
+    private void EnsureStatusPill()
+    {
+        if (_statusPill is null || _statusPill.IsDisposed)
+            _statusPill = new StatusPillForm(_host,
+                openApp: () => ShowWindow(),
+                saveSettings: () => _host.SaveSettings());
+        _statusPill.ShowPill();
+    }
 
     /// <summary>Gol assistant banao (ek dafa) aur settings ke
     /// mutabik dikhao/chhupao. Login/STOP rules panel ke andar
