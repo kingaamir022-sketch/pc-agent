@@ -235,7 +235,7 @@ public sealed class CommandDispatcher
         // step + gintee + timer. Halat-check wali commands
         // (status/health/care/permission) patti nahi badaltin,
         // warna har check par "Mukammal" jhalakta rahega.
-        var workId = BeginWorkStatus(command, id, type);
+        var workId = BeginWorkStatus(command, id, type, local);
         try
         {
             result = await DispatchInnerAsync(command!, id, type, local,
@@ -286,7 +286,7 @@ public sealed class CommandDispatcher
                 result.Error.Code, type, result.Error.Message,
                 completed, total, failed));
         }
-        FinishWorkStatus(workId, command, type, result);
+        FinishWorkStatus(workId, command, type, result, local);
         _opt.Log?.Append(id, type, result.Ok, result.Error?.Code,
             result.DurationMs, category,
             CommandOrigins.Name(CommandOrigins.Parse(command?.Origin)),
@@ -311,6 +311,17 @@ public sealed class CommandDispatcher
         try { return OptInt(p, name); } catch { return null; }
     }
 
+    private static bool SafeOptBool(JsonElement p, string name)
+    {
+        try
+        {
+            return p.ValueKind == JsonValueKind.Object &&
+                p.TryGetProperty(name, out var v) &&
+                v.ValueKind == JsonValueKind.True;
+        }
+        catch { return false; }
+    }
+
     /// <summary>Status patti ke liye kaam shuru karo. Naam/step/
     /// gintee mehfooz jagah se: params workName/workStep/
     /// workCompleted/workTotal (controller bara kaam 23/42 de
@@ -318,26 +329,46 @@ public sealed class CommandDispatcher
     /// warna saade alfaaz mein command ka naam. Script/text/
     /// password/file content kabhi naam nahi banta.</summary>
     private string? BeginWorkStatus(CommandObj? command,
-        string id, string type)
+        string id, string type, bool local = false)
     {
         try
         {
             if (command is null || type.Length == 0 ||
                 IsStatusCheckOnly(type))
                 return null;
+            // App ke andar ka local action chal rahe agent
+            // task mein nahi ghusega aur usay band bhi nahi
+            // karega; task na ho to apni chhoti report dega.
+            if (local &&
+                _opt.WorkStatus.Snapshot().ViewWorkButtonVisible)
+                return null;
             var p = command.Params;
-            var workName = SafeOptString(p, "workName") ??
+            // v0.10.7 poora task: wazeh workName/taskId hi
+            // task ki pehchan hai; auto naam har command par
+            // badalta hai, woh pehchan nahi banega warna
+            // patti commands ke darmiyan gayab hoti rahegi.
+            var explicitName = SafeOptString(p, "workName");
+            var workName = explicitName ??
                 SafeWorkLabel(command, type) ??
                 PlainActivity.Describe(type, true);
+            var workNameExplicit = explicitName is not null;
+            var groupKey = SafeOptString(p, "taskId") ??
+                explicitName;
             var stepName = SafeOptString(p, "workStep");
             int? completed = SafeOptInt(p, "workCompleted");
             int? total = SafeOptInt(p, "workTotal");
+            var progressExplicit = completed is not null ||
+                total is not null;
             if (SafeOptString(p, "taskId") is { } tid &&
                 _opt.Tasks.Get(tid) is { } task)
             {
-                if (SafeOptString(p, "workName") is null &&
+                progressExplicit = true;
+                if (explicitName is null &&
                     task.Title.Length > 0)
+                {
                     workName = task.Title;
+                    workNameExplicit = true;
+                }
                 var stepIndex = SafeOptInt(p, "stepIndex");
                 var step = stepIndex is not null
                     ? task.Steps.FirstOrDefault(
@@ -365,13 +396,16 @@ public sealed class CommandDispatcher
                 completed ??= 0;
             }
             return _opt.WorkStatus.Begin(workName, stepName,
-                completed, total, id: id);
+                completed, total, id: id, groupKey: groupKey,
+                workNameExplicit: workNameExplicit,
+                progressExplicit: progressExplicit);
         }
         catch { return null; }
     }
 
     private void FinishWorkStatus(string? workId,
-        CommandObj? command, string type, ResultObj result)
+        CommandObj? command, string type, ResultObj result,
+        bool local = false)
     {
         if (workId is null) return;
         try
@@ -395,15 +429,39 @@ public sealed class CommandDispatcher
                 command?.Params ?? default, "workCompleted");
             total ??= SafeOptInt(
                 command?.Params ?? default, "workTotal");
+            // v0.10.7: ek command khatam honay se poora task
+            // khatam nahi. Task band sirf wazeh signal par:
+            // params workFinal:true, task.complete,
+            // task.cancel. Warna patti + timer + Samne dekho
+            // commands ke darmiyan lagatar, agli command
+            // wahin se jaari; khamoshi ki hadd par tracker
+            // khud mukammal/ruka report de kar chhupayega.
+            var p = command?.Params ?? default;
+            var progressExplicit =
+                SafeOptInt(p, "workCompleted") is not null ||
+                SafeOptInt(p, "workTotal") is not null ||
+                SafeOptString(p, "taskId") is not null;
+            // App ke andar ka ek-dafa local action (CapCut
+            // kholo button) agent task nahi: wahin mukammal,
+            // patti 3 minute jaari nahi latkegi.
+            var workFinal = local || SafeOptBool(p, "workFinal");
             if (result.Ok)
             {
                 if (type == CommandTypes.TaskPause)
-                    _opt.WorkStatus.Pause(workId,
+                    _opt.WorkStatus.PauseCommand(workId,
                         "kaam roka gaya hai — resume par wahin se " +
                         "jaari hoga");
-                else
+                else if (type == CommandTypes.TaskCancel)
+                    _opt.WorkStatus.Fail(workId,
+                        "kaam band kar diya gaya hai",
+                        completed, total);
+                else if (workFinal ||
+                         type == CommandTypes.TaskComplete)
                     _opt.WorkStatus.Complete(workId,
                         completed, total);
+                else
+                    _opt.WorkStatus.CompleteCommand(workId,
+                        completed, total, progressExplicit);
             }
             else
             {
@@ -416,8 +474,12 @@ public sealed class CommandDispatcher
                     report["reason"]?.GetValue<string>() is
                         { Length: > 0 } cleanReason)
                     reason = cleanReason;
-                _opt.WorkStatus.Fail(workId, reason,
-                    completed, total);
+                if (workFinal)
+                    _opt.WorkStatus.Fail(workId, reason,
+                        completed, total);
+                else
+                    _opt.WorkStatus.FailCommand(workId, reason,
+                        completed, total, progressExplicit);
             }
         }
         catch { /* patti ki wajah se kaam ka jawab na rukay */ }

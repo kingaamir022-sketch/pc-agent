@@ -67,6 +67,27 @@ class TestGuiBatchHelpers(unittest.TestCase):
         self.assertIs(args.func, pc_agent.cmd_gui_batch)
         self.assertEqual("/tmp/x.jpg", args.save_screenshot)
 
+    def test_work_params_poora_task(self):
+        # v0.10.7: work-name/step/final patti ke liye params.
+        args = pc_agent.build_parser().parse_args([
+            "gui-batch", "--actions",
+            '[{"action":"wait","ms":1}]',
+            "--work-name", "Poora task",
+            "--work-step", "Dashboard",
+            "--work-final"])
+        params = pc_agent._apply_work_params(
+            pc_agent.build_gui_batch(
+                [{"action": "wait", "ms": 1}]), args)
+        self.assertEqual("Poora task", params["workName"])
+        self.assertEqual("Dashboard", params["workStep"])
+        self.assertTrue(params["workFinal"])
+        send = pc_agent.build_parser().parse_args([
+            "send", "--type", "mouse.click",
+            "--params", '{"x":1,"y":2}',
+            "--work-name", "Poora task"])
+        self.assertEqual("Poora task", send.work_name)
+        self.assertFalse(send.work_final)
+
     def test_batch_screenshot_save(self):
         jpeg = b"\xff\xd8\xff" + b"x" * 50
         result = {

@@ -6794,7 +6794,13 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         }));
     Assert(batch.Ok, batch.Error?.Message);
     snap = live.Snapshot();
-    AssertEq(WorkPillState.Completed, snap.State);
+    // v0.10.7: ek command mukammal, poora task jaari —
+    // patti/timer/button darmiyan bhi lagatar.
+    AssertEq(WorkPillState.Working, snap.State);
+    AssertEq("Kaam jaari hai", snap.Label);
+    Assert(snap.BetweenCommands && snap.PillVisible &&
+           snap.ViewWorkButtonVisible && snap.TimerRunning,
+        "commands darmiyan patti lagatar");
     AssertEq("PageCommand recheck", snap.WorkName);
     AssertEq("3/3", snap.ProgressText);
     Assert(snap.StepTimings.Count >= 3,
@@ -6820,7 +6826,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.10.6", File.ReadAllText(Path.Combine(
+    AssertEq("0.10.7", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6851,7 +6857,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.10.6", Read("VERSION").Trim());
+    AssertEq("0.10.7", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -6894,7 +6900,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.10.6", Read("VERSION").Trim());
+    AssertEq("0.10.7", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7000,7 +7006,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.10.6", Read("VERSION").Trim());
+    AssertEq("0.10.7", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7088,6 +7094,184 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         "core 3 koshishen + fallback, English error nahi");
 });
 
+
+// ---------- v0.10.7 poora task patti lagatar ----------
+TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, mukammal report chhupe", async () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
+    AssertEq("0.10.7", Read("VERSION").Trim());
+    AssertEq(TimeSpan.FromSeconds(180),
+        WorkStatusTracker.BetweenCommandsGrace);
+
+    var now = new DateTimeOffset(2026, 12, 28, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    // Pehli command 10 second, toggle ON.
+    var id = tracker.Begin("PageCommand recheck",
+        "Dashboard", 1, 42, id: "cmd-1",
+        groupKey: "PageCommand recheck",
+        workNameExplicit: true, progressExplicit: true);
+    Assert(tracker.ToggleShowWorkInFront(), "toggle ON");
+    now = now.AddSeconds(10);
+    tracker.CompleteCommand(id, 1, 42,
+        progressExplicit: true);
+    // Commands ke darmiyan 60 second: patti/button/timer
+    // lagatar, toggle ON barqarar, ruka nahi lagega.
+    now = now.AddSeconds(60);
+    var snap = tracker.Snapshot();
+    Assert(snap.PillVisible && snap.ViewWorkButtonVisible &&
+           snap.TimerRunning && snap.BetweenCommands,
+        "darmiyan patti timer button lagatar");
+    AssertEq(WorkPillState.Working, snap.State);
+    AssertEq("Kaam jaari hai", snap.Label);
+    AssertEq("1:10", snap.ElapsedText);
+    Assert(snap.ShowWorkInFront, "toggle darmiyan barqarar");
+    AssertEq("Background", snap.ViewWorkButtonText);
+    AssertEq("1/42", snap.ProgressText);
+    Assert(snap.DetailLine.Contains("Agla step"),
+        snap.DetailLine);
+    // Agli command auto naam ke saath: wahi task, timer
+    // reset nahi, kaam ka naam nahi badla, gintee wazeh.
+    var id2 = tracker.Begin("Screen ki tasveer li",
+        null, null, null, id: "cmd-2");
+    AssertEq(id, id2);
+    now = now.AddSeconds(5);
+    snap = tracker.Snapshot();
+    AssertEq("PageCommand recheck", snap.WorkName);
+    AssertEq("1:15", snap.ElapsedText);
+    AssertEq("1/42", snap.ProgressText);
+    Assert(!snap.BetweenCommands &&
+           snap.ViewWorkButtonVisible, "agli command jaari");
+    // Command fail: task band nahi, peeli wajah, button +
+    // timer lagatar; agli command wahin se jaari.
+    tracker.FailCommand(id2, "page jawab nahi de raha",
+        1, 42, progressExplicit: true);
+    now = now.AddSeconds(30);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Paused, snap.State);
+    Assert(snap.PillVisible && snap.ViewWorkButtonVisible &&
+           snap.TimerRunning && snap.BetweenCommands,
+        "fail ke baad bhi patti lagatar");
+    Assert(snap.Reason.Contains("jawab nahi"), snap.Reason);
+    AssertEq("1:45", snap.ElapsedText);
+    tracker.Begin("Mouse chalaya", "All Pages", 2, 42,
+        id: "cmd-3", progressExplicit: true);
+    now = now.AddSeconds(15);
+    tracker.CompleteCommand(id, 2, 42,
+        progressExplicit: true);
+    // Asal mukammal signal: report kul/asal/ruka wajah
+    // samet (darmiyan waqt ruka mein), button band.
+    tracker.CompleteTask(42, 42);
+    snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Completed, snap.State);
+    AssertEq("2:00", snap.ElapsedText);
+    AssertEq("0:30", snap.ActiveText);
+    AssertEq("1:30", snap.PausedText);
+    Assert(snap.PillVisible && !snap.ViewWorkButtonVisible &&
+           !snap.TimerRunning && !snap.ShowWorkInFront,
+        "mukammal report, button band, toggle reset");
+    Assert(snap.TimeReport.Contains("commands ke darmiyan"),
+        snap.TimeReport);
+    now = now.AddSeconds(9);
+    Assert(!tracker.Snapshot().PillVisible,
+        "report ke baad patti chhup jaye");
+
+    // Khamoshi hadd: koi agli command/final signal na aye
+    // to mukammal report (kul aakhri command tak), phir
+    // chhup. Darmiyan patti latki nahi rahegi.
+    var idle = new WorkStatusTracker(() => now);
+    var iid = idle.Begin("Chhota kaam", "Step", null, null,
+        id: "c1");
+    now = now.AddSeconds(20);
+    idle.CompleteCommand(iid);
+    now = now.AddSeconds(179);
+    Assert(idle.Snapshot().BetweenCommands,
+        "hadd se pehle jaari");
+    now = now.AddSeconds(2);
+    snap = idle.Snapshot();
+    AssertEq(WorkPillState.Completed, snap.State);
+    AssertEq("0:20", snap.ElapsedText);
+    Assert(snap.PillVisible &&
+           !snap.ViewWorkButtonVisible,
+        "idle mukammal report dikhe");
+    now = now.AddSeconds(9);
+    Assert(!idle.Snapshot().PillVisible,
+        "idle report ke baad chhup");
+
+    // Wazeh doosra task darmiyan aye to naya timer/naam,
+    // toggle background se shuru.
+    var other = new WorkStatusTracker(() => now);
+    var oid = other.Begin("Pehla task", "Step", null, null,
+        id: "o1", groupKey: "Pehla task",
+        workNameExplicit: true);
+    Assert(other.ToggleShowWorkInFront(), "ON pehla");
+    now = now.AddSeconds(10);
+    other.CompleteCommand(oid);
+    now = now.AddSeconds(10);
+    other.Begin("Doosra task", "Step", null, null,
+        id: "o2", groupKey: "Doosra task",
+        workNameExplicit: true);
+    snap = other.Snapshot();
+    AssertEq("Doosra task", snap.WorkName);
+    AssertEq("0:00", snap.ElapsedText);
+    Assert(!snap.ShowWorkInFront,
+        "naya task background se");
+
+    // Asal dispatcher: do commands darmiyan jaari, aakhri
+    // par workFinal se mukammal report.
+    var liveNow = now;
+    var live = new WorkStatusTracker(() => liveNow);
+    var (dispatcher, _, _) = MakeDispatcher(workStatus: live);
+    var first = await dispatcher.DispatchAsync(
+        CommandObj.Create("gui.batch", new
+        {
+            workName = "Poora task",
+            actions = new object[]
+            {
+                new { action = "wait", ms = 1 },
+            },
+        }));
+    Assert(first.Ok, first.Error?.Message);
+    liveNow = liveNow.AddSeconds(45);
+    snap = live.Snapshot();
+    Assert(snap.BetweenCommands && snap.PillVisible &&
+           snap.ViewWorkButtonVisible,
+        "dispatcher darmiyan lagatar");
+    AssertEq("0:45", snap.ElapsedText);
+    var last = await dispatcher.DispatchAsync(
+        CommandObj.Create("gui.batch", new
+        {
+            workName = "Poora task",
+            workFinal = true,
+            actions = new object[]
+            {
+                new { action = "wait", ms = 1 },
+            },
+        }));
+    Assert(last.Ok, last.Error?.Message);
+    snap = live.Snapshot();
+    AssertEq(WorkPillState.Completed, snap.State);
+    AssertEq("0:45", snap.ElapsedText);
+    Assert(snap.PillVisible &&
+           !snap.ViewWorkButtonVisible,
+        "workFinal mukammal report");
+    liveNow = liveNow.AddSeconds(9);
+    Assert(!live.Snapshot().PillVisible,
+        "workFinal report ke baad chhup");
+    // Source pin: final signal sirf wazeh jagah se.
+    var dispatcherSrc = Read("src", "PcAgent.Core",
+        "Dispatcher.cs");
+    Assert(dispatcherSrc.Contains("workFinal") &&
+           dispatcherSrc.Contains("CompleteCommand") &&
+           dispatcherSrc.Contains("FailCommand") &&
+           dispatcherSrc.Contains("CommandTypes.TaskComplete"),
+        "dispatcher poora task signal");
+});
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)

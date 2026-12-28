@@ -897,6 +897,24 @@ def gui_screenshot(fast: bool = True, **region) -> dict:
     return action
 
 
+def _apply_work_params(params: dict, args) -> dict:
+    """v0.10.7 poora task: status patti commands ke darmiyan
+    bhi lagatar. --work-name poore task ka naam, --work-step
+    abhi ka step, --work-final aakhri command (mukammal
+    report phir patti chhup). Bina final ke agli command
+    wahi task jaari karegi; khamoshi par app khud report
+    de kar chhupayegi."""
+    work_name = getattr(args, "work_name", None)
+    work_step = getattr(args, "work_step", None)
+    if work_name:
+        params["workName"] = work_name
+    if work_step:
+        params["workStep"] = work_step
+    if getattr(args, "work_final", False):
+        params["workFinal"] = True
+    return params
+
+
 def build_gui_batch(actions: list[dict],
                     task: str | None = None) -> dict:
     if not actions or len(actions) > 50:
@@ -914,7 +932,8 @@ def cmd_gui_batch(args) -> int:
         raise ControllerError(f"--actions is not valid JSON: {exc}")
     if not isinstance(actions, list):
         raise ControllerError("--actions must be a JSON array")
-    params = build_gui_batch(actions, task=args.task)
+    params = _apply_work_params(
+        build_gui_batch(actions, task=args.task), args)
     refusal = _policy_gate(args.task, "gui.batch", params,
                            origin=getattr(args, "origin", "chat"))
     if refusal is not None:
@@ -925,7 +944,7 @@ def cmd_gui_batch(args) -> int:
 
 
 def cmd_send(args, direct: tuple[str, int] | None = None) -> int:
-    params = _parse_params(args.params)
+    params = _apply_work_params(_parse_params(args.params), args)
     # v0.9.7 speed: screenshot default fast (chhoti tez
     # tasveer); full/maxWidth khud dein to wahi chalega.
     if (args.type == "screen.screenshot"
@@ -1146,6 +1165,20 @@ def cmd_login_status(args) -> int:
 # CLI wiring
 # ---------------------------------------------------------------------------
 
+def _add_work_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--work-name", default=None,
+        help="poore task ka naam status patti ke liye "
+             "(har command par wahi naam = wahi task jaari)")
+    parser.add_argument(
+        "--work-step", default=None,
+        help="abhi ka step status patti ke liye")
+    parser.add_argument(
+        "--work-final", action="store_true",
+        help="yah task ki aakhri command hai: mukammal "
+             "report dikha kar patti chhup jayegi")
+
+
 def _add_send_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--type", required=True, help="command type, e.g. mouse.click")
     parser.add_argument("--params", default=None, help="command params as a JSON object")
@@ -1156,6 +1189,7 @@ def _add_send_options(parser: argparse.ArgumentParser) -> None:
                              "the PC app (voice = normal work only)")
     parser.add_argument("--task", default=None,
                         help="user's task description, for the policy pre-check")
+    _add_work_options(parser)
     parser.add_argument("--save-screenshot", default=None, metavar="PATH",
                         help="write screenshot image (JPEG by default) here; printed JSON gets the path")
     parser.add_argument("--save-evidence", default=None, metavar="PATH",
@@ -1210,6 +1244,7 @@ def build_parser() -> argparse.ArgumentParser:
                    default="chat")
     p.add_argument("--task", default=None,
                    help="user's task description, policy pre-check")
+    _add_work_options(p)
     p.add_argument("--save-screenshot", default=None, metavar="PATH",
                    help="batch ke aakhri screenshot ko yahan save karo")
     p.add_argument("--save-evidence", default=None, metavar="PATH")

@@ -73,7 +73,11 @@ public sealed record WorkStatusSnapshot(
     // ShowWorkInFront OFF (default) = background, user apna
     // kaam kare; ON = kaam samne nazar aye.
     bool ViewWorkButtonVisible = false,
-    bool ShowWorkInFront = false)
+    bool ShowWorkInFront = false,
+    // v0.10.7: do commands ke darmiyan poora task jaari hai
+    // (patti + timer + Samne dekho lagatar), sirf ek command
+    // ki second bhar ki jhalak nahi.
+    bool BetweenCommands = false)
 {
     public string ViewWorkButtonText => ShowWorkInFront
         ? WorkStatusTracker.BackgroundButtonText
@@ -138,6 +142,7 @@ public sealed record WorkStatusSnapshot(
         viewWorkButtonVisible = ViewWorkButtonVisible,
         viewWorkButtonText = ViewWorkButtonText,
         showWorkInFront = ShowWorkInFront,
+        betweenCommands = BetweenCommands,
         reason = Reason,
         timerRunning = TimerRunning,
         activeSeconds = Math.Round(
@@ -240,6 +245,21 @@ public sealed class WorkStatusTracker
     /// kaam ke doran, hamesha yahin nahi).</summary>
     public static readonly TimeSpan FinishedPillGrace =
         TimeSpan.FromSeconds(8);
+    /// <summary>v0.10.7 (user: patti/button sirf command ki
+    /// second aata hai, darmiyan gayab): ek command khatam
+    /// honay se poora task khatam nahi hota. Agli command
+    /// tak patti + timer + "Samne dekho" lagatar rahenge.
+    /// Itni dair koi agli command na aye aur task band
+    /// karne ka signal (workFinal / task.complete) bhi na
+    /// aye to task wahin mukammal/ruka maan kar report
+    /// dikha kar patti chhup jayegi — hamesha latki nahi
+    /// rahegi.</summary>
+    public static readonly TimeSpan BetweenCommandsGrace =
+        TimeSpan.FromSeconds(180);
+    public const string BetweenStepText =
+        "Agla step tayyar ho raha hai";
+    public const string BetweenReason =
+        "commands ke darmiyan agla step tayyar ho raha hai";
     /// <summary>v0.10.5 toggle (user wazahat: agent ko kaam
     /// kaha, mujko bhi usi waqt kaam karna hai to agent
     /// background mein karta rahe; mera kaam ho jaye to
@@ -271,6 +291,13 @@ public sealed class WorkStatusTracker
     private sealed class Session
     {
         public required string Id;
+        // Poora task ek session: har nayi command isi par
+        // jaari hoti hai, CurrentCommandId us command ki id
+        // hai taake gui.batch progress isi session ko mile.
+        public string CurrentCommandId = "";
+        public string GroupKey = "";
+        public bool WorkNameExplicit;
+        public bool ProgressExplicit;
         public string WorkName = "";
         public string StepName = "";
         public int? Completed;
@@ -278,8 +305,18 @@ public sealed class WorkStatusTracker
         public string Reason = "";
         public bool Paused;
         public bool CompletedWork;
+        // Command khatam, task jaari: agli command ka
+        // intezar. LastCommandOk batata hai aakhri command
+        // theek hui ya masla aya (idle par wahi report).
+        public bool BetweenCommands;
+        public DateTimeOffset? BetweenSince;
+        public bool LastCommandOk = true;
+        public int CommandsDone;
         public DateTimeOffset StartedAt;
         public DateTimeOffset? FinishedAt;
+        // Report dikhane ka waqt (idle-finalize par FinishedAt
+        // aakhri command ka waqt hai, report ab dikhegi).
+        public DateTimeOffset? ReportShownAt;
         public TimeSpan ActiveAccumulated;
         public DateTimeOffset? ActiveSince;
         public DateTimeOffset LastProgressAt;
@@ -305,15 +342,42 @@ public sealed class WorkStatusTracker
         return clean;
     }
 
-    /// <summary>Naya kaam shuru: timer 0 se, step + gintee ke
-    /// saath. Wapas id milta hai taake mukammal/ruka sirf isi
-    /// kaam par lage (andar wala kaam bahar wale ko na kaate).</summary>
+    /// <summary>Command shuru. v0.10.7: pichli command ke
+    /// baad task jaari ho (commands ke darmiyan wali halat)
+    /// to yahi command usi poore task ka agla step hai —
+    /// timer wahin se jaari (0 se nahi), kaam ka naam aur
+    /// "Samne dekho" toggle barqarar, patti gayab nahi hui
+    /// thi. Sirf wazeh doosra task (alag groupKey: taskId ya
+    /// wazeh workName) aye to purana band karke naya timer.
+    /// Wapas session id milta hai.</summary>
     public string Begin(string workName, string? stepName = null,
-        int? completed = null, int? total = null, string? id = null)
+        int? completed = null, int? total = null, string? id = null,
+        string? groupKey = null, bool workNameExplicit = false,
+        bool progressExplicit = false)
     {
         lock (_lock)
         {
             var now = Now();
+            ExpireBetweenLocked(now);
+            var cleanName = Clean(workName) is { Length: > 0 } w
+                ? w : "Kaam";
+            var cleanGroup = Clean(groupKey, 200);
+            var top = _stack.Count > 0 ? _stack[^1] : null;
+            if (top is { BetweenCommands: true })
+            {
+                var sameTask = cleanGroup.Length == 0 ||
+                    top.GroupKey.Length == 0 ||
+                    string.Equals(cleanGroup, top.GroupKey,
+                        StringComparison.OrdinalIgnoreCase);
+                if (sameTask)
+                    return ContinueTaskLocked(top, now,
+                        cleanName, stepName, completed, total,
+                        id, cleanGroup, workNameExplicit,
+                        progressExplicit);
+                // Wazeh doosra task: purana wahin band (report
+                // purani jagah mehfooz), naya timer 0 se.
+                FinalizeBetweenLocked(top, now);
+            }
             // Naya kaam hamesha background se shuru: window
             // khud samne aa kar user ka kaam nahi rokegi.
             // Andar wala kaam ho to toggle halat barqarar.
@@ -323,10 +387,12 @@ public sealed class WorkStatusTracker
             if (_stack.Count > 0) FreezeActive(_stack[^1], now);
             var session = new Session
             {
-                Id = string.IsNullOrWhiteSpace(id)
-                    ? Guid.NewGuid().ToString("N") : id,
-                WorkName = Clean(workName) is { Length: > 0 } w
-                    ? w : "Kaam",
+                Id = Guid.NewGuid().ToString("N"),
+                CurrentCommandId = id ?? "",
+                GroupKey = cleanGroup,
+                WorkNameExplicit = workNameExplicit,
+                ProgressExplicit = progressExplicit,
+                WorkName = cleanName,
                 StepName = Clean(stepName),
                 Completed = ClampCount(completed, total),
                 Total = total is > 0 ? total : null,
@@ -340,6 +406,61 @@ public sealed class WorkStatusTracker
             MaybeStart(session, now);
             return session.Id;
         }
+    }
+
+    /// <summary>Commands ke darmiyan se agli command: wahi
+    /// session, wahi timer. Darmiyan ka waqt ruka waqfa
+    /// (wajah ke saath) note hota hai, kul timer kabhi
+    /// ruka hi nahi tha.</summary>
+    private string ContinueTaskLocked(Session session,
+        DateTimeOffset now, string cleanName, string? stepName,
+        int? completed, int? total, string? id,
+        string cleanGroup, bool workNameExplicit,
+        bool progressExplicit)
+    {
+        EndPause(session, now);
+        session.BetweenCommands = false;
+        session.BetweenSince = null;
+        session.Paused = false;
+        session.Reason = "";
+        session.CurrentCommandId = id ?? "";
+        if (cleanGroup.Length > 0)
+            session.GroupKey = cleanGroup;
+        // Kaam ka naam: wazeh naam aye to wahi; warna pehla
+        // naam barqarar (har command ka auto naam — Screenshot,
+        // Mouse chalaya — poore task ka naam nahi badlega).
+        if (workNameExplicit)
+        {
+            session.WorkName = cleanName;
+            session.WorkNameExplicit = true;
+        }
+        // Gintee: wazeh progress (workCompleted/workTotal ya
+        // bound task) hamesha lage; command-wali gintee
+        // (gui.batch actions) sirf tab jab purani bhi waisi
+        // thi, warna poore task ki gintee kharab na ho.
+        if (progressExplicit)
+        {
+            if (total is > 0) session.Total = total;
+            if (completed is not null)
+                session.Completed = ClampCount(completed,
+                    session.Total);
+            session.ProgressExplicit = true;
+        }
+        else if (!session.ProgressExplicit)
+        {
+            session.Total = total is > 0 ? total : null;
+            session.Completed = ClampCount(completed, total);
+        }
+        // Darmiyan wala "agla step" step band, naya step shuru.
+        CloseStep(session, now, finished: true);
+        var step = Clean(stepName);
+        session.StepName = step.Length > 0 ? step : cleanName;
+        session.StepStartedAt = now;
+        session.StepPausedAccumulated = TimeSpan.Zero;
+        session.StepPauseStartedAt = null;
+        session.LastProgressAt = now;
+        MaybeStart(session, now);
+        return session.Id;
     }
 
     /// <summary>Abhi konsa step hai + gintee. Step badle to
@@ -371,9 +492,13 @@ public sealed class WorkStatusTracker
             session.LastProgressAt = now;
             // Naya step/progress aya = kaam phir chal raha hai
             // (ruka waqfa band, kul timer chalta raha tha).
-            if (session.Paused && !_stopped && !_offline)
+            // Commands ke darmiyan se bhi yahi jaari hoga.
+            if ((session.Paused || session.BetweenCommands) &&
+                !_stopped && !_offline)
             {
                 EndPause(session, now);
+                session.BetweenCommands = false;
+                session.BetweenSince = null;
                 session.Paused = false;
                 session.Reason = "";
                 MaybeStart(session, now);
@@ -419,6 +544,8 @@ public sealed class WorkStatusTracker
             if (session is null || session.CompletedWork) return;
             var now = Now();
             EndPause(session, now);
+            session.BetweenCommands = false;
+            session.BetweenSince = null;
             session.Paused = false;
             session.Reason = "";
             session.LastProgressAt = now;
@@ -455,6 +582,9 @@ public sealed class WorkStatusTracker
             FreezeActive(session, now);
             CloseStep(session, now, finished: true);
             session.FinishedAt = now;
+            session.ReportShownAt = now;
+            session.BetweenCommands = false;
+            session.BetweenSince = null;
             session.Paused = false;
             session.Reason = "";
             session.CompletedWork = true;
@@ -487,6 +617,9 @@ public sealed class WorkStatusTracker
             FreezeActive(session, now);
             CloseStep(session, now, finished: false);
             session.FinishedAt = now;
+            session.ReportShownAt = now;
+            session.BetweenCommands = false;
+            session.BetweenSince = null;
             session.Paused = true;
             session.CompletedWork = false;
             session.Reason = clean;
@@ -495,6 +628,179 @@ public sealed class WorkStatusTracker
             if (_stack.Count == 0) _showWorkInFront = false;
             RestartTop(now);
         }
+    }
+
+    /// <summary>v0.10.7: ek command mukammal, poora task
+    /// jaari. Patti + timer + "Samne dekho" commands ke
+    /// darmiyan bhi lagatar rahenge; agli command isi
+    /// session ko aage badhayegi. Task asal mein khatam
+    /// ho to Complete (workFinal / task.complete) ya
+    /// BetweenCommandsGrace ki khamoshi par mukammal
+    /// report dikha kar patti chhup jayegi.</summary>
+    public void CompleteCommand(string? id,
+        int? completed = null, int? total = null,
+        bool progressExplicit = false)
+    {
+        lock (_lock)
+        {
+            var session = Find(id);
+            if (session is null || session.CompletedWork)
+                return;
+            var now = Now();
+            // Poore task ki wazeh gintee command-wali gintee
+            // (gui.batch 3/3) se kharab na ho.
+            if (progressExplicit || !session.ProgressExplicit)
+            {
+                if (total is > 0) session.Total = total;
+                if (completed is not null)
+                    session.Completed = ClampCount(completed,
+                        session.Total);
+            }
+            EnterBetweenLocked(session, now, ok: true, "");
+        }
+    }
+
+    /// <summary>Command mein masla aya, task abhi band nahi:
+    /// patti peeli wajah ke saath, timer + button lagatar,
+    /// agli command (theek karke dobara) isi task ko jaari
+    /// karegi. Khamoshi ki hadd par ruka report + chhup.</summary>
+    public void FailCommand(string? id, string reason,
+        int? completed = null, int? total = null,
+        bool progressExplicit = false)
+    {
+        lock (_lock)
+        {
+            var session = Find(id);
+            if (session is null || session.CompletedWork)
+                return;
+            var now = Now();
+            if (progressExplicit || !session.ProgressExplicit)
+            {
+                if (total is > 0) session.Total = total;
+                if (completed is not null)
+                    session.Completed = ClampCount(completed,
+                        session.Total);
+            }
+            var clean = Clean(reason) is { Length: > 0 } r
+                ? r : "kaam ke darmiyan masla aa gaya";
+            EnterBetweenLocked(session, now, ok: false, clean);
+        }
+    }
+
+    /// <summary>Task jaan boojh kar roka (task.pause): patti
+    /// ruka wajah ke saath, timer + button barqarar, agli
+    /// command wahin se jaari karegi.</summary>
+    public void PauseCommand(string? id, string reason)
+    {
+        lock (_lock)
+        {
+            var session = Find(id);
+            if (session is null || session.CompletedWork)
+                return;
+            var clean = Clean(reason) is { Length: > 0 } r
+                ? r : "kaam roka gaya hai";
+            EnterBetweenLocked(session, Now(), ok: false,
+                clean);
+        }
+    }
+
+    private void EnterBetweenLocked(Session session,
+        DateTimeOffset now, bool ok, string reason)
+    {
+        // Command ka step band; darmiyan ka waqfa ruka time
+        // mein wajah ke saath note hoga, kul timer chalta
+        // rahega, asal-kaam time command tak ka hi rahega.
+        CloseStep(session, now, finished: ok);
+        session.CommandsDone++;
+        session.LastCommandOk = ok;
+        session.BetweenCommands = true;
+        session.BetweenSince = now;
+        session.CurrentCommandId = "";
+        session.LastProgressAt = now;
+        session.StepName = BetweenStepText;
+        session.StepStartedAt = now;
+        session.StepPausedAccumulated = TimeSpan.Zero;
+        session.StepPauseStartedAt = null;
+        if (ok)
+        {
+            session.Paused = false;
+            session.Reason = "";
+            StartPause(session, now, BetweenReason,
+                "between");
+        }
+        else
+        {
+            session.Paused = true;
+            session.Reason = reason;
+            StartPause(session, now, reason, "between");
+        }
+    }
+
+    /// <summary>Poora task asal mein mukammal (signal mil
+    /// gaya): mukammal report, phir patti chhup. Darmiyan
+    /// wali halat se bhi chalega.</summary>
+    public void CompleteTask(int? completed = null,
+        int? total = null)
+    {
+        string? id;
+        lock (_lock)
+            id = _stack.Count > 0 ? _stack[^1].Id : null;
+        if (id is not null) Complete(id, completed, total);
+    }
+
+    /// <summary>Commands ke darmiyan khamoshi hadd se barh
+    /// jaye to task wahin band: aakhri command theek thi
+    /// to mukammal, masla/roka tha to ruka report. Kul
+    /// time aakhri command tak ka (trailing intezar task
+    /// ka time nahi), report ab dikhegi phir chhup.</summary>
+    private void ExpireBetweenLocked(DateTimeOffset now)
+    {
+        if (_stack.Count == 0) return;
+        var top = _stack[^1];
+        if (top.BetweenCommands &&
+            top.BetweenSince is { } since &&
+            now - since >= BetweenCommandsGrace)
+            FinalizeBetweenLocked(top, now);
+    }
+
+    private void FinalizeBetweenLocked(Session session,
+        DateTimeOffset now)
+    {
+        var finishedAt = session.BetweenSince ?? now;
+        // Trailing intezar ruka time mein nahi gina jayega:
+        // waqfa aakhri command par hi band.
+        EndPause(session, finishedAt);
+        FreezeActive(session, finishedAt);
+        // "Agla step" wala step report mein nahi ayega.
+        if (session.StepName == BetweenStepText)
+            session.StepName = session.Timings.Count > 0
+                ? session.Timings[^1].Step
+                : session.WorkName;
+        if (session.LastCommandOk)
+        {
+            session.Completed = session.Total is not null
+                ? session.Total : session.Completed;
+            session.Paused = false;
+            session.Reason = "";
+            session.CompletedWork = true;
+        }
+        else
+        {
+            session.Paused = true;
+            session.CompletedWork = false;
+            if (session.Reason.Length == 0)
+                session.Reason =
+                    "kaam ke darmiyan masla aa gaya";
+        }
+        session.FinishedAt = finishedAt;
+        session.ReportShownAt = now;
+        session.BetweenCommands = false;
+        session.BetweenSince = null;
+        session.CurrentCommandId = "";
+        _stack.Remove(session);
+        _lastFinished = session;
+        if (_stack.Count == 0) _showWorkInFront = false;
+        RestartTop(now);
     }
 
     /// <summary>v0.10.5 toggle badlo. Sirf active kaam par
@@ -565,14 +871,21 @@ public sealed class WorkStatusTracker
         lock (_lock)
         {
             var now = Now();
+            // Commands ke darmiyan khamoshi hadd paar ho to
+            // task band + report (patti 500ms poll se yahi
+            // khud ho jayega, agli command ka intezar nahi).
+            ExpireBetweenLocked(now);
             var session = _stack.Count > 0
                 ? _stack[^1] : _lastFinished;
 
             // Progress na ho to khamoshi nahi: hadd ke baad
             // ruka hua + wajah; kul timer phir bhi chalta
             // rahega, rukne ka waqfa hadd se note hoga.
+            // Commands ke darmiyan wali halat is se alag hai:
+            // woh "agla step" hai, ruka hua nahi lagega.
             if (session is not null && _stack.Count > 0 &&
                 !session.Paused && !session.CompletedWork &&
+                !session.BetweenCommands &&
                 !_stopped && !_offline &&
                 now - session.LastProgressAt >= _noProgressAfter)
             {
@@ -616,7 +929,11 @@ public sealed class WorkStatusTracker
             else if (_stack.Count > 0 && !session.Paused)
             {
                 state = WorkPillState.Working;
-                label = "Kaam kar raha hai";
+                // Commands ke darmiyan: task jaari hai, sirf
+                // agla step tayyar ho raha hai.
+                label = session.BetweenCommands
+                    ? "Kaam jaari hai"
+                    : "Kaam kar raha hai";
                 color = "hara";
             }
             else if (session.CompletedWork)
@@ -660,20 +977,24 @@ public sealed class WorkStatusTracker
                 // hai; sirf mukammal/ruka-fail ke baad band.
                 _stack.Count > 0,
                 timings, active, pausedElapsed, pauseEvents,
-                // Patti sirf kaam start honay par: active kaam
-                // ho to dikhe, mukammal/fail ke baad kuch dair
-                // report dikha kar chhup jaye. Kaam na ho to
-                // STOP/offline par bhi chhupi rahe.
+                // Patti sirf kaam start honay par: poora task
+                // (commands ke darmiyan samet) ho to dikhe,
+                // mukammal/ruka report kuch dair dikha kar
+                // chhup jaye. Kaam na ho to STOP/offline par
+                // bhi chhupi rahe.
                 PillVisible: _stack.Count > 0 ||
-                    (session?.FinishedAt is { } finished &&
-                     now - finished < FinishedPillGrace),
-                // Button sirf active kaam par (ruka/STOP/
-                // offline ke doran bhi, taake user dekh sakay
-                // kaam kahan ruka hai). Mukammal/fail ke baad
-                // report grace mein button nahi — kaam khatam.
+                    ((session?.ReportShownAt ??
+                      session?.FinishedAt) is { } shown &&
+                     now - shown < FinishedPillGrace),
+                // Button poore task par: command chal rahi ho,
+                // commands ke darmiyan ho, ruka/STOP/offline
+                // ho — sab mein. Sirf asal mukammal/ruka
+                // report grace mein button nahi.
                 ViewWorkButtonVisible: _stack.Count > 0,
                 ShowWorkInFront: _stack.Count > 0 &&
-                    _showWorkInFront);
+                    _showWorkInFront,
+                BetweenCommands: _stack.Count > 0 &&
+                    session is { BetweenCommands: true });
         }
     }
 
@@ -693,7 +1014,8 @@ public sealed class WorkStatusTracker
     private Session? Find(string? id)
     {
         if (!string.IsNullOrWhiteSpace(id))
-            return _stack.LastOrDefault(s => s.Id == id);
+            return _stack.LastOrDefault(s =>
+                s.Id == id || s.CurrentCommandId == id);
         return _stack.Count > 0 ? _stack[^1] : null;
     }
 
@@ -707,7 +1029,7 @@ public sealed class WorkStatusTracker
     private void MaybeStart(Session session, DateTimeOffset now)
     {
         if (_stopped || _offline || session.Paused ||
-            session.CompletedWork ||
+            session.CompletedWork || session.BetweenCommands ||
             _stack.Count == 0 || _stack[^1] != session)
             return;
         session.ActiveSince ??= now;
@@ -759,12 +1081,15 @@ public sealed class WorkStatusTracker
                 session.StepPausedAccumulated += now - stepSince;
             session.StepPauseStartedAt = null;
         }
-        session.PauseEvents.Add(new WorkPauseEvent(
-            session.PauseReasonOpen,
-            since.ToString("o"),
-            since > session.StartedAt
-                ? since - session.StartedAt : TimeSpan.Zero,
-            duration, Finished: true));
+        // Zero waqfa report mein nahi (masalan trailing
+        // intezar band karte waqt).
+        if (duration > TimeSpan.Zero)
+            session.PauseEvents.Add(new WorkPauseEvent(
+                session.PauseReasonOpen,
+                since.ToString("o"),
+                since > session.StartedAt
+                    ? since - session.StartedAt : TimeSpan.Zero,
+                duration, Finished: true));
         session.PauseStartedAt = null;
         session.PauseKind = "";
         session.PauseReasonOpen = "";

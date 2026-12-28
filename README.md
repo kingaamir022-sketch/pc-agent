@@ -198,6 +198,28 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.10.7 — poora task, patti commands ke darmiyan bhi
+
+- Status patti, timer aur **"Samne dekho"** button ab sirf
+  ek command ki second bhar nahi ayenge: **poora task**
+  khatam honay tak commands ke darmiyan bhi lagatar
+  rahenge. Darmiyan patti "Kaam jaari hai — Agla step
+  tayyar ho raha hai" dikhayegi, timer wahin se jaari
+  rahega (har command par 0 se nahi), toggle ki halat
+  bhi barqarar rahegi.
+- Command mein masla aye to bhi patti wajah ke saath
+  rahegi; agli command usi task ko wahin se jaari karegi.
+- Task asal mein khatam ho to mukammal report (kul time,
+  asal kaam, ruka time wajah ke saath — commands ke
+  darmiyan wala waqt bhi ruka mein note) dikha kar patti
+  chhup jayegi. Aakhri command par `workFinal` signal ya
+  `task.complete` se foran report; koi signal na aye aur
+  3 minute koi agli command na aye to app khud report de
+  kar chhupayegi, patti latki nahi rahegi.
+- Controller: `--work-name "Poora task"`,
+  `--work-step "Dashboard"`, aakhri command par
+  `--work-final` (send/direct/gui-batch).
+
 ### v0.10.6 — update check khud theek ho jaye
 
 - Update check ek nakami par nahi rukega: GitHub API,

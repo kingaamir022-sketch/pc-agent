@@ -947,6 +947,32 @@ voice+clips CapCut mein set.
   focus nahi cheenti, drag jagah yaad, double-click app,
   500ms refresh sirf tabdeeli/second par paint, DPI scale.
 
+## v0.10.7 poora task patti lagatar
+
+- Masla: har command alag session thi — command khatam
+  hote hi button band, mukammal report 8s, phir patti
+  gayab aur agli command par timer 0 se. User ko patti/
+  button sirf command ki second nazar aata tha, darmiyan
+  gayab.
+- Fix Core `WorkStatusTracker`: ek session = poora task.
+  `CompleteCommand`/`FailCommand`/`PauseCommand` task band
+  nahi karte — between-commands halat: patti + kul timer
+  + Samne dekho lagatar, toggle barqarar, darmiyan waqt
+  ruka waqfa wajah ke saath, label "Kaam jaari hai" step
+  "Agla step tayyar ho raha hai" (fail par peeli wajah).
+  Agli `Begin` usi session ko jaari karti hai (timer/naam/
+  wazeh gintee barqarar; auto naam pehchan nahi, sirf
+  taskId/wazeh workName groupKey hai — alag group aye to
+  purana band, naya timer).
+- Task band sirf wazeh signal par: params `workFinal:true`,
+  `task.complete` (mukammal), `task.cancel` (ruka report);
+  ya `BetweenCommandsGrace` 180s khamoshi par khud band —
+  kul time aakhri command tak, report `ReportShownAt` se
+  8s dikha kar chhup. Snapshot payload `betweenCommands`.
+- Controller `--work-name/--work-step/--work-final`
+  (send/direct/gui-batch) params workName/workStep/
+  workFinal bhejta hai.
+
 ## v0.10.6 update check jad fix
 
 - Screenshot v0.10.2: "Update check fail: Parameter is not
