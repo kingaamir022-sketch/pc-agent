@@ -186,8 +186,8 @@ public static class StatusPillLayout
     /// <summary>v0.10.5 toggle button size (logical, DPI se
     /// scale): "Samne dekho"/"Background" 150% par saaf
     /// parha jaye, text kata nahi.</summary>
-    public const int ViewWorkButtonWidthLogical = 116;
-    public const int ViewWorkButtonHeightLogical = 34;
+    public const int ViewWorkButtonWidthLogical = 128;
+    public const int ViewWorkButtonHeightLogical = 40;
     public const int ViewWorkButtonGapLogical = 10;
 
     /// <summary>Button patti ke dayein kinare, darmiyan mein.
@@ -212,6 +212,19 @@ public static class StatusPillLayout
         pointX >= rect.X && pointX < rect.X + rect.Width &&
         pointY >= rect.Y && pointY < rect.Y + rect.Height;
 
+    /// <summary>v0.10.8: button par click drag nahi banna
+    /// chahiye. 150% scaling par haath/agent click mein
+    /// chhoti harkat aam hai; pehle 6 logical px se zyada
+    /// harkat par click drag ban jata tha aur toggle
+    /// chalta hi nahi tha. Button par down hua ho to up
+    /// kahin qareeb ho, click hi gina jayega.</summary>
+    public static bool IsToggleClick(bool downOnButton,
+        int downX, int downY, int upX, int upY,
+        int slopPx) =>
+        downOnButton &&
+        Math.Abs(upX - downX) <= Math.Max(24, slopPx) &&
+        Math.Abs(upY - downY) <= Math.Max(24, slopPx);
+
     public static (int X, int Y, int Width, int Height) Place(
         int workX, int workY, int workWidth, int workHeight,
         int desiredWidthPx, int heightPx, int topMarginPx)
@@ -221,8 +234,13 @@ public static class StatusPillLayout
         var height = Math.Clamp(heightPx, 32,
             Math.Max(32, workHeight - 16));
         var x = workX + Math.Max(0, (workWidth - width) / 2);
-        var y = workY + Math.Max(0, Math.Min(topMarginPx,
-            workHeight - height));
+        // v0.10.8 (Aamir: toggle theek kaam nahi karta, patti
+        // upar top-nav/Bell/bookmarks dhakti thi aur click
+        // wahan lagta tha): patti ab screen ke neeche beech
+        // mein, taskbar ke upar — upar wali app navigation
+        // kabhi nahi dhakegi.
+        var y = workY + Math.Max(0,
+            workHeight - height - Math.Max(0, topMarginPx));
         return (x, y, width, height);
     }
 

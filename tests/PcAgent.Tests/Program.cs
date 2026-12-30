@@ -6832,12 +6832,13 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
     AssertEq("3/5", snap.ProgressText);
     AssertEq("0:10", snap.ElapsedText);
     Assert(snap.Reason.Contains("CapCut"), snap.Reason);
-    // Patti jagah: upar beech, chhoti, screen andar.
+    // Patti jagah v0.10.8: neeche beech taskbar ke upar,
+    // top-nav/Bell/bookmarks kabhi na dhake.
     var (x, y, w, h) = StatusPillLayout.Place(
         0, 0, 1920, 1040, 900, 78, 12);
     AssertEq(78, h);
-    Assert(w <= 1904 && x >= 0 && y == 12 &&
-           x + w <= 1920, "patti upar beech andar");
+    Assert(w <= 1904 && x >= 0 && y == 1040 - 78 - 12 &&
+           x + w <= 1920, "patti neeche beech andar");
     // Asal command: gui.batch gintee + mukammal,
     // status.ping patti nahi badalta.
     var live = new WorkStatusTracker();
@@ -6950,6 +6951,70 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     now = now.AddSeconds(9);
     Assert(!tracker.Snapshot().PillVisible,
         "report ke baad patti chhup jaye");
+});
+
+Test("toggle v0.10.8: button click drag nahi, patti neeche, hit area 150%", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
+    // 150% scaling: pill 1140x78, button 192x60 asal px.
+    var rect = StatusPillLayout.PlaceViewWorkButton(
+        1140, 78, 24,
+        (int)(StatusPillLayout.ViewWorkButtonWidthLogical * 1.5),
+        (int)(StatusPillLayout.ViewWorkButtonHeightLogical * 1.5));
+    Assert(rect.Width >= 180 && rect.Height >= 54,
+        "button 150% par bara hit area");
+    Assert(StatusPillLayout.ViewWorkButtonContains(rect,
+        rect.X + rect.Width / 2, rect.Y + rect.Height / 2),
+        "button beech click andar");
+    // Button par down + chhoti harkat = click, drag nahi.
+    Assert(StatusPillLayout.IsToggleClick(true,
+        rect.X + 10, rect.Y + 10, rect.X + 22, rect.Y + 16, 42),
+        "chhoti harkat par bhi toggle click");
+    Assert(!StatusPillLayout.IsToggleClick(false,
+        rect.X + 10, rect.Y + 10, rect.X + 12, rect.Y + 12, 42),
+        "button se bahir down toggle nahi");
+    Assert(!StatusPillLayout.IsToggleClick(true,
+        rect.X + 10, rect.Y + 10, rect.X + 200, rect.Y + 10, 42),
+        "bohat door up click nahi");
+    // Patti neeche: 1920x1080 150% working area.
+    var (px, py, pw, ph) = StatusPillLayout.Place(
+        0, 0, 1920, 1040, 1140, 78, 12);
+    Assert(py > 900 && py + ph <= 1040,
+        "patti neeche, top-nav/Bell saaf");
+    // Toggle dono taraf + darmiyan barqarar + timer reset nahi.
+    var now = new DateTimeOffset(2026, 12, 30, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    var id = tracker.Begin("PageCommand check", "Dashboard", 1, 42);
+    now = now.AddSeconds(65);
+    Assert(tracker.ToggleShowWorkInFront(), "Samne dekho ON");
+    var snap = tracker.Snapshot();
+    Assert(snap.ShowWorkInFront &&
+           snap.ViewWorkButtonText == "Background" &&
+           snap.ElapsedText == "1:05", "ON + timer wahin");
+    tracker.CompleteCommand(id);
+    now = now.AddSeconds(30);
+    snap = tracker.Snapshot();
+    Assert(snap.ShowWorkInFront && snap.ViewWorkButtonVisible &&
+           snap.ElapsedText == "1:35",
+        "commands darmiyan toggle+timer barqarar");
+    Assert(!tracker.ToggleShowWorkInFront(), "Background OFF");
+    Assert(tracker.Snapshot().ViewWorkButtonText ==
+           "Samne dekho", "OFF label wapas");
+    // Source pin: down-on-button, rect paint se pehle,
+    // purani upar wali jagah ignore, opacity farq.
+    var pill = Read("src", "PcAgent.App", "StatusPillForm.cs");
+    Assert(pill.Contains("_downOnButton") &&
+           pill.Contains("IsToggleClick") &&
+           pill.Contains("UpdateButtonRect()") &&
+           pill.Contains("sy >= Px(90)") &&
+           pill.Contains("0.88"),
+        "toggle jad fix source mein");
 });
 
 // ---------- v0.10.5 background toggle ----------

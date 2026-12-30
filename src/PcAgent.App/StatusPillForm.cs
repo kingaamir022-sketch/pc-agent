@@ -44,6 +44,8 @@ internal sealed class StatusPillForm : Form
     private bool _dragging;
     private Rectangle _viewWorkButtonRect = Rectangle.Empty;
     private bool _viewWorkHover;
+    private bool _downOnButton;
+    private Point _downPoint;
     private Point _dragStartCursor;
     private Point _dragStartForm;
     private bool _placed;
@@ -185,7 +187,11 @@ internal sealed class StatusPillForm : Form
         {
             var sx = _host.Settings.StatusPillX;
             var sy = _host.Settings.StatusPillY;
-            if (sx >= 0 && sy >= 0)
+            // v0.10.8: purani mehfooz jagah screen ke upar
+            // wale hisse mein ho (top-nav/Bell dhakti thi)
+            // to use chhod kar nayi neeche wali jagah lo;
+            // user drag karke jahan rakhe wahi yaad rahegi.
+            if (sx >= 0 && sy >= Px(90))
             {
                 x = Math.Clamp(sx, work.X,
                     Math.Max(work.X, work.Right - width));
@@ -206,6 +212,11 @@ internal sealed class StatusPillForm : Form
             Size = new Size(width, h);
         if (Location.X != x || Location.Y != y)
             Location = new Point(x, y);
+        UpdateButtonRect();
+        // Background mein patti halki, Samne dekho mein
+        // poori saaf — farq nazar aye ke toggle chala.
+        Opacity = _snapshot?.ShowWorkInFront == true
+            ? 0.97 : 0.88;
         ApplyRegion();
     }
 
@@ -242,6 +253,21 @@ internal sealed class StatusPillForm : Form
         return Px(logical);
     }
 
+    /// <summary>Button ki jagah paint se pehle bhi tayyar:
+    /// pehle rect sirf Paint mein banta tha, size badalne
+    /// ke baad pehla click purani jagah par lagta tha.</summary>
+    private void UpdateButtonRect()
+    {
+        _viewWorkButtonRect =
+            _snapshot?.ViewWorkButtonVisible == true
+            ? ToRectangle(StatusPillLayout.PlaceViewWorkButton(
+                Width, Height, Px(16),
+                Px(StatusPillLayout.ViewWorkButtonWidthLogical),
+                Px(StatusPillLayout
+                    .ViewWorkButtonHeightLogical)))
+            : Rectangle.Empty;
+    }
+
     private void ApplyRegion()
     {
         try
@@ -259,6 +285,11 @@ internal sealed class StatusPillForm : Form
         if (e.Button != MouseButtons.Left) return;
         _mouseDown = true;
         _dragging = false;
+        _downPoint = e.Location;
+        UpdateButtonRect();
+        _downOnButton =
+            _snapshot?.ViewWorkButtonVisible == true &&
+            _viewWorkButtonRect.Contains(e.Location);
         _dragStartCursor = Cursor.Position;
         _dragStartForm = Location;
     }
@@ -282,7 +313,9 @@ internal sealed class StatusPillForm : Form
         if (e.Button != MouseButtons.Left) return;
         var dx = Cursor.Position.X - _dragStartCursor.X;
         var dy = Cursor.Position.Y - _dragStartCursor.Y;
-        if (!_dragging && Math.Abs(dx) + Math.Abs(dy) > Px(6))
+        // Button par down = click, drag kabhi nahi.
+        if (!_downOnButton && !_dragging &&
+            Math.Abs(dx) + Math.Abs(dy) > Px(10))
             _dragging = true;
         if (_dragging)
             Location = new Point(_dragStartForm.X + dx,
@@ -293,6 +326,8 @@ internal sealed class StatusPillForm : Form
     {
         if (e.Button != MouseButtons.Left || !_mouseDown) return;
         _mouseDown = false;
+        var wasButton = _downOnButton;
+        _downOnButton = false;
         if (!_dragging)
         {
             // Toggle click sirf kaam doran: ON ("Samne
@@ -302,7 +337,9 @@ internal sealed class StatusPillForm : Form
             // badlega, background kaam khud kabhi samne
             // aa kar user ka kaam nahi rokega.
             if (_snapshot?.ViewWorkButtonVisible == true &&
-                _viewWorkButtonRect.Contains(e.Location))
+                StatusPillLayout.IsToggleClick(wasButton,
+                    _downPoint.X, _downPoint.Y,
+                    e.Location.X, e.Location.Y, Px(28)))
             {
                 try
                 {
@@ -362,13 +399,7 @@ internal sealed class StatusPillForm : Form
         };
         var pad = Px(16);
         // v0.10.5 toggle button sirf active kaam par.
-        _viewWorkButtonRect = snapshot.ViewWorkButtonVisible
-            ? ToRectangle(StatusPillLayout.PlaceViewWorkButton(
-                Width, Height, pad,
-                Px(StatusPillLayout.ViewWorkButtonWidthLogical),
-                Px(StatusPillLayout
-                    .ViewWorkButtonHeightLogical)))
-            : Rectangle.Empty;
+        UpdateButtonRect();
         var buttonReserve = _viewWorkButtonRect.IsEmpty
             ? 0
             : _viewWorkButtonRect.Width +

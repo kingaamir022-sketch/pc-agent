@@ -198,7 +198,15 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
-### v0.10.8 — login session 15 ghante
+### v0.10.8 — login session 15 ghante + Samne dekho/Background theek
+
+- Timer patti ab screen ke **neeche beech** mein ayegi,
+  upar wali navigation/Bell/bookmarks nahi dhakegi.
+  Purani upar wali mehfooz jagah khud chhod di jayegi.
+- **Samne dekho / Background** button bara hai aur
+  button par click drag nahi banega — chhoti harkat
+  par bhi toggle chalega. Background mein patti halki,
+  Samne dekho mein poori saaf aur agent window samne.
 
 - Login session ab **15 ghante** hai (pehle 8 ghante tha,
   Aamir order 2026-12-30). Sensitive kaam ke liye fresh
