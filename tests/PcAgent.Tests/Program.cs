@@ -1267,11 +1267,18 @@ Test("login service: login/logout, wrong tries, 5 wrong = 5 minute lockout", () 
     Assert(ok.Ok, ok.Message);
     Assert(login.Session.IsLoggedIn() && login.Session.IsFresh());
     Assert(login.LockoutUntil is null, "sahi login par lockout saaf");
-    // Session 8 ghante, fresh sirf 30 minute.
+    // Session 15 ghante (Aamir order 2026-12-30), fresh sirf 30 minute.
+    AssertEq(TimeSpan.FromHours(15), LoginService.SessionTtl);
+    AssertEq(TimeSpan.FromMinutes(30), LoginService.FreshTtl);
+    Assert(ok.Message.Contains("15 ghante"), ok.Message);
     now = now.AddMinutes(31);
-    Assert(login.Session.IsLoggedIn(now) && !login.Session.IsFresh(now));
+    Assert(login.Session.IsLoggedIn(now) && !login.Session.IsFresh(now),
+        "fresh 30 minute baad khatam, session barqarar");
     now = now.AddHours(8);
-    Assert(!login.Session.IsLoggedIn(now), "8 ghante baad session khatam");
+    Assert(login.Session.IsLoggedIn(now),
+        "8 ghante par bhi logged in (purani hadd khatam)");
+    now = now.AddHours(7);
+    Assert(!login.Session.IsLoggedIn(now), "15 ghante baad session khatam");
 });
 
 Test("login service: change password + reset, credential survives restart", () =>
@@ -1356,14 +1363,68 @@ Test("login v0.10.4: session restart mehfooz, wajah saaf, lockout barqarar", () 
     var during = lockedRestart.LoginLocal("aamir@gmail.com", "password123");
     Assert(!during.Ok && during.ErrorCode == "login_locked_out" &&
            during.Message.Contains("Login band hai"), during.Message);
-    // Session waqt khatam: 8 ghante baad restore nahi.
+    // Session waqt khatam: 15 ghante baad restore nahi.
     now = now.AddMinutes(6);
     Assert(lockedRestart.LoginLocal("aamir@gmail.com", "password123").Ok);
-    now = now.AddHours(9);
+    now = now.AddHours(16);
     var expired = new LoginService(
         new ProtectedJsonStore<LoginCredentialDocument>(path),
         clock: () => now);
     Assert(!expired.Session.IsLoggedIn(), "waqt khatam session wapas nahi");
+});
+
+Test("login v0.10.8: purana 8h session 15h migration, expired zinda nahi", () =>
+{
+    var dir = TempDir("login-v0108-migration");
+    var path = Path.Combine(dir, "login.json");
+    var t0 = new DateTimeOffset(2026, 12, 30, 10, 0, 0, TimeSpan.Zero);
+    var now = t0;
+    var login = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    Assert(login.SetupLocal("aamir@gmail.com", "password123", "password123").Ok);
+    // Purani v0.10.7 halat banao: persisted expiry loggedInAt+8h.
+    var store = new ProtectedJsonStore<LoginCredentialDocument>(path);
+    var doc = store.Load();
+    doc.SessionLoggedInAtUtc = t0.ToString("o");
+    doc.SessionExpiresAtUtc = t0.AddHours(8).ToString("o");
+    Assert(store.Save(doc));
+    // Update ke 7 ghante baad restart: session valid hai, expiry
+    // loggedInAt+15h tak barh jaye aur persisted bhi update ho.
+    now = t0.AddHours(7);
+    var migrated = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    Assert(migrated.Session.IsLoggedIn(), "migration par dobara login nahi");
+    AssertEq(t0.AddHours(15), migrated.Session.ExpiresAt!.Value);
+    Assert(!migrated.Session.IsFresh(), "restart par fresh nahi milta");
+    var saved = new ProtectedJsonStore<LoginCredentialDocument>(path).Load();
+    AssertEq(t0.AddHours(15).ToString("o"), saved.SessionExpiresAtUtc);
+    // 8 ghante wali purani hadd guzarne ke baad bhi restart par login.
+    now = t0.AddHours(10);
+    var stillIn = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    Assert(stillIn.Session.IsLoggedIn(), "10 ghante par bhi logged in");
+    // 15 ghante baad khatam, restore nahi.
+    now = t0.AddHours(15).AddMinutes(1);
+    var expired = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    Assert(!expired.Session.IsLoggedIn(), "15 ghante baad session khatam");
+    // Jo session pehle hi expire ho chuka ho (purani 8h expiry guzar
+    // gayi) use migration zinda nahi karti.
+    var doc2 = new ProtectedJsonStore<LoginCredentialDocument>(path).Load();
+    doc2.SessionId = "purana-session";
+    doc2.SessionLoggedInAtUtc = t0.ToString("o");
+    doc2.SessionExpiresAtUtc = t0.AddHours(8).ToString("o");
+    Assert(new ProtectedJsonStore<LoginCredentialDocument>(path).Save(doc2));
+    now = t0.AddHours(9);
+    var notRevived = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        clock: () => now);
+    Assert(!notRevived.Session.IsLoggedIn(),
+        "expire ho chuka purana session zinda nahi hota");
 });
 
 TestAsync("login v0.10.4: STOP pehle se ON ho to status login revoke nahi", async () =>
@@ -6826,7 +6887,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.10.7", File.ReadAllText(Path.Combine(
+    AssertEq("0.10.8", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6857,7 +6918,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.10.7", Read("VERSION").Trim());
+    AssertEq("0.10.8", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -6900,7 +6961,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.10.7", Read("VERSION").Trim());
+    AssertEq("0.10.8", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7006,7 +7067,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.10.7", Read("VERSION").Trim());
+    AssertEq("0.10.8", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7104,7 +7165,7 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.10.7", Read("VERSION").Trim());
+    AssertEq("0.10.8", Read("VERSION").Trim());
     AssertEq(TimeSpan.FromSeconds(180),
         WorkStatusTracker.BetweenCommandsGrace);
 

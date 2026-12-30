@@ -198,6 +198,16 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.10.8 — login session 15 ghante
+
+- Login session ab **15 ghante** hai (pehle 8 ghante tha,
+  Aamir order 2026-12-30). Sensitive kaam ke liye fresh
+  password wali hadd **30 minute** waisi hi hai.
+- Update ke baad purana session agar abhi valid ho to
+  us ki expiry khud login waqt + 15 ghante tak barh
+  jayegi — dobara login nahi karna parega. Jo session
+  pehle hi khatam ho chuka ho woh zinda nahi hoga.
+
 ### v0.10.7 — poora task, patti commands ke darmiyan bhi
 
 - Status patti, timer aur **"Samne dekho"** button ab sirf

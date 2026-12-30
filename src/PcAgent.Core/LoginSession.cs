@@ -225,7 +225,7 @@ public static class EmailUtil
 
 /// <summary>
 /// Time-boxed Gmail-login session state held by the agent. A login lasts
-/// LoginService.SessionTtl (8h); it counts as "fresh" for the first
+/// LoginService.SessionTtl (15h); it counts as "fresh" for the first
 /// LoginService.FreshTtl (30 min) after the password was entered —
 /// sensitive/resume/repair work needs a fresh login.
 /// </summary>
@@ -358,7 +358,7 @@ public sealed record LoginResult(bool Ok, string? ErrorCode, string Message);
 /// </summary>
 public sealed class LoginService
 {
-    public static readonly TimeSpan SessionTtl = TimeSpan.FromHours(8);
+    public static readonly TimeSpan SessionTtl = TimeSpan.FromHours(15);
     public static readonly TimeSpan FreshTtl = TimeSpan.FromMinutes(30);
     public const int Pbkdf2Iterations = 210_000;
     public const int SaltBytes = 16;
@@ -414,7 +414,7 @@ public sealed class LoginService
                 !DateTimeOffset.TryParse(doc.SessionExpiresAtUtc,
                     out var expiresAt))
                 return;
-            // Waqt ki hifazat: aage ki tareekh / 8 ghante se lamba
+            // Waqt ki hifazat: aage ki tareekh / 15 ghante se lamba
             // session kabhi qabool nahi.
             if (loggedInAt > now.AddMinutes(5) ||
                 expiresAt <= now ||
@@ -422,6 +422,23 @@ public sealed class LoginService
             {
                 ClearPersistedSession();
                 return;
+            }
+            // v0.10.8 migration (Aamir order 2026-12-30): purana
+            // 8 ghante wala session agar abhi valid hai to expiry
+            // loggedInAt+15h tak barha do, taake update ke baad
+            // dobara login na karna pare. Expire ho chuka session
+            // upar hi clear ho gaya, zinda nahi hota. Persisted
+            // expiry bhi update hoti hai.
+            var migratedExpiry = loggedInAt + SessionTtl;
+            if (expiresAt < migratedExpiry)
+            {
+                expiresAt = migratedExpiry;
+                try
+                {
+                    doc.SessionExpiresAtUtc = expiresAt.ToString("o");
+                    _store.Save(doc);
+                }
+                catch { }
             }
             Session.MarkLoggedIn(doc.SessionId, loggedInAt, expiresAt,
                 now, EmailUtil.Mask(doc.Email)); // fresh = abhi khatam
@@ -617,7 +634,7 @@ public sealed class LoginService
             Log("login_setup",
                 "Gmail login set ho gaya: " + EmailUtil.Mask(normalized));
             return new LoginResult(true, null,
-                "Login set ho gaya ✔ Aap login ho gaye hain (8 ghante). " +
+                "Login set ho gaya ✔ Aap login ho gaye hain (15 ghante). " +
                 "Password chat mein kabhi na likhein.");
         }
     }
@@ -673,7 +690,7 @@ public sealed class LoginService
             Log("login_ok",
                 "Gmail login ho gaya: " + EmailUtil.Mask(doc.Email));
             return new LoginResult(true, null,
-                "Login ho gaya ✔ Session 8 ghante ke liye khul gaya hai.");
+                "Login ho gaya ✔ Session 15 ghante ke liye khul gaya hai.");
         }
     }
 

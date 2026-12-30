@@ -1023,7 +1023,7 @@ voice+clips CapCut mein set.
   khatam; STOP ON halat mein har command/status session
   revoke kar deta tha, is liye login hota hi nahi tha.
 - Fix: session DPAPI login.bin mein mehfooz (waqt/Gmail
-  check, 8 ghante hadd), restart par wapas lekin fresh
+  check, 15 ghante hadd), restart par wapas lekin fresh
   nahi — sensitive par password dobara. Logout/STOP dabna
   mehfooz session saaf karta hai. Dispatcher revoke sirf
   STOP tabdeeli par; STOP update se khud nahi badalta.
