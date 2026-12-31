@@ -283,6 +283,10 @@ public static class PermissionClassifier
             case CommandTypes.CareStatus:
             case CommandTypes.PermissionStatus:
             case CommandTypes.Screenshot:
+            case CommandTypes.UiDigest:
+            case CommandTypes.UiFind:
+            case CommandTypes.UiWait:
+            case CommandTypes.PcSearch:
             case CommandTypes.SecurityStatus:
             case CommandTypes.SecurityEvents:
             case CommandTypes.SecurityIpLookup:
@@ -393,6 +397,7 @@ public static class PermissionClassifier
                 return PermissionCatalog.PcSettings;
             }
             case CommandTypes.GuiBatch:
+            case CommandTypes.UiBatch:
                 // Batch-level category purpose se; har action ki
                 // category dispatcher batch ke andar alag check
                 // karta hai (ek action OFF category ka ho to wahi
@@ -400,6 +405,10 @@ public static class PermissionClassifier
                 if (ParamText(p, "replyText", "commentReply") is not null)
                     return PermissionCatalog.CommentReply;
                 return purposeCategory;
+            case CommandTypes.UiClick:
+            case CommandTypes.UiType:
+            case CommandTypes.UiSelect:
+            case CommandTypes.UiToggle:
             case CommandTypes.MouseMove:
             case CommandTypes.MouseClick:
             case CommandTypes.MouseDrag:

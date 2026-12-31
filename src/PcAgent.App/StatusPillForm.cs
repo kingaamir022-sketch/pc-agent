@@ -111,6 +111,29 @@ internal sealed class StatusPillForm : Form
         }
     }
 
+    // v0.11.0: patti click-through hai siwae Samne/Background
+    // button ke — neeche wala control (Clients/test mark)
+    // kabhi dhaka/click chura nahi sakta.
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_NCHITTEST = 0x0084;
+        const int HTTRANSPARENT = -1;
+        if (m.Msg == WM_NCHITTEST &&
+            _snapshot?.ViewWorkButtonVisible == true)
+        {
+            var screen = new Point(
+                (short)(m.LParam.ToInt64() & 0xFFFF),
+                (short)((m.LParam.ToInt64() >> 16) & 0xFFFF));
+            var client = PointToClient(screen);
+            if (!_viewWorkButtonRect.Contains(client))
+            {
+                m.Result = (IntPtr)HTTRANSPARENT;
+                return;
+            }
+        }
+        base.WndProc(ref m);
+    }
+
     private double ScaleFactor =>
         Math.Clamp(DeviceDpi / 96.0, 0.75, 3.0);
     private int Px(double logical) =>

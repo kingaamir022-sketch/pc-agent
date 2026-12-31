@@ -3,6 +3,10 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- v0.11.0 UI Automation (element-first operator):
+         UseWPF sirf UIAutomationClient reference ke liye hai,
+         UI WinForms hi hai. -->
+    <UseWPF>true</UseWPF>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <!-- Allows compiling on Linux; the app itself only RUNS on Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
@@ -15,6 +19,13 @@
          Publish (win-x64 self-contained single-file) par lagu. -->
     <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- UseWPF implicit usings badal deta hai; purane walay wapas. -->
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
+    <Using Include="System.Threading" />
+    <Using Include="System.Threading.Tasks" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\PcAgent.Core\PcAgent.Core.csproj" />
   </ItemGroup>

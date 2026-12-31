@@ -154,6 +154,20 @@ public static class CommandTypes
     /// <summary>v0.6.4 speed: kai GUI actions ek hi command mein
     /// (click/type/hotkey/wait/screenshot), ek hi reply.</summary>
     public const string GuiBatch = "gui.batch";
+    // v0.11.0 element-first operator: element naam/role/id se
+    // kaam, coordinate aakhri fallback. ui.batch = local batch
+    // runner (find/click/type/wait/assert ek command mein).
+    public const string UiDigest = "ui.digest";
+    public const string UiFind = "ui.find";
+    public const string UiClick = "ui.click";
+    public const string UiType = "ui.type";
+    public const string UiSelect = "ui.select";
+    public const string UiToggle = "ui.toggle";
+    public const string UiWait = "ui.wait";
+    public const string UiBatch = "ui.batch";
+    /// <summary>v0.11.0 foran search: apps/files/settings/
+    /// processes/windows/elements parallel, pehla natija jaldi.</summary>
+    public const string PcSearch = "pc.search";
     public const string ClipboardGet = "clipboard.get";
     public const string ClipboardSet = "clipboard.set";
     public const string AppOpen = "app.open";
@@ -279,6 +293,8 @@ public static class CommandTypes
     {
         StatusPing, Screenshot, MouseMove, MouseClick, MouseDrag, MouseScroll,
         KeyboardType, KeyboardKey, KeyboardHotkey, GuiBatch,
+        UiDigest, UiFind, UiClick, UiType, UiSelect, UiToggle,
+        UiWait, UiBatch, PcSearch,
         ClipboardGet, ClipboardSet,
         AppOpen, WindowList, WindowFocus, ProcessList, ProcessKill, ShellRun,
         FileList, FileRead, FileWrite, FileCopy, FileMove, FileMkdir, FileDelete,

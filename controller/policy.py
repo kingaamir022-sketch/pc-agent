@@ -798,6 +798,7 @@ _PERMISSION_NONE = {
     "channel.delete", "channel.select", "channel.calendar",
     "voice.directPlan", "voice.save",
     "care.backupConfigure",
+    "ui.digest", "ui.find", "ui.wait", "pc.search",
 }
 def _permission_text_category(text):
     if not text:
@@ -891,13 +892,15 @@ def classify_permission(command_type, params=None, task_text=None):
         # Shell sab se taqatwar rasta: pehchan na ho to pc_settings,
         # taake woh OFF ho to andha shell bhi band rahe.
         return "pc_settings"
-    if ctype == "gui.batch":
+    if ctype in ("gui.batch", "ui.batch"):
         # Batch-level category purpose se; har action agent batch
         # ke andar alag check karta hai.
         if params.get("replyText") or params.get("commentReply"):
             return "comment_reply"
         return purpose_category
-    if ctype.startswith(("mouse.", "keyboard.", "clipboard.")):
+    if ctype.startswith(("mouse.", "keyboard.", "clipboard.",
+                          "ui.click", "ui.type", "ui.select",
+                          "ui.toggle")):
         if params.get("replyText") or params.get("commentReply"):
             return "comment_reply"
         return purpose_category

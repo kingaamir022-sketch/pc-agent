@@ -198,6 +198,43 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.11.0 — advanced operator: element naam se, andaza bilkul nahi, foran kaam
+
+- **Andaza bilkul mana.** Agent ab screen ko samajhta hai:
+  Windows UI Automation se har button/textbox/tab ka naam,
+  role aur asal jagah parhta hai (`ui-digest`), element
+  **naam se dhoond** kar pattern se chalata hai
+  (`ui-click`/`ui-type`/`ui-select`/`ui-toggle`).
+  Coordinate click sirf aakhri fallback hai, woh bhi
+  element ke asal center par aur pehle confirm karke ke
+  point ke neeche yahi element hai — 150% scaling wala
+  offset (topbar ki jagah bookmarks dab jana) khatm.
+- **Foran kaam:** `ui-batch` mein poora kaam ek command
+  mein PC par hi chalta hai — find/click/type/waitFor/
+  assertText/search steps, har step ke baad verify,
+  fail par wajah + chhoti tasveer + wahi se resume.
+  Screenshot har step par nahi, sirf zaroorat/fail par.
+  Har step ka waqt naapa jata hai, pehla step aur kul
+  waqt report mein ata hai.
+- **Foran search:** `pc-search` apps/files/settings/
+  processes/windows/screen elements sab parallel
+  dhoondta hai, pehla natija jaldi, gintee + har hisse
+  ka waqt saath. Apps/files ka local index cache hai.
+- **Typing pakki:** field mein likh kar readback exact
+  check hota hai — pehla harf girna ab pakra jata hai
+  aur khud theek hota hai. Password field mein agent
+  kabhi type nahi karta.
+- **Offline jad:** heartbeat apni ping ko zinda rabta
+  samajhta tha, is liye mara rabta (half-open) pakra hi
+  nahi jata tha. Ab khamoshi sirf jawab (pong) se naapi
+  jati hai — 5 second ke andar khud online, kaam gum/
+  duplicate nahi.
+- **Login:** asal kaam par session khud aage barhta hai
+  (15 ghante, zyada se zyada 7 din), roz login nahi.
+  Sensitive kaam ki fresh hadd 30 minute waisi hi hai.
+- **Patti:** click-through hai siwae Samne/Background
+  button ke — neeche wala control kabhi nahi dhakta.
+
 ### v0.10.8 — login session 15 ghante + Samne dekho/Background theek
 
 - Timer patti ab screen ke **neeche beech** mein ayegi,

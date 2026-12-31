@@ -3,7 +3,12 @@ namespace PcAgent.Core;
 // DTOs returned by the OS layer; serialized camelCase into result.data.
 
 public sealed record ScreenSize(int Width, int Height);
-public sealed record ScreenshotResult(string Format, int Width, int Height, string ImageBase64);
+/// <summary>v0.11.0: screenshot ke saath physical size + scale +
+/// origin lazmi, taake image point ko physical point mein scale
+/// se badla jaye, andazay se kabhi nahi (150% offset ki jad).</summary>
+public sealed record ScreenshotResult(string Format, int Width, int Height, string ImageBase64,
+    int PhysicalWidth = 0, int PhysicalHeight = 0, double Scale = 1.0,
+    int OriginX = 0, int OriginY = 0);
 
 /// <summary>Screenshot encoding. Default is a scaled JPEG: a full-screen
 /// PNG was ~794 KB live and the large relay result flapped the socket.
@@ -122,4 +127,31 @@ public interface IOsLayer
     /// <summary>Hibernate karo (wake timer ke liye). False =
     /// available nahi, phir shutdown hoga.</summary>
     Task<bool> HibernateAsync(CancellationToken ct);
+
+    // ---- v0.11.0 element-first operator (UI Automation) ----
+    // Default: purani/fake layer par saaf mana; Windows layer
+    // asal UIA deti hai. Element naam se kaam, coordinate aakhri
+    // fallback.
+    Task<UiDigest> UiDigestAsync(int maxElements, CancellationToken ct) =>
+        throw new AgentException(ErrorCodes.OsError,
+            "UI element digest is layer par available nahi.");
+    Task<UiActionResult> UiActAsync(UiActionRequest request,
+        CancellationToken ct) =>
+        throw new AgentException(ErrorCodes.OsError,
+            "UI element action is layer par available nahi.");
+    Task<UiElementInfo?> UiFocusedAsync(CancellationToken ct) =>
+        Task.FromResult<UiElementInfo?>(null);
+    Task<UiElementInfo?> UiAtPointAsync(int x, int y,
+        CancellationToken ct) =>
+        Task.FromResult<UiElementInfo?>(null);
+    Task<UiDisplayInfo> UiDisplayAsync(CancellationToken ct) =>
+        Task.FromResult(new UiDisplayInfo(
+            GetScreenSize().Width, GetScreenSize().Height, 1.0, 0, 0));
+
+    /// <summary>v0.11.0 foran search ke local sources (apps
+    /// index cache, files). Default khali; Windows layer asal
+    /// Start Menu + user folders index deti hai.</summary>
+    Task<List<SearchHit>> SearchLocalAsync(string query,
+        IReadOnlySet<string> kinds, CancellationToken ct) =>
+        Task.FromResult(new List<SearchHit>());
 }

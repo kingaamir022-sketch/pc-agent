@@ -139,6 +139,7 @@ READ_ONLY_COMMANDS = {
     "permission.status", "health.status", "task.list",
     "task.get", "channel.list", "connector.list",
     "connector.catalog", "shell.progress",
+    "ui.digest", "ui.find", "pc.search",
 }
 
 
@@ -843,6 +844,26 @@ def _emit_result(args, result: dict, command_type: str | None = None) -> int:
             raise ControllerError("screenshot file size verify nahi hua")
         data = dict(data)
         del data["imageBase64"]
+        # Nested results ki imageBase64 bhi hatao warna printed
+        # JSON phir bhi bara hoga (v0.11.0 fix).
+        if isinstance(data.get("results"), list):
+            cleaned = []
+            for entry in data["results"]:
+                if isinstance(entry, dict) and isinstance(
+                        entry.get("data"), dict) and \
+                        entry["data"].get("imageBase64"):
+                    inner = dict(entry["data"])
+                    del inner["imageBase64"]
+                    inner["screenshotPath"] = save_path
+                    entry = dict(entry, data=inner)
+                cleaned.append(entry)
+            data["results"] = cleaned
+        if isinstance(data.get("screenshotOnFail"), dict) and \
+                data["screenshotOnFail"].get("imageBase64"):
+            fail_shot = dict(data["screenshotOnFail"])
+            del fail_shot["imageBase64"]
+            fail_shot["screenshotPath"] = save_path
+            data["screenshotOnFail"] = fail_shot
         data["screenshotPath"] = save_path
         data["screenshotBytes"] = len(image_bytes)
         result = dict(result)
@@ -939,8 +960,65 @@ def cmd_gui_batch(args) -> int:
     if refusal is not None:
         return refusal
     config = load_config(config_path(args))
-    result = _send_and_wait(args, config, "gui.batch", params, None)
+    result = _send_and_wait(args, config, "gui.batch", params,
+                            _resolve_direct(args, config))
     return _emit_result(args, result, command_type="gui.batch")
+
+
+# --- v0.11.0 element-first operator helpers ---
+# Andaza bilkul mana: element naam/role/id se mile tab hi action.
+# Coordinate sirf purana fallback hai, woh bhi expectName ke saath.
+
+def ui_query_params(args) -> dict:
+    params: dict = {}
+    for flag, key in (("name", "name"),
+                      ("name_contains", "nameContains"),
+                      ("automation_id", "automationId"),
+                      ("role", "controlType"),
+                      ("class_name", "className")):
+        value = getattr(args, flag, None)
+        if value:
+            params[key] = value
+    if getattr(args, "index", 0):
+        params["index"] = args.index
+    return params
+
+
+def build_ui_batch(steps: list[dict],
+                   task: str | None = None) -> dict:
+    if not steps or len(steps) > 50:
+        raise ControllerError("ui.batch steps 1-50 honay chahiyein")
+    params: dict = {"steps": steps}
+    if task:
+        params["task"] = task
+    return params
+
+
+def cmd_ui_batch(args) -> int:
+    if getattr(args, "steps_file", None):
+        with open(args.steps_file, encoding="utf-8") as handle:
+            raw = handle.read()
+    else:
+        raw = args.steps
+    try:
+        steps = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ControllerError(f"--steps is not valid JSON: {exc}")
+    if not isinstance(steps, list):
+        raise ControllerError("--steps must be a JSON array")
+    params = _apply_work_params(
+        build_ui_batch(steps, task=args.task), args)
+    if getattr(args, "resume_from", 0):
+        params["resumeFrom"] = args.resume_from
+    refusal = _policy_gate(args.task, "ui.batch", params,
+                           origin=getattr(args, "origin", "chat"))
+    if refusal is not None:
+        return refusal
+    config = load_config(config_path(args))
+    result = _send_and_wait(args, config, "ui.batch", params,
+                            _resolve_direct(args, config))
+    return _emit_result(args, result, command_type="ui.batch")
+
 
 
 def cmd_send(args, direct: tuple[str, int] | None = None) -> int:
@@ -1019,6 +1097,9 @@ def cmd_security(args, command_type: str, params: dict) -> int:
 
 def cmd_typed(args, command_type: str, params: dict) -> int:
     """Task/workspace/connector/pipeline commands (agent enforces gates)."""
+    params = _apply_work_params(dict(params), args)
+    if getattr(args, "task", None):
+        params.setdefault("task", args.task)
     refusal = _policy_gate(getattr(args, "task", None), command_type, params,
                            origin=getattr(args, "origin", "chat"))
     if refusal is not None:
@@ -1252,7 +1333,151 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--poll-interval", type=float, default=1.0)
     p.add_argument("--config", default=None)
     p.add_argument("--relay", default=None, help="relay URL override")
+    p.add_argument("--direct", action="store_true",
+                   help="use loopback HTTP")
+    p.add_argument("--host", default=DEFAULT_DIRECT_HOST)
+    p.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)
     p.set_defaults(func=cmd_gui_batch)
+
+
+    # v0.11.0 element-first: naam se kaam, andaza mana.
+    def _add_ui_options(parser, query=True):
+        parser.add_argument("--direct", action="store_true",
+                            help="use loopback HTTP")
+        parser.add_argument("--host", default=DEFAULT_DIRECT_HOST)
+        parser.add_argument("--port", type=int,
+                            default=DEFAULT_DIRECT_PORT)
+        parser.add_argument("--relay", default=None)
+        parser.add_argument("--task", default=None,
+                            help="Aamir ka kaam, policy pre-check")
+        parser.add_argument("--approved", action="store_true")
+        parser.add_argument("--origin",
+                            choices=("chat", "voice"),
+                            default="chat")
+        _add_work_options(parser)
+        parser.add_argument("--save-screenshot", default=None,
+                            metavar="PATH")
+        parser.add_argument("--save-evidence", default=None,
+                            metavar="PATH")
+        parser.add_argument("--timeout", type=float, default=60.0)
+        parser.add_argument("--poll-interval", type=float,
+                            default=1.0)
+        parser.add_argument("--config", default=None)
+        if query:
+            parser.add_argument("--name", default=None,
+                                help="element ka naam (exact)")
+            parser.add_argument("--name-contains", default=None,
+                                help="naam mein yah hissa ho")
+            parser.add_argument("--automation-id", default=None)
+            parser.add_argument("--role", default=None,
+                                help="Button/Edit/TabItem waghera")
+            parser.add_argument("--class-name", default=None)
+            parser.add_argument("--index", type=int, default=0,
+                                help="ek jaisay kai hon to konsa")
+
+    p = sub.add_parser(
+        "ui-digest",
+        help="ui.digest: screen ke elements ki list naam/role/"
+             "jagah ke saath, tasveer ke baghair — click se "
+             "pehle dekho, andaza kabhi nahi")
+    _add_ui_options(p, query=False)
+    p.add_argument("--max-elements", type=int, default=200)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "ui.digest", {"maxElements": a.max_elements}))
+
+    p = sub.add_parser(
+        "ui-find",
+        help="ui.find: naam/role/id se element dhoondo, asal "
+             "jagah saboot ke saath wapas")
+    _add_ui_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "ui.find", ui_query_params(a)))
+
+    p = sub.add_parser(
+        "ui-click",
+        help="ui.click: naam se button dabao (Invoke pattern "
+             "pehle, coordinate aakhri fallback)")
+    _add_ui_options(p)
+    p.add_argument("--button", choices=("left", "right", "middle"),
+                   default="left")
+    p.add_argument("--count", type=int, default=1)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "ui.click", dict(ui_query_params(a),
+                            button=a.button, count=a.count)))
+
+    p = sub.add_parser(
+        "ui-type",
+        help="ui.type: naam walay textbox mein likho, readback "
+             "exact saboot; password field mein kabhi nahi")
+    _add_ui_options(p)
+    p.add_argument("--text", required=True)
+    p.add_argument("--clear", action="store_true",
+                   help="pehle field saaf karo")
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "ui.type", dict(ui_query_params(a), text=a.text,
+                           clear=a.clear)))
+
+    p = sub.add_parser(
+        "ui-select",
+        help="ui.select: naam se item/tab select karo")
+    _add_ui_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "ui.select", ui_query_params(a)))
+
+    p = sub.add_parser(
+        "ui-toggle",
+        help="ui.toggle: naam se switch/checkbox on-off karo")
+    _add_ui_options(p)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "ui.toggle", ui_query_params(a)))
+
+    p = sub.add_parser(
+        "ui-wait",
+        help="ui.wait: element/text anay (ya gayab honay) ka "
+             "PC par hi intezar, ek roundtrip")
+    _add_ui_options(p)
+    p.add_argument("--text", default=None)
+    p.add_argument("--window-title", default=None)
+    p.add_argument("--gone", action="store_true")
+    p.add_argument("--wait-ms", type=int, default=10000)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "ui.wait", dict(ui_query_params(a), text=a.text,
+                           windowTitle=a.window_title,
+                           gone=a.gone, timeoutMs=a.wait_ms)))
+
+    p = sub.add_parser(
+        "ui-batch",
+        help="ui.batch: kai steps ek command mein PC par hi "
+             "(find/click/type/waitFor/assertText/search), "
+             "har step verify, ek reply, waqt naapa hua")
+    _add_ui_options(p, query=False)
+    p.add_argument("--steps", default=None,
+                   help='JSON array, masalan '
+                        '[{"action":"click","name":"Settings"},'
+                        '{"action":"assertText","text":"Updates"}]')
+    p.add_argument("--steps-file", default=None,
+                   help="steps JSON file ka rasta")
+    p.add_argument("--resume-from", type=int, default=0,
+                   help="fail walay step se jaari (mukammal "
+                        "steps dobara nahi)")
+    p.set_defaults(func=cmd_ui_batch)
+
+    p = sub.add_parser(
+        "pc-search",
+        help="pc.search: foran search — apps/files/settings/"
+             "processes/windows/elements parallel, pehla "
+             "natija jaldi, gintee + waqt saath")
+    _add_ui_options(p, query=False)
+    p.add_argument("--query", required=True)
+    p.add_argument("--kinds", default=None,
+                   help="comma list: app,file,setting,process,"
+                        "window,element")
+    p.add_argument("--max-results", type=int, default=30)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "pc.search",
+        {"query": a.query, "maxResults": a.max_results,
+         **({"kinds": [k.strip() for k in a.kinds.split(",")
+                       if k.strip()]} if a.kinds else {})}))
 
     p = sub.add_parser("direct", help="send a command over loopback HTTP")
     p.add_argument("--host", default=DEFAULT_DIRECT_HOST)

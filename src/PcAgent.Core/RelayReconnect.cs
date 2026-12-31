@@ -134,14 +134,19 @@ public static class RelayReconnect
         long unackedBytes, DateTimeOffset? unackedSince,
         bool commandExecuting)
     {
-        if (sendInProgress || commandExecuting) return false;
+        // v0.11.0 jad: ping har 500ms outbound update karta
+        // tha, is liye max(in,out) kabhi purana hota hi nahi
+        // tha aur half-open rabta 90s-8min pakra nahi jata
+        // tha. Ab khamoshi sirf INBOUND se naapi jati hai;
+        // bari send/unacked ack-grace neeche mehfooz hai.
+        _ = lastOutboundProgress;
+        _ = commandExecuting;
+        if (sendInProgress) return false;
         if (unackedBytes > 0 && unackedSince is not null &&
             now - unackedSince.Value <
                 TimeSpan.FromMilliseconds(AckGraceMs(unackedBytes)))
             return false;
-        var lastAlive = lastInbound > lastOutboundProgress
-            ? lastInbound : lastOutboundProgress;
-        return now - lastAlive >
+        return now - lastInbound >
             TimeSpan.FromMilliseconds(SilenceAbortMs);
     }
 
@@ -151,7 +156,8 @@ public static class RelayReconnect
     /// Baqi sab serial lane mein tartib se, duplicate nahi.</summary>
     public static bool IsFastLane(string? commandType) =>
         commandType is "status.ping" or "care.status"
-            or "permission.status";
+            or "permission.status" or "ui.digest"
+            or "ui.find" or "pc.search";
 
     /// <summary>Offline report line (Roman Urdu): kab toota, kyun,
     /// kitni der mein dobara koshish, kaam mehfooz hai ya nahi.</summary>

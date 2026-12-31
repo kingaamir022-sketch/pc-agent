@@ -75,7 +75,7 @@ public sealed class DispatcherOptions
 /// voice gate -> login gate (chat + voice + local) -> sensitive gate
 /// (fresh login + approval) -> rate limit -> execute.
 /// </summary>
-public sealed class CommandDispatcher
+public sealed partial class CommandDispatcher
 {
     private readonly DispatcherOptions _opt;
     // v0.10.4: STOP pehle se ON ho (update/restart) to har command
@@ -380,8 +380,8 @@ public sealed class CommandDispatcher
                 completed ??= task.Steps.Count(x =>
                     x.Status == StepStatuses.Done);
             }
-            if (type == CommandTypes.GuiBatch &&
-                Prop(p, "actions") is { ValueKind:
+            if ((type == CommandTypes.GuiBatch || type == CommandTypes.UiBatch) &&
+                (Prop(p, "actions") ?? Prop(p, "steps")) is { ValueKind:
                     JsonValueKind.Array } actions)
             {
                 total ??= actions.GetArrayLength();
@@ -703,6 +703,12 @@ public sealed class CommandDispatcher
                 "(Log in with Gmail+password in the app on the PC first; " +
                 "never type the password in chat.)");
         }
+
+        // v0.11.0 sliding renewal: asal authenticated kaam par
+        // normal session aage barhta hai (fresh nahi), taake
+        // kaam ke darmiyan/roz login khatam na ho.
+        if (!loginExempt && _opt.Session.IsLoggedIn())
+            _opt.Session.TouchActivity();
 
         // Resume after absence needs a FRESH login (password entered in
         // the app within 30 minutes), not just any still-valid session.
@@ -1229,6 +1235,27 @@ public sealed class CommandDispatcher
             case CommandTypes.GuiBatch:
                 return await ExecuteGuiBatchAsync(cmd, timeoutMs, ct)
                     .ConfigureAwait(false);
+            case CommandTypes.UiDigest:
+                return await ExecuteUiDigestAsync(p, ct)
+                    .ConfigureAwait(false);
+            case CommandTypes.UiFind:
+                return await ExecuteUiFindAsync(p, ct)
+                    .ConfigureAwait(false);
+            case CommandTypes.UiClick:
+            case CommandTypes.UiType:
+            case CommandTypes.UiSelect:
+            case CommandTypes.UiToggle:
+                return await ExecuteUiActAsync(cmd, p, ct)
+                    .ConfigureAwait(false);
+            case CommandTypes.UiWait:
+                return await ExecuteUiWaitAsync(p, ct)
+                    .ConfigureAwait(false);
+            case CommandTypes.UiBatch:
+                return await ExecuteUiBatchAsync(cmd, timeoutMs, ct)
+                    .ConfigureAwait(false);
+            case CommandTypes.PcSearch:
+                return await ExecutePcSearchAsync(p, ct)
+                    .ConfigureAwait(false);
             case CommandTypes.MouseMove:
                 await os.MouseMoveAsync(ReqInt(p, "x"), ReqInt(p, "y"), ct).ConfigureAwait(false);
                 return new { moved = true };
@@ -1239,9 +1266,57 @@ public sealed class CommandDispatcher
                     throw Invalid("button must be left|right|middle");
                 int count = OptInt(p, "count") ?? 1;
                 if (count is not (1 or 2)) throw Invalid("count must be 1 or 2");
-                await os.MouseClickAsync(OptInt(p, "x"), OptInt(p, "y"), button, count, ct)
+                int? cx = OptInt(p, "x"), cy = OptInt(p, "y");
+                // v0.11.0 coordinate click andha nahi: point ke
+                // neeche element confirm karo; expectName diya ho
+                // aur na mile to click hi mat karo (offset par
+                // ghalat cheez dabne se behtar rukna hai).
+                UiElementInfo? under = null;
+                if (cx is not null && cy is not null)
+                {
+                    try
+                    {
+                        under = await os.UiAtPointAsync(
+                            cx.Value, cy.Value, ct)
+                            .ConfigureAwait(false);
+                    }
+                    catch { /* UIA na mile to purana rasta */ }
+                    var expect = OptString(p, "expectName") ??
+                        OptString(p, "expectContains");
+                    if (expect is not null &&
+                        (under is null ||
+                         !under.Name.Contains(expect,
+                            StringComparison.OrdinalIgnoreCase)))
+                        throw new AgentException(
+                            ErrorCodes.NotFound,
+                            $"Click point ({cx},{cy}) ke neeche " +
+                            $"\"{expect}\" nahi hai" +
+                            (under is null ? " (element nahi mila)"
+                                : $" — wahan \"{under.Name}\" " +
+                                  $"({under.ControlType}) hai") +
+                            ". Click nahi kiya; ui.find se element " +
+                            "naam se dhoond kar ui.click karein.");
+                }
+                await os.MouseClickAsync(cx, cy, button, count, ct)
                     .ConfigureAwait(false);
-                return new { clicked = true };
+                UiDisplayInfo? display = null;
+                try
+                {
+                    display = await os.UiDisplayAsync(ct)
+                        .ConfigureAwait(false);
+                }
+                catch { }
+                return new
+                {
+                    clicked = true,
+                    x = cx, y = cy,
+                    elementUnderPoint = under,
+                    cursorX = display?.CursorX,
+                    cursorY = display?.CursorY,
+                    scale = display?.Scale,
+                    physicalWidth = display?.PhysicalWidth,
+                    physicalHeight = display?.PhysicalHeight,
+                };
             }
             case CommandTypes.MouseDrag:
                 await os.MouseDragAsync(ReqInt(p, "fromX"), ReqInt(p, "fromY"),
@@ -1256,8 +1331,46 @@ public sealed class CommandDispatcher
             {
                 var text = ReqString(p, "text", allowEmpty: true);
                 if (text.Length > 10000) throw Invalid("text exceeds 10000 chars cap");
+                // v0.11.0: password field mein agent kabhi type
+                // nahi (mana kaam). Focused element password ho
+                // to saaf mana; UIA na mile to purana rasta.
+                UiElementInfo? focused = null;
+                try
+                {
+                    focused = await os.UiFocusedAsync(ct)
+                        .ConfigureAwait(false);
+                }
+                catch { }
+                if (focused is { IsPassword: true })
+                    throw new AgentException(
+                        ErrorCodes.PolicyRefused,
+                        "Password field mein agent type nahi karta " +
+                        "— password Aamir khud likhein.");
+                var before = focused?.Value;
                 await os.KeyboardTypeAsync(text, ct).ConfigureAwait(false);
-                return new { typed = text.Length };
+                // Readback saboot jab field value deta ho:
+                // pehla harf gira ho to yahin pakra jayega.
+                string? readback = null;
+                bool? exact = null;
+                if (focused is not null && before is not null)
+                {
+                    try
+                    {
+                        readback = (await os.UiFocusedAsync(ct)
+                            .ConfigureAwait(false))?.Value;
+                        if (readback is not null)
+                            exact = TypingVerify.Appended(
+                                readback, before, text);
+                    }
+                    catch { }
+                }
+                return new
+                {
+                    typed = text.Length,
+                    focusedElement = focused?.Name,
+                    readback,
+                    readbackExact = exact,
+                };
             }
             case CommandTypes.KeyboardKey:
                 await os.KeyboardKeyAsync(ReqString(p, "key"), ct).ConfigureAwait(false);
@@ -2511,6 +2624,14 @@ public sealed class CommandDispatcher
             ["screenshot"] = CommandTypes.Screenshot,
             ["screen.screenshot"] = CommandTypes.Screenshot,
             ["wait"] = "wait",
+            // v0.11.0 element actions purane batch mein bhi.
+            ["find"] = CommandTypes.UiFind,
+            ["clickElement"] = CommandTypes.UiClick,
+            ["typeElement"] = CommandTypes.UiType,
+            ["select"] = CommandTypes.UiSelect,
+            ["toggle"] = CommandTypes.UiToggle,
+            ["waitFor"] = CommandTypes.UiWait,
+            ["digest"] = CommandTypes.UiDigest,
         };
 
     private static string el0Label(JsonElement el)

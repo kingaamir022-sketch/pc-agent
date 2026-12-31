@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Net;
+using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -17,7 +18,7 @@ namespace PcAgent.App;
 /// EnableWindowsTargeting but only RUNS on Windows — every P/Invoke path
 /// here is untested until run on a real Windows PC (see README).
 /// </summary>
-public sealed class WindowsOsLayer : IOsLayer
+public sealed partial class WindowsOsLayer : IOsLayer
 {
     private readonly ShellRunner _shell = new();
 
@@ -66,9 +67,12 @@ public sealed class WindowsOsLayer : IOsLayer
                 var bytes = jpeg ? EncodeJpeg(current, quality) : EncodePng(current);
                 if (bytes.Length <= cap || current.Width <= 320)
                 {
+                    var display = DisplayInfo();
                     return Task.FromResult(new ScreenshotResult(
                         jpeg ? "jpeg" : "png", current.Width, current.Height,
-                        Convert.ToBase64String(bytes)));
+                        Convert.ToBase64String(bytes),
+                        screen.Width, screen.Height, display.Scale,
+                        rx, ry));
                 }
                 if (jpeg && quality > 40) { quality -= 15; continue; }
                 var smaller = Resize(current, Math.Max(320, current.Width * 3 / 4));

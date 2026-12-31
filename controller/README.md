@@ -57,6 +57,20 @@ python3 controller/pc_agent.py devices   # devices known to the relay
 python3 controller/pc_agent.py status    # status.ping the paired device
 ```
 
+### Element-first commands (v0.11.0) — naam se kaam, andaza mana
+
+```sh
+# Screen ke elements (naam/role/jagah), tasveer ke baghair
+python3 controller/pc_agent.py ui-digest --task "screen dekho"
+# Naam se click/type — coordinate andaza kabhi nahi
+python3 controller/pc_agent.py ui-click --name Settings --role Button --task "settings kholo"
+python3 controller/pc_agent.py ui-type --name Search --text Settings --clear --task "search karo"
+# Poora kaam ek command mein PC par, har step verify + waqt naapa
+python3 controller/pc_agent.py ui-batch --steps '[{"action":"click","name":"Settings"},{"action":"assertText","text":"Updates"}]' --task "settings check"
+# Foran search: apps/files/settings/processes/windows/elements parallel
+python3 controller/pc_agent.py pc-search --query capcut --task "capcut dhoondo"
+```
+
 Always pass `--task` with the user's own task description: it is checked by
 the policy pre-check before anything is sent. `--approved` may only be set
 after the user approved that sensitive action in chat (delete, kill

@@ -1,0 +1,706 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace PcAgent.Core;
+
+/// <summary>
+/// v0.11.0 element-first operator commands + local batch runner.
+///
+/// Speed usool (Aamir: "jasy jo kuch kha jata hy forn search
+/// krky dy dty ho, yah bi tumhari trha forn forn kam kary"):
+/// ek command = poora batch PC par hi chalta hai, har step ke
+/// baad verify, screenshot sirf zaroorat/fail par, har step ka
+/// waqt naapa jata hai aur slow step ki wajah report mein ati
+/// hai. Roundtrip gintee batch result mein saaf likhi hoti hai
+/// (1 command = 1 roundtrip, chahe steps 20 hon).
+/// </summary>
+public sealed partial class CommandDispatcher
+{
+    private static UiQuery ParseUiQuery(JsonElement p)
+    {
+        var q = Prop(p, "query") ?? Prop(p, "selector") ?? p;
+        return new UiQuery(
+            Name: OptString(q, "name"),
+            NameContains: OptString(q, "nameContains") ??
+                OptString(q, "contains"),
+            AutomationId: OptString(q, "automationId") ??
+                OptString(q, "id"),
+            ControlType: OptString(q, "controlType") ??
+                OptString(q, "role") ?? OptString(q, "type"),
+            ClassName: OptString(q, "className"),
+            Index: Math.Max(0, OptInt(q, "index") ?? 0));
+    }
+
+    private async Task<object> ExecuteUiDigestAsync(
+        JsonElement p, CancellationToken ct)
+    {
+        int max = Math.Clamp(OptInt(p, "maxElements") ?? 200,
+            10, 500);
+        var sw = Stopwatch.StartNew();
+        var digest = await _opt.Os.UiDigestAsync(max, ct)
+            .ConfigureAwait(false);
+        return new
+        {
+            windowTitle = digest.WindowTitle,
+            processName = digest.ProcessName,
+            display = digest.Display,
+            elements = digest.Elements,
+            elementCount = digest.Elements.Count,
+            truncated = digest.Truncated,
+            focused = digest.Focused,
+            durationMs = sw.ElapsedMilliseconds,
+            roundtrips = 1,
+        };
+    }
+
+    private async Task<object> ExecuteUiFindAsync(
+        JsonElement p, CancellationToken ct)
+    {
+        var query = ParseUiQuery(p);
+        if (query.IsEmpty)
+            throw Invalid("ui.find needs name/nameContains/" +
+                "automationId/controlType");
+        var sw = Stopwatch.StartNew();
+        var digest = await _opt.Os.UiDigestAsync(500, ct)
+            .ConfigureAwait(false);
+        var matches = UiMatching.Find(digest.Elements, query);
+        return new
+        {
+            found = matches.Count > 0,
+            count = matches.Count,
+            matches = matches.Take(20).ToList(),
+            windowTitle = digest.WindowTitle,
+            durationMs = sw.ElapsedMilliseconds,
+            roundtrips = 1,
+        };
+    }
+
+    private async Task<object> ExecuteUiActAsync(
+        CommandObj cmd, JsonElement p, CancellationToken ct)
+    {
+        var query = ParseUiQuery(p);
+        if (query.IsEmpty)
+            throw Invalid(cmd.Type + " needs name/nameContains/" +
+                "automationId/controlType (element naam se)");
+        var action = cmd.Type switch
+        {
+            CommandTypes.UiClick => "click",
+            CommandTypes.UiType => "type",
+            CommandTypes.UiSelect => "select",
+            CommandTypes.UiToggle => "toggle",
+            _ => "click",
+        };
+        var text = OptString(p, "text");
+        if (action == "type")
+        {
+            if (text is null)
+                throw Invalid("ui.type needs text");
+            if (text.Length > 10000)
+                throw Invalid("text exceeds 10000 chars cap");
+        }
+        var request = new UiActionRequest(
+            action, query, text,
+            ClearFirst: OptBool(p, "clear") ??
+                OptBool(p, "clearFirst") ?? false,
+            Button: OptString(p, "button") ?? "left",
+            Count: Math.Clamp(OptInt(p, "count") ?? 1, 1, 2),
+            ScrollDeltaY: OptInt(p, "scrollDeltaY") ?? 0);
+        var sw = Stopwatch.StartNew();
+        var result = await _opt.Os.UiActAsync(request, ct)
+            .ConfigureAwait(false);
+        if (!result.Ok)
+            throw new AgentException(ErrorCodes.NotFound,
+                result.Detail)
+            { ResultData = result };
+        return new
+        {
+            ok = true,
+            action,
+            strategy = result.Strategy,
+            attempts = result.Attempts,
+            element = result.Element,
+            readback = result.Readback,
+            readbackExact = result.ReadbackExact,
+            detail = result.Detail,
+            durationMs = sw.ElapsedMilliseconds,
+            roundtrips = 1,
+        };
+    }
+
+    /// <summary>Element/text/window anay ka intezar PC par hi
+    /// (poll local, roundtrip ek). Timeout par saaf wajah +
+    /// us waqt screen par kya tha (chhota digest naam).</summary>
+    private async Task<object> ExecuteUiWaitAsync(
+        JsonElement p, CancellationToken ct)
+    {
+        var query = ParseUiQuery(p);
+        var text = OptString(p, "text");
+        var windowTitle = OptString(p, "windowTitle");
+        bool gone = OptBool(p, "gone") ?? false;
+        int timeoutMs = Math.Clamp(
+            OptInt(p, "timeoutMs") ?? OptInt(p, "waitMs") ?? 10000,
+            100, 60000);
+        if (query.IsEmpty && text is null && windowTitle is null)
+            throw Invalid("ui.wait needs name/text/windowTitle");
+        var sw = Stopwatch.StartNew();
+        UiElementInfo? found = null;
+        string lastWindow = "";
+        while (true)
+        {
+            var digest = await _opt.Os.UiDigestAsync(500, ct)
+                .ConfigureAwait(false);
+            lastWindow = digest.WindowTitle;
+            found = query.IsEmpty ? null
+                : UiMatching.FindOne(digest.Elements, query);
+            bool present = found is not null ||
+                (text is not null && digest.Elements.Any(e =>
+                    e.Name.Contains(text,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    (e.Value?.Contains(text,
+                        StringComparison.OrdinalIgnoreCase)
+                        ?? false))) ||
+                (windowTitle is not null &&
+                    digest.WindowTitle.Contains(windowTitle,
+                        StringComparison.OrdinalIgnoreCase));
+            if (present != gone)
+                return new
+                {
+                    ok = true,
+                    found = present,
+                    gone,
+                    element = found,
+                    windowTitle = digest.WindowTitle,
+                    waitedMs = sw.ElapsedMilliseconds,
+                    roundtrips = 1,
+                };
+            if (sw.ElapsedMilliseconds >= timeoutMs)
+                throw new AgentException(ErrorCodes.Timeout,
+                    $"ui.wait {timeoutMs}ms mein " +
+                    (gone ? "gayab nahi hua" : "nahi aya") +
+                    $": {query.Describe()}" +
+                    (text is null ? "" : $" text \"{text}\"") +
+                    $". Us waqt window: \"{lastWindow}\".")
+                {
+                    ResultData = new
+                    {
+                        waitedMs = sw.ElapsedMilliseconds,
+                        windowTitle = lastWindow,
+                    },
+                };
+            await Task.Delay(120, ct).ConfigureAwait(false);
+        }
+    }
+
+    // ---- ui.batch: local batch runner ----
+
+    public const int UiBatchMaxSteps = 50;
+
+    private static readonly Dictionary<string, string>
+        UiStepTypes = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["find"] = CommandTypes.UiFind,
+            ["digest"] = CommandTypes.UiDigest,
+            ["click"] = CommandTypes.UiClick,
+            ["clickElement"] = CommandTypes.UiClick,
+            ["type"] = CommandTypes.UiType,
+            ["typeElement"] = CommandTypes.UiType,
+            ["select"] = CommandTypes.UiSelect,
+            ["toggle"] = CommandTypes.UiToggle,
+            ["waitFor"] = CommandTypes.UiWait,
+            ["wait"] = "wait",
+            ["key"] = CommandTypes.KeyboardKey,
+            ["hotkey"] = CommandTypes.KeyboardHotkey,
+            ["scroll"] = CommandTypes.MouseScroll,
+            ["clickXY"] = CommandTypes.MouseClick,
+            ["screenshot"] = CommandTypes.Screenshot,
+            ["assertText"] = "assertText",
+            ["assertCount"] = "assertCount",
+            ["scrollUntil"] = "scrollUntil",
+            ["search"] = CommandTypes.PcSearch,
+        };
+
+    private async Task<object> ExecuteUiBatchAsync(
+        CommandObj cmd, int timeoutMs, CancellationToken ct)
+    {
+        var p = cmd.Params;
+        var stepsEl = Prop(p, "steps") ?? Prop(p, "actions") ??
+            throw Invalid("ui.batch needs params.steps array");
+        if (stepsEl.ValueKind != JsonValueKind.Array)
+            throw Invalid("steps must be an array");
+        var steps = stepsEl.EnumerateArray().ToList();
+        if (steps.Count is 0 or > UiBatchMaxSteps)
+            throw Invalid(
+                $"steps must have 1-{UiBatchMaxSteps} entries");
+        int resumeFrom = Math.Clamp(
+            OptInt(p, "resumeFrom") ?? 0, 0, steps.Count);
+        bool screenshotOnFail =
+            OptBool(p, "screenshotOnFail") ?? true;
+        string? boundTaskTitle = OptString(p, "taskId") is { } tid
+            ? _opt.Tasks.Get(tid)?.Title : null;
+
+        var results = new List<object>();
+        var batchSw = Stopwatch.StartNew();
+        long firstStepMs = -1;
+
+        async Task<object> Partial(int failedIndex, string code,
+            string message)
+        {
+            object? failShot = null;
+            if (screenshotOnFail)
+            {
+                try
+                {
+                    failShot = await _opt.Os.ScreenshotAsync(
+                        null, null, null, null,
+                        ScreenshotOptions.FastMaxWidth,
+                        new ScreenshotOptions("jpeg",
+                            ScreenshotOptions.FastQuality),
+                        ct).ConfigureAwait(false);
+                }
+                catch { /* saboot na mile to bhi report jaye */ }
+            }
+            throw new AgentException(code, message)
+            {
+                ResultData = new
+                {
+                    ok = false,
+                    completed = resumeFrom + results.Count,
+                    total = steps.Count,
+                    failedIndex,
+                    resumeFrom = failedIndex,
+                    error = new { code, message },
+                    results,
+                    screenshotOnFail = failShot,
+                    durationMs = batchSw.ElapsedMilliseconds,
+                    firstStepMs,
+                    roundtrips = 1,
+                },
+            };
+        }
+
+        for (int i = resumeFrom; i < steps.Count; i++)
+        {
+            var el = steps[i];
+            if (el.ValueKind != JsonValueKind.Object)
+                return await Partial(i, ErrorCodes.InvalidCommand,
+                    $"steps[{i}] must be an object")
+                    .ConfigureAwait(false);
+            var name = OptString(el, "action") ??
+                OptString(el, "op") ?? OptString(el, "type");
+            var label = OptString(el, "label") ?? name ?? "step";
+            try
+            {
+                _opt.WorkStatus.UpdateStep(cmd.Id,
+                    $"Step {i + 1}/{steps.Count}: {label}",
+                    i, steps.Count);
+            }
+            catch { }
+            if (_opt.Stop.IsStopped)
+            {
+                _opt.Tasks.PauseActive("emergency_stop");
+                return await Partial(i, ErrorCodes.Stopped,
+                    "Agent STOP mode mein hai. PC par app se " +
+                    "dobara ON karein.").ConfigureAwait(false);
+            }
+            if (name is null ||
+                !UiStepTypes.TryGetValue(name.Trim(),
+                    out var stepType))
+                return await Partial(i,
+                    ErrorCodes.InvalidCommand,
+                    $"steps[{i}] action maloom nahi: " +
+                    $"{name ?? "(khali)"}. find/click/type/select/" +
+                    "toggle/waitFor/assertText/assertCount/" +
+                    "scrollUntil/key/hotkey/screenshot/search " +
+                    "mein se ek dein.").ConfigureAwait(false);
+
+            // Bounded retry: find/wait/assert khud dobara;
+            // click/type sirf jab step wazeh retry kahe —
+            // duplicate action ka khatra nahi lena.
+            int maxAttempts = Math.Clamp(
+                OptInt(el, "attempts") ??
+                (stepType is CommandTypes.UiFind or
+                    CommandTypes.UiWait or "assertText" or
+                    "assertCount" ? 2 : 1), 1, 3);
+            var stepSw = Stopwatch.StartNew();
+            object? data = null;
+            string? failCode = null, failMessage = null;
+            int attempt = 0;
+            for (; attempt < maxAttempts; attempt++)
+            {
+                try
+                {
+                    data = await ExecuteUiStepAsync(cmd, p, el,
+                        stepType, i, boundTaskTitle, timeoutMs, ct)
+                        .ConfigureAwait(false);
+                    failCode = null;
+                    break;
+                }
+                catch (AgentException ex)
+                {
+                    failCode = ex.Code;
+                    failMessage = ex.Message;
+                    if (attempt + 1 < maxAttempts)
+                        await Task.Delay(250, ct)
+                            .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    failCode = ErrorCodes.Timeout;
+                    failMessage = $"step {i + 1} ({label}) waqt " +
+                        "par mukammal nahi hua";
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    failCode = ErrorCodes.OsError;
+                    failMessage = $"step {i + 1} ({label}) par " +
+                        "masla: " + ex.Message;
+                    break;
+                }
+            }
+            if (firstStepMs < 0)
+                firstStepMs = batchSw.ElapsedMilliseconds;
+            if (failCode is not null)
+                return await Partial(i, failCode, failMessage!)
+                    .ConfigureAwait(false);
+
+            // Verify: step ke baad expectText/expectName screen
+            // par hai ya nahi — andha agla step nahi.
+            var expect = OptString(el, "expectText") ??
+                OptString(el, "expectName");
+            if (expect is not null)
+            {
+                bool seen = false;
+                var verifySw = Stopwatch.StartNew();
+                while (verifySw.ElapsedMilliseconds < 3000)
+                {
+                    var digest = await _opt.Os
+                        .UiDigestAsync(500, ct)
+                        .ConfigureAwait(false);
+                    seen = digest.Elements.Any(e =>
+                        e.Name.Contains(expect,
+                            StringComparison.OrdinalIgnoreCase) ||
+                        (e.Value?.Contains(expect,
+                            StringComparison.OrdinalIgnoreCase)
+                            ?? false)) ||
+                        digest.WindowTitle.Contains(expect,
+                            StringComparison.OrdinalIgnoreCase);
+                    if (seen) break;
+                    await Task.Delay(150, ct)
+                        .ConfigureAwait(false);
+                }
+                if (!seen)
+                    return await Partial(i, ErrorCodes.NotFound,
+                        $"step {i + 1} ({label}) ke baad " +
+                        $"\"{expect}\" screen par nazar nahi aya — " +
+                        "verify fail, agla step nahi chalaya.")
+                        .ConfigureAwait(false);
+            }
+
+            results.Add(new
+            {
+                index = i,
+                action = name,
+                label,
+                ok = true,
+                attempts = attempt + 1,
+                durationMs = stepSw.ElapsedMilliseconds,
+                data,
+            });
+            try
+            {
+                _opt.WorkStatus.Progress(cmd.Id, i + 1,
+                    steps.Count);
+            }
+            catch { }
+        }
+        return new
+        {
+            ok = true,
+            completed = steps.Count,
+            total = steps.Count,
+            resumedFrom = resumeFrom,
+            results,
+            durationMs = batchSw.ElapsedMilliseconds,
+            firstStepMs,
+            roundtrips = 1,
+            speedNote = $"{steps.Count - resumeFrom} steps ek " +
+                $"command mein PC par chale, kul " +
+                $"{batchSw.ElapsedMilliseconds}ms, roundtrip 1.",
+        };
+    }
+
+    private async Task<object?> ExecuteUiStepAsync(
+        CommandObj cmd, JsonElement batchParams, JsonElement el,
+        string stepType, int index, string? boundTaskTitle,
+        int timeoutMs, CancellationToken ct)
+    {
+        if (stepType == "wait")
+        {
+            int ms = Math.Clamp(OptInt(el, "ms") ??
+                OptInt(el, "waitMs") ?? 0, 0, 10000);
+            if (ms > 0)
+                await Task.Delay(ms, ct).ConfigureAwait(false);
+            return new { waitedMs = ms };
+        }
+        if (stepType is "assertText" or "assertCount")
+        {
+            var query = ParseUiQuery(el);
+            var text = OptString(el, "text") ??
+                OptString(el, "expectText");
+            var digest = await _opt.Os.UiDigestAsync(500, ct)
+                .ConfigureAwait(false);
+            int count = !query.IsEmpty
+                ? UiMatching.Find(digest.Elements, query).Count
+                : text is null ? 0 : digest.Elements.Count(e =>
+                    e.Name.Contains(text,
+                        StringComparison.OrdinalIgnoreCase));
+            if (stepType == "assertCount")
+            {
+                int expected = OptInt(el, "count") ??
+                    OptInt(el, "expected") ?? 1;
+                if (count != expected)
+                    throw new AgentException(
+                        ErrorCodes.NotFound,
+                        $"assertCount: {count} mile, chahiye " +
+                        $"{expected} ({query.Describe()})");
+                return new { count, expected };
+            }
+            if (count == 0)
+                throw new AgentException(ErrorCodes.NotFound,
+                    "assertText nahi mila: " +
+                    (text ?? query.Describe()));
+            return new { count };
+        }
+        if (stepType == "scrollUntil")
+        {
+            var query = ParseUiQuery(el);
+            int maxScrolls = Math.Clamp(
+                OptInt(el, "maxScrolls") ?? 10, 1, 30);
+            for (int s = 0; s <= maxScrolls; s++)
+            {
+                var digest = await _opt.Os.UiDigestAsync(500, ct)
+                    .ConfigureAwait(false);
+                var hit = UiMatching.FindOne(
+                    digest.Elements, query);
+                if (hit is not null && !hit.Offscreen)
+                    return new { found = true, scrolls = s,
+                        element = hit };
+                if (s == maxScrolls) break;
+                await _opt.Os.MouseScrollAsync(null, null,
+                    OptInt(el, "deltaY") ?? -3, 0, ct)
+                    .ConfigureAwait(false);
+                await Task.Delay(200, ct).ConfigureAwait(false);
+            }
+            throw new AgentException(ErrorCodes.NotFound,
+                $"{maxScrolls} scroll ke baad bhi nahi mila: " +
+                query.Describe());
+        }
+
+        // Baqi steps synthetic command se — wahi gates jo akeli
+        // command par hain (policy/category/voice/sensitive).
+        var merged = new Dictionary<string, JsonElement>();
+        foreach (var key in new[] { "task", "purpose",
+                     "taskKind", "permissionCategory",
+                     "replyText", "commentReply", "taskId" })
+            if (Prop(batchParams, key) is { } batchVal)
+                merged[key] = batchVal.Clone();
+        foreach (var prop in el.EnumerateObject())
+            if (prop.Name is not ("action" or "op" or "type" or
+                    "label" or "attempts" or "expectText" or
+                    "expectName"))
+                merged[prop.Name] = prop.Value.Clone();
+        if (stepType == CommandTypes.Screenshot &&
+            !merged.ContainsKey("fast") &&
+            !merged.ContainsKey("maxWidth") &&
+            !merged.ContainsKey("full"))
+            merged["fast"] = JsonDocument.Parse("true")
+                .RootElement.Clone();
+        var synthetic = new CommandObj
+        {
+            Id = cmd.Id + ":" + index,
+            Type = stepType,
+            Params = JsonSerializer.SerializeToElement(
+                merged, JsonUtil.Options),
+            Approved = cmd.Approved,
+            Origin = cmd.Origin,
+            TimeoutMs = cmd.TimeoutMs,
+        };
+        GateCheck(synthetic, boundTaskTitle);
+        return await ExecuteAsync(synthetic, timeoutMs, ct)
+            .ConfigureAwait(false);
+    }
+
+
+    /// <summary>pc.search: sab sources parallel, pehla natija
+    /// jaldi, har hisse ka waqt + kul gintee. Khamosh intezar
+    /// nahi — jo source sust ho us ka naam+waqt report mein.</summary>
+    private async Task<object> ExecutePcSearchAsync(
+        JsonElement p, CancellationToken ct)
+    {
+        var query = ReqString(p, "query");
+        int max = Math.Clamp(OptInt(p, "maxResults") ?? 30,
+            1, 100);
+        var kinds = new HashSet<string>(
+            OptStringArray(p, "kinds") ??
+            new List<string> { "app", "file", "setting",
+                "process", "window", "element" },
+            StringComparer.OrdinalIgnoreCase);
+        var totalSw = Stopwatch.StartNew();
+        var timings = new System.Collections.Concurrent
+            .ConcurrentDictionary<string, long>();
+        long firstHitMs = -1;
+        var firstLock = new object();
+
+        async Task<List<SearchHit>> Source(string name,
+            Func<Task<List<SearchHit>>> run)
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                var hits = await run().ConfigureAwait(false);
+                timings[name] = sw.ElapsedMilliseconds;
+                if (hits.Count > 0)
+                    lock (firstLock)
+                    {
+                        if (firstHitMs < 0)
+                            firstHitMs = totalSw.ElapsedMilliseconds;
+                    }
+                return hits;
+            }
+            catch
+            {
+                timings[name] = sw.ElapsedMilliseconds;
+                return new List<SearchHit>();
+            }
+        }
+
+        var tasks = new List<Task<List<SearchHit>>>();
+        if (kinds.Contains("setting"))
+            tasks.Add(Source("setting", () =>
+                Task.FromResult(SettingsCatalog.Search(query))));
+        if (kinds.Contains("app") || kinds.Contains("file"))
+            tasks.Add(Source("local", () =>
+                _opt.Os.SearchLocalAsync(query, kinds, ct)));
+        if (kinds.Contains("window"))
+            tasks.Add(Source("window", async () =>
+            {
+                var windows = await _opt.Os.WindowListAsync(ct)
+                    .ConfigureAwait(false);
+                return windows.Select(w => new SearchHit(
+                    "window", w.Title, w.ProcessName, null,
+                    SearchRank.Score(w.Title, query)))
+                    .Where(h => h.Score >= 0).ToList();
+            }));
+        if (kinds.Contains("process"))
+            tasks.Add(Source("process", async () =>
+            {
+                var procs = await _opt.Os.ProcessListAsync(ct)
+                    .ConfigureAwait(false);
+                return procs.Select(pr => new SearchHit(
+                    "process", pr.Name, $"pid {pr.Pid}", null,
+                    SearchRank.Score(pr.Name, query)))
+                    .Where(h => h.Score >= 0).ToList();
+            }));
+        if (kinds.Contains("element"))
+            tasks.Add(Source("element", async () =>
+            {
+                var digest = await _opt.Os.UiDigestAsync(500, ct)
+                    .ConfigureAwait(false);
+                return digest.Elements
+                    .Select(e => new SearchHit("element", e.Name,
+                        $"{e.ControlType} @ {e.CenterX},{e.CenterY}",
+                        null, SearchRank.Score(e.Name, query)))
+                    .Where(h => h.Score >= 0).ToList();
+            }));
+
+        var all = (await Task.WhenAll(tasks)
+            .ConfigureAwait(false)).SelectMany(h => h).ToList();
+        var ranked = SearchRank.Rank(all, max);
+        return new
+        {
+            query,
+            count = ranked.Count,
+            totalFound = all.Count,
+            results = ranked,
+            firstResultMs = firstHitMs,
+            durationMs = totalSw.ElapsedMilliseconds,
+            sourceTimingsMs = timings,
+            roundtrips = 1,
+        };
+    }
+
+    /// <summary>Batch step gates — akeli command walay hi:
+    /// policy (hamesha mana), custom mana/ijazat, category,
+    /// comment reply, voice, sensitive. Batch koi gate bypass
+    /// nahi karta.</summary>
+    private string? GateCheck(CommandObj synthetic,
+        string? boundTaskTitle)
+    {
+        var policy = PolicyGuard.Evaluate(synthetic);
+        if (!policy.Allowed)
+            throw new AgentException(ErrorCodes.PolicyRefused,
+                policy.Message!);
+        var settingsNow = _opt.Settings();
+        var texts = PolicyGuard.ExtractTextFields(synthetic.Params)
+            .Append(boundTaskTitle ?? "").ToList();
+        foreach (var text in texts)
+        {
+            var forbiddenHit =
+                settingsNow.MatchCustomForbidden(text);
+            if (forbiddenHit is not null)
+                throw new AgentException(ErrorCodes.PolicyRefused,
+                    "Yeh kaam aap ne khud mana kiya hua hai: \"" +
+                    forbiddenHit.Label + "\". Ijazat page se badal " +
+                    "sakte hain.");
+            var customHit = settingsNow.MatchCustomPermission(text);
+            if (customHit is not null && !customHit.Enabled)
+                throw new AgentException(ErrorCodes.PermissionOff,
+                    "Yeh kaam abhi band hai: \"" + customHit.Label +
+                    "\" ki ijazat Ijazat page par OFF hai.");
+        }
+        string? commentReplyText = null;
+        var categoryId = PermissionClassifier.CategoryFor(
+            synthetic, boundTaskTitle);
+        if (categoryId is not null)
+        {
+            var category = PermissionCatalog.Find(categoryId)!;
+            if (!settingsNow.IsPermissionEnabled(categoryId))
+                throw new AgentException(ErrorCodes.PermissionOff,
+                    PermissionClassifier.RefusalMessage(category));
+            if (categoryId == PermissionCatalog.CommentReply)
+            {
+                commentReplyText =
+                    OptString(synthetic.Params, "replyText") ??
+                    OptString(synthetic.Params, "commentReply") ??
+                    (synthetic.Type == CommandTypes.KeyboardType ||
+                     synthetic.Type == CommandTypes.UiType
+                        ? OptString(synthetic.Params, "text")
+                        : null);
+                if (!string.IsNullOrWhiteSpace(commentReplyText))
+                {
+                    var decision =
+                        _opt.CommentGuard.Check(commentReplyText);
+                    if (!decision.Allowed)
+                        throw new AgentException(
+                            ErrorCodes.PolicyRefused,
+                            decision.Message!);
+                }
+            }
+        }
+        if (CommandOrigins.Parse(synthetic.Origin) ==
+            CommandOrigin.Voice)
+        {
+            var voiceCategory =
+                OriginGate.VoiceRefusalCategory(synthetic);
+            if (voiceCategory is not null)
+                throw new AgentException(ErrorCodes.VoiceRefused,
+                    OriginGate.VoiceRefusalMessage(voiceCategory));
+        }
+        if (SensitiveGate.IsSensitive(synthetic, out var reason))
+            throw new AgentException(ErrorCodes.ApprovalRequired,
+                "Yeh sensitive kaam hai (" + reason + "), batch " +
+                "mein nahi hota; alag command + approval chahiye.");
+        return commentReplyText;
+    }
+}

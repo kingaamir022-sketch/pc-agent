@@ -516,6 +516,16 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         ["keyboard.hotkey"] = new { keys = new[] { "ctrl", "s" } },
         ["gui.batch"] = new { actions = new object[]
             { new { action = "click", x = 1, y = 2 } } },
+        ["ui.digest"] = null,
+        ["ui.find"] = new { name = "Settings" },
+        ["ui.click"] = new { name = "Settings" },
+        ["ui.type"] = new { name = "Search", text = "hi", clear = true },
+        ["ui.select"] = new { name = "Settings" },
+        ["ui.toggle"] = new { name = "Settings" },
+        ["ui.wait"] = new { name = "Settings", timeoutMs = 2000 },
+        ["ui.batch"] = new { steps = new object[]
+            { new { action = "find", name = "Settings" } } },
+        ["pc.search"] = new { query = "capcut" },
         ["clipboard.get"] = null,
         ["clipboard.set"] = new { text = "copied" },
         ["app.open"] = new { target = "notepad" },
@@ -6312,10 +6322,11 @@ Test("relay reconnect v0.9.7: bari send par kaatna mana, report", () =>
     Assert(!RelayReconnect.ShouldAbortForSilence(
         now, now.AddSeconds(-30), now.AddSeconds(-1),
         sendInProgress: true), "send chal raha, socket na kaato");
-    // Outbound progress taza hai: zinda rabta.
-    Assert(!RelayReconnect.ShouldAbortForSilence(
-        now, now.AddSeconds(-30), now.AddSeconds(-1),
-        sendInProgress: false), "outbound progress = zinda");
+    // v0.11.0 jad: ping outbound taza rakhta tha, half-open
+    // kabhi pakra nahi jata tha. Inbound khamoshi hi saboot hai.
+    Assert(RelayReconnect.ShouldAbortForSilence(
+        now, now.AddSeconds(-30), now,
+        sendInProgress: false), "ping outbound zinda saboot nahi");
     // Dono taraf 1.6s khamoshi: mara rabta kaato, reconnect ho.
     Assert(RelayReconnect.ShouldAbortForSilence(
         now, now.AddMilliseconds(-1600),
@@ -6446,13 +6457,16 @@ Test("offline v0.10.0: ack-grace, fast lane, 5s simulation", () =>
         now.AddSeconds(-60), now.AddSeconds(-60), false,
         unackedBytes: 500_000, unackedSince: now.AddSeconds(-60),
         commandExecuting: false), "grace ke baad kaato");
-    // Command chal raha (encode CPU busy): na kaato.
-    Assert(!RelayReconnect.ShouldAbortForSilence(now,
+    // v0.11.0: command chal raha ho tab bhi half-open pakro;
+    // kaam local jaari rehta hai, result unacked resend hota hai.
+    Assert(RelayReconnect.ShouldAbortForSilence(now,
         now.AddSeconds(-10), now.AddSeconds(-10), false,
-        0, null, commandExecuting: true), "kaam chal raha");
+        0, null, commandExecuting: true), "kaam doran half-open");
     Assert(RelayReconnect.AckGraceMs(500_000) > 10_000);
     Assert(RelayReconnect.IsFastLane("status.ping") &&
            RelayReconnect.IsFastLane("care.status") &&
+           RelayReconnect.IsFastLane("ui.digest") &&
+           RelayReconnect.IsFastLane("pc.search") &&
            !RelayReconnect.IsFastLane("gui.batch") &&
            !RelayReconnect.IsFastLane("screen.screenshot"));
     // Asal jaisa simulation waqt gin kar: aadha-mara + nakam.
@@ -7399,6 +7413,192 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         "dispatcher poora task signal");
 });
 
+// ---------- v0.11.0 element-first operator + speed ----------
+Test("ui v0.11.0: matching exact naam, type, chhota element pehle", () =>
+{
+    var els = new List<UiElementInfo>
+    {
+        new("Settings page container", "", "Pane", "", 0, 0, 800, 600,
+            true, false, false, false, Array.Empty<string>(), null, 1, 0),
+        new("Settings", "", "Button", "", 10, 10, 100, 40,
+            true, false, false, false, new[] { "invoke" }, null, 3, 1),
+        new("Settings", "", "Text", "", 10, 60, 100, 20,
+            true, false, false, false, Array.Empty<string>(), null, 3, 2),
+    };
+    var hit = UiMatching.FindOne(els,
+        new UiQuery(Name: "Settings", ControlType: "Button"));
+    Assert(hit is not null && hit.ControlType == "Button");
+    AssertEq(1682, new UiElementInfo("Bell", "", "Button", "",
+        1660, 230, 44, 40, true, false, false, false,
+        Array.Empty<string>(), null, 0, 0).CenterX);
+});
+
+Test("ui v0.11.0: coordinate mapping 150% scale andaza nahi", () =>
+{
+    // Screenshot 1280 wide (1920 physical, 150%): image y=167
+    // asal physical y=250 (topbar), bookmarks wala ghalat y nahi.
+    var (x, y) = CoordinateMap.ImageToPhysical(
+        1130, 167, 1280, 720, 1920, 1080);
+    AssertEq(1695, x);
+    AssertEq(250, y);
+    AssertEq((1920, 1080),
+        CoordinateMap.LogicalToPhysical(1280, 720, 1.5));
+    AssertEq((1280, 720),
+        CoordinateMap.PhysicalToLogical(1920, 1080, 1.5));
+});
+
+Test("ui v0.11.0: typing readback pehla harf gira pakarta hai", () =>
+{
+    Assert(TypingVerify.Exact("localhost", "localhost"));
+    Assert(!TypingVerify.Exact("ocalhost", "localhost"));
+    Assert(TypingVerify.Explain("ocalhost", "localhost")
+        .Contains("pehla harf"));
+    Assert(TypingVerify.Appended("hello world", "hello ", "world"));
+});
+
+TestAsync("ui v0.11.0: ui.click naam se, coordinate nahi", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var result = await dispatcher.DispatchAsync(
+        CommandObj.Create("ui.click", new { name = "Notifications" }));
+    Assert(result.Ok, result.Error?.Message);
+    Assert(os.UiActions.Contains("click:Notifications"));
+    Assert(!os.Calls.Contains("mouse.click"),
+        "coordinate click nahi hona chahiye");
+});
+
+TestAsync("ui v0.11.0: ui.type readback exact, password mana", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var ok = await dispatcher.DispatchAsync(
+        CommandObj.Create("ui.type",
+            new { name = "Search", text = "Settings", clear = true }));
+    Assert(ok.Ok, ok.Error?.Message);
+    Assert(ok.Data!.ToJsonString().Contains("readbackExact\":true"),
+        ok.Data.ToJsonString());
+    var bad = await dispatcher.DispatchAsync(
+        CommandObj.Create("ui.type",
+            new { name = "Password", text = "secret123" }));
+    Assert(!bad.Ok, "password field type mana hona chahiye");
+});
+
+TestAsync("ui v0.11.0: coordinate click expectName mismatch par rukta hai", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    // y176 bookmarks wali ghalti: wahan Notifications nahi hai.
+    var result = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click",
+            new { x = 1682, y = 176, expectName = "Notifications" }));
+    Assert(!result.Ok, "ghalat jagah click nahi hona chahiye");
+    Assert(!os.Calls.Contains("mouse.click"));
+    var good = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click",
+            new { x = 1682, y = 250, expectName = "Notifications" }));
+    Assert(good.Ok, good.Error?.Message);
+    Assert(good.Data!.ToJsonString().Contains("elementUnderPoint"));
+});
+
+TestAsync("ui v0.11.0: ui.batch local steps, verify, ek roundtrip", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var result = await dispatcher.DispatchAsync(
+        CommandObj.Create("ui.batch", new
+        {
+            steps = new object[]
+            {
+                new { action = "find", name = "Settings" },
+                new { action = "click", name = "Settings",
+                      expectText = "Settings" },
+                new { action = "type", name = "Search",
+                      text = "Settings", clear = true },
+                new { action = "assertText", text = "Settings" },
+                new { action = "waitFor", name = "Notifications",
+                      timeoutMs = 2000 },
+            },
+        }));
+    Assert(result.Ok, result.Error?.Message);
+    var json = result.Data!.ToJsonString();
+    Assert(json.Contains("\"completed\":5"), json);
+    Assert(json.Contains("\"roundtrips\":1"), json);
+    Assert(json.Contains("firstStepMs"), json);
+});
+
+TestAsync("ui v0.11.0: ui.batch fail par resumeFrom + screenshot saboot", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var result = await dispatcher.DispatchAsync(
+        CommandObj.Create("ui.batch", new
+        {
+            steps = new object[]
+            {
+                new { action = "click", name = "Settings" },
+                new { action = "click", name = "Ghayab Button" },
+                new { action = "click", name = "Notifications" },
+            },
+        }));
+    Assert(!result.Ok, "aadha batch kamyab nahi lagna chahiye");
+    var json = result.Data!.ToJsonString();
+    Assert(json.Contains("\"failedIndex\":1"), json);
+    Assert(json.Contains("\"resumeFrom\":1"), json);
+    Assert(json.Contains("screenshotOnFail"), json);
+    Assert(!os.UiActions.Contains("click:Notifications"),
+        "fail ke baad agla step nahi chalna chahiye");
+});
+
+TestAsync("search v0.11.0: pc.search parallel, gintee + waqt", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    var result = await dispatcher.DispatchAsync(
+        CommandObj.Create("pc.search", new { query = "capcut" }));
+    Assert(result.Ok, result.Error?.Message);
+    var json = result.Data!.ToJsonString();
+    Assert(json.Contains("CapCut"), json);
+    Assert(json.Contains("firstResultMs"), json);
+    Assert(json.Contains("sourceTimingsMs"), json);
+    var setting = await dispatcher.DispatchAsync(
+        CommandObj.Create("pc.search", new { query = "display" }));
+    Assert(setting.Data!.ToJsonString()
+        .Contains("ms-settings:display"), setting.Data.ToJsonString());
+});
+
+Test("search v0.11.0: ranking + settings catalog + cache TTL", () =>
+{
+    AssertEq(100, SearchRank.Score("CapCut", "capcut"));
+    Assert(SearchRank.Score("CapCut", "cap") >
+           SearchRank.Score("My CapCut Video", "cap"));
+    AssertEq(-1, SearchRank.Score("CapCut", "xyz"));
+    Assert(SettingsCatalog.Search("wifi").Count >= 0);
+    var now = DateTimeOffset.UtcNow;
+    var cache = new TtlCache<string>(TimeSpan.FromMinutes(1),
+        () => now);
+    cache.Set("index");
+    Assert(cache.TryGet(out var v) && v == "index");
+    now = now.AddMinutes(2);
+    Assert(!cache.TryGet(out _), "TTL ke baad taza index");
+});
+
+
+Test("login v0.11.0: sliding renewal, fresh nahi barhta, 7 din hadd", () =>
+{
+    var t0 = DateTimeOffset.UtcNow;
+    var now = t0;
+    var session = new LoginSessionState(() => now);
+    session.MarkLoggedIn("s1", t0, t0.AddHours(15),
+        t0.AddMinutes(30), "aa***@gmail.com");
+    now = t0.AddHours(10);
+    Assert(session.TouchActivity(now), "activity par barhna chahiye");
+    AssertEq(now.AddHours(15), session.ExpiresAt!.Value);
+    Assert(!session.IsFresh(now), "fresh dobara nahi milta");
+    for (int h = 12; h <= 156; h += 12)
+    {
+        now = t0.AddHours(h);
+        session.TouchActivity(now);
+    }
+    AssertEq(t0.AddDays(7), session.ExpiresAt!.Value);
+    now = t0.AddDays(8);
+    Assert(!session.IsLoggedIn(now), "7 din baad password lazmi");
+});
+
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)
 {
@@ -7575,6 +7775,85 @@ sealed class FakeOs : IOsLayer
     }
     public Task<bool> HibernateAsync(CancellationToken ct) =>
         Done("power.hibernate", true);
+
+    // v0.11.0 element-first fake: PageCommand jaisi screen.
+    public List<UiElementInfo> UiElements { get; } = new()
+    {
+        new("PageCommand Pro", "", "Window", "Chrome_WidgetWin_1",
+            0, 0, 1920, 1080, true, false, false, false,
+            Array.Empty<string>(), null, 0, 0),
+        new("Notifications", "bell", "Button", "",
+            1660, 230, 44, 40, true, false, false, false,
+            new[] { "invoke" }, null, 3, 1),
+        new("Settings", "", "Button", "",
+            100, 760, 180, 40, true, false, false, false,
+            new[] { "invoke" }, null, 3, 2),
+        new("Search", "searchBox", "Edit", "",
+            400, 230, 300, 40, true, false, true, false,
+            new[] { "value" }, "", 3, 3),
+        new("Password", "", "Edit", "",
+            400, 400, 300, 40, true, false, false, true,
+            new[] { "value" }, null, 3, 4),
+    };
+    public List<string> UiActions { get; } = new();
+    public Task<UiDigest> UiDigestAsync(int max, CancellationToken ct)
+    {
+        Calls.Add("ui.digest");
+        var (kept, truncated) = UiMatching.TrimDigest(UiElements, max);
+        return Task.FromResult(new UiDigest("PageCommand Pro",
+            "chrome", new UiDisplayInfo(1920, 1080, 1.5, 10, 10),
+            kept, truncated,
+            UiElements.FirstOrDefault(e => e.Focused)));
+    }
+    public Task<UiActionResult> UiActAsync(UiActionRequest request,
+        CancellationToken ct)
+    {
+        Calls.Add("ui." + request.Action);
+        UiActions.Add(request.Action + ":" +
+            (request.Query.Name ?? request.Query.AutomationId ?? ""));
+        var match = UiMatching.FindOne(UiElements, request.Query);
+        if (match is null)
+            return Task.FromResult(new UiActionResult(false,
+                "none", 0, null, null, null, "nahi mila"));
+        if (request.Action == "type")
+        {
+            if (match.IsPassword)
+                return Task.FromResult(new UiActionResult(false,
+                    "refused", 0, match, null, null,
+                    "password mana"));
+            var expected = request.ClearFirst
+                ? request.Text ?? ""
+                : (match.Value ?? "") + request.Text;
+            var updated = match with { Value = expected };
+            UiElements[UiElements.IndexOf(match)] = updated;
+            return Task.FromResult(new UiActionResult(true,
+                "value", 1, updated, expected, true, "ok"));
+        }
+        return Task.FromResult(new UiActionResult(true, "invoke",
+            1, match, null, null, "ok"));
+    }
+    public Task<UiElementInfo?> UiFocusedAsync(CancellationToken ct) =>
+        Task.FromResult(UiElements.FirstOrDefault(e => e.Focused));
+    public Task<UiElementInfo?> UiAtPointAsync(int x, int y,
+        CancellationToken ct) =>
+        Task.FromResult(UiMatching.AtPoint(UiElements, x, y));
+    public Task<UiDisplayInfo> UiDisplayAsync(CancellationToken ct) =>
+        Task.FromResult(new UiDisplayInfo(1920, 1080, 1.5, 10, 10));
+    public Task<List<SearchHit>> SearchLocalAsync(string query,
+        IReadOnlySet<string> kinds, CancellationToken ct)
+    {
+        Calls.Add("pc.search.local");
+        var hits = new List<SearchHit>();
+        if (kinds.Contains("app"))
+            hits.Add(new SearchHit("app", "CapCut", "lnk",
+                "C:\\CapCut.lnk", SearchRank.Score("CapCut", query)));
+        if (kinds.Contains("file"))
+            hits.Add(new SearchHit("file", "capcut-video.mp4",
+                "path", "C:\\capcut-video.mp4",
+                SearchRank.Score("capcut-video.mp4", query)));
+        return Task.FromResult(
+            hits.Where(h => h.Score >= 0).ToList());
+    }
     public Func<string, HealthRepairActionResult>? RepairHandler { get; set; }
     public List<string> RepairCalls { get; } = new();
     public Task<HealthRepairActionResult> RunHealthRepairAsync(

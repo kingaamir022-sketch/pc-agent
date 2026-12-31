@@ -263,6 +263,33 @@ public sealed class LoginSessionState
                    IsLoggedIn(now);
     }
 
+    /// <summary>v0.11.0 sliding renewal: asal kaam (authenticated
+    /// command) par normal session now+15h tak barh jata hai,
+    /// taake roz login na pare. Fresh (sensitive 30min) kabhi
+    /// nahi barhta. Absolute hadd loggedInAt+7 din — us ke baad
+    /// password lazmi. Sirf tab barhao jab kam az kam 1 ghanta
+    /// faida ho (disk par bar bar likhna nahi).</summary>
+    public event Action<DateTimeOffset>? Renewed;
+    public bool TouchActivity(DateTimeOffset? now = null)
+    {
+        DateTimeOffset? newExpiry = null;
+        lock (_lock)
+        {
+            var at = now ?? _clock();
+            if (ExpiresAt is null || LoggedInAt is null ||
+                at >= ExpiresAt.Value) return false;
+            var cap = LoggedInAt.Value + TimeSpan.FromDays(7);
+            var candidate = at + LoginService.SessionTtl;
+            if (candidate > cap) candidate = cap;
+            if (candidate <= ExpiresAt.Value +
+                    TimeSpan.FromHours(1)) return false;
+            ExpiresAt = candidate;
+            newExpiry = candidate;
+        }
+        try { Renewed?.Invoke(newExpiry.Value); } catch { }
+        return true;
+    }
+
     public void MarkLoggedIn(string sessionId, DateTimeOffset loggedInAt,
         DateTimeOffset expiresAt, DateTimeOffset freshUntil, string maskedEmail)
     {
@@ -386,6 +413,7 @@ public sealed class LoginService
         _logEvent = logEvent;
         RestorePersistedState();
         Session.Revoked += ClearPersistedSession;
+        Session.Renewed += PersistRenewedExpiry;
     }
 
     private bool _clearingSession;
@@ -418,7 +446,8 @@ public sealed class LoginService
             // session kabhi qabool nahi.
             if (loggedInAt > now.AddMinutes(5) ||
                 expiresAt <= now ||
-                expiresAt > loggedInAt + SessionTtl + TimeSpan.FromMinutes(5))
+                expiresAt > loggedInAt + TimeSpan.FromDays(7) +
+                    TimeSpan.FromMinutes(5))
             {
                 ClearPersistedSession();
                 return;
@@ -460,6 +489,18 @@ public sealed class LoginService
             doc.SessionExpiresAtUtc = (now + SessionTtl).ToString("o");
             doc.FailedAttempts = 0;
             doc.LockoutUntilUtc = "";
+            _store.Save(doc);
+        }
+        catch { }
+    }
+
+    private void PersistRenewedExpiry(DateTimeOffset expiresAt)
+    {
+        try
+        {
+            var doc = Doc();
+            if (doc.SessionId.Length == 0) return;
+            doc.SessionExpiresAtUtc = expiresAt.ToString("o");
             _store.Save(doc);
         }
         catch { }
