@@ -611,7 +611,14 @@ public sealed class RelayClient : IDisposable
                     $"Relay error ({code}): {message}");
                 // v0.11.0: post-auth error par socket zinda rakh kar
                 // hamesha offline chip nahi — band karke reconnect.
-                try { _socket?.Abort(); } catch { }
+                // Magar purana relay command_ack ko unknown kahe to
+                // loop nahi: woh error nazar-andaz (relay deploy baad
+                // mein ack chalega).
+                if (code != "unknown_message_type" &&
+                    code != "already_authenticated")
+                {
+                    try { _socket?.Abort(); } catch { }
+                }
                 break;
             }
             // "pong" is not expected; anything else is ignored.
