@@ -17,7 +17,11 @@ test('command flows to socket; result resolves waiter and is pollable', async ()
   assert.equal(pending.status, 'pending');
   // v0.9.7 rukna-report: wajah ke fields lazmi.
   assert.equal(pending.online, true);
-  assert.equal(pending.delivered, true);
+  assert.equal(pending.delivered, false); // v0.11.0 enqueue != delivered
+  assert.equal(pending.acked, false);
+  core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'command_ack', commandId: 'cmd-1', accepted: true }));
+  assert.equal(core.getResult(DEVICE_ID, 'cmd-1').delivered, true);
+  assert.equal(core.getResult(DEVICE_ID, 'cmd-1').acked, true);
   assert.equal(typeof pending.queuedMs, 'number');
 
   const wait = core.waitForResult(DEVICE_ID, 'cmd-1', 5000);

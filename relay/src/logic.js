@@ -47,7 +47,7 @@ export const LIMITS = Object.freeze({
   // socket ko stale keh kar kaat deta tha aur app offline
   // atki lagti thi. 60s bari send ko waqt deta hai; asal mara
   // rabta app khud 1.5s khamoshi par kaat kar dobara jurti hai.
-  socketStaleMs: 60 * 1000,
+  socketStaleMs: 15 * 1000, // v0.11.0: app khud 1.5s par kaatti hai; relay jhooti online 60s nahi dikhayega
   // Housekeeping: pairing records are kept a while after they finish so the
   // controller can still poll their final status, then pruned.
   pairingRecordRetentionMs: 24 * 60 * 60 * 1000,
@@ -587,10 +587,16 @@ export class RelayCore {
     const queued = Object.values(pendingForDevice)
       .sort((a, b) => a.createdAt - b.createdAt);
     for (const entry of queued) {
-      if (this.now() - entry.createdAt >= this.limits.offlineQueueMs) continue;
+      // v0.11.0 command_ack: delivered sirf app ke ack par. Ack na aya
+      // ho to reconnect par dobara bhejo (app duplicate par cached
+      // result deti hai, kaam dobara nahi hota). Ack ho chuka aur
+      // result baqi ho to bhi dobara bhejo taake cached result aye.
+      const age = this.now() - entry.createdAt;
+      if (age >= this.limits.resultRetentionMs) continue;
+      if (!entry.sentAt && !entry.acked && age >= this.limits.offlineQueueMs) continue;
       try {
         socket.send(JSON.stringify({ type: 'command', envelope: entry.envelope }));
-        entry.delivered = true;
+        entry.sentAt = this.now();
       } catch {
         this.detachSocket(deviceId, socket);
         break;
@@ -671,7 +677,7 @@ export class RelayCore {
     }
     try {
       socket.send(JSON.stringify({ type: 'command', envelope }));
-      entry.delivered = true;
+      entry.sentAt = this.now(); // delivered ack par hoga, enqueue par nahi
     } catch {
       // Bhejte hue rabta toota: command queue mein rehne do,
       // reconnect par pohanch jayega (phenka nahi).
@@ -726,6 +732,7 @@ export class RelayCore {
         status: 'pending', commandId,
         online: !!this.#liveSocket(deviceId),
         delivered: !!pending.delivered,
+        acked: !!pending.acked,
         queuedMs: Math.max(0, this.now() - pending.createdAt),
         lastSeenAt: device?.lastSeenAt ?? null,
       };
@@ -771,6 +778,16 @@ export class RelayCore {
         // tha, is liye app ko pata hi nahi chalta tha ke rabta mar
         // gaya hai — woh online samajhti rehti, relay offline.
         return { type: 'ping', reply: { type: 'pong', seq: msg.seq ?? null } };
+
+      case 'command_ack': {
+        const entry = this.pending[deviceId]?.[msg.commandId];
+        if (entry) {
+          entry.acked = msg.accepted !== false;
+          entry.delivered = entry.acked;
+          entry.ackedAt = this.now();
+        }
+        return { type: 'command_ack', commandId: msg.commandId ?? null };
+      }
 
       case 'result': {
         this.#validateEnvelope(msg.envelope, 'result', deviceId);

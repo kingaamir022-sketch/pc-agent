@@ -273,7 +273,7 @@ public sealed class WorkStatusTracker
     /// dikha kar patti chhup jayegi — hamesha latki nahi
     /// rahegi.</summary>
     public static readonly TimeSpan BetweenCommandsGrace =
-        TimeSpan.FromSeconds(180);
+        TimeSpan.FromSeconds(90); // v0.11.0: 180 se kam, kaam na ho to patti latki nahi
     public const string BetweenStepText =
         "Agla step tayyar ho raha hai";
     public const string BetweenReason =

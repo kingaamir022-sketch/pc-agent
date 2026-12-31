@@ -296,6 +296,11 @@ public sealed class RelayClient : IDisposable
             await socket.ConnectAsync(RelayWsUri(), connectCts.Token);
         }
 
+        // v0.11.0: auth/claim send bhi deadline ke andar (blackhole
+        // mein 20s atakna khatam); jawab ki hadd neeche watcher mein.
+        using var authSendCts =
+            CancellationTokenSource.CreateLinkedTokenSource(ct);
+        authSendCts.CancelAfter(TimeSpan.FromSeconds(1));
         if (_pendingClaimCode is not null)
         {
             await SendJsonAsync(socket, new
@@ -305,7 +310,7 @@ public sealed class RelayClient : IDisposable
                 deviceId = _host.DeviceId,
                 deviceName = _host.Settings.DeviceName,
                 appVersion = AppVersion.Current,
-            }, ct);
+            }, authSendCts.Token);
         }
         else if (_host.DeviceToken is not null)
         {
@@ -314,7 +319,7 @@ public sealed class RelayClient : IDisposable
                 type = "auth",
                 deviceId = _host.DeviceId,
                 deviceToken = _host.DeviceToken,
-            }, ct);
+            }, authSendCts.Token);
         }
         else
         {
@@ -520,6 +525,8 @@ public sealed class RelayClient : IDisposable
             {
                 if (!root.TryGetProperty("envelope", out var envEl)) break;
                 var envelopeText = envEl.GetRawText();
+                var ackCommandId = envEl.TryGetProperty("id", out var idEl)
+                    ? idEl.GetString() : null;
                 // Do not block the receive loop on a long command (that
                 // starved heartbeats and flapped the socket live). Queue
                 // commands in order on a chain; receive/ping keep flowing.
@@ -529,8 +536,23 @@ public sealed class RelayClient : IDisposable
                     _host.Security.AuthFailure(null,
                         "Relay command queue bhar gayi, naya command " +
                         "chhor diya (dobara bhejein).");
+                    // Khamosh drop nahi: relay ko saaf ack false.
+                    SendCurrent(new
+                    {
+                        type = "command_ack",
+                        commandId = ackCommandId,
+                        accepted = false,
+                    });
                     break;
                 }
+                // v0.11.0 command_ack: relay ko foran pata chale command
+                // asal mein pohancha (enqueue = delivered jhoot khatam).
+                SendCurrent(new
+                {
+                    type = "command_ack",
+                    commandId = ackCommandId,
+                    accepted = true,
+                });
                 // v0.10.0: chain khatam — har command apni task;
                 // serial/fast lane EnvelopeProcessor mein hai,
                 // status lambi GUI command ke peeche nahi rukta.
@@ -587,6 +609,9 @@ public sealed class RelayClient : IDisposable
                     $"Relay error {code}: {message}");
                 SetStatusGen(generation, false,
                     $"Relay error ({code}): {message}");
+                // v0.11.0: post-auth error par socket zinda rakh kar
+                // hamesha offline chip nahi — band karke reconnect.
+                try { _socket?.Abort(); } catch { }
                 break;
             }
             // "pong" is not expected; anything else is ignored.
