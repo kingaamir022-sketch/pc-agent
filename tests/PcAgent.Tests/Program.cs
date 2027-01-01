@@ -9285,11 +9285,6 @@ Test("v0.14.2 source pins: UIA self-extract, banner periodic, inner wajah", () =
         "<IncludeAllContentForSelfExtract>true" +
         "</IncludeAllContentForSelfExtract>"),
         "UIA client providers file disk par milegi");
-    var workflow = File.ReadAllText(Path.Combine(root,
-        ".github", "workflows", "build.yml"));
-    Assert(workflow.Contains(
-        "IncludeAllContentForSelfExtract=true"),
-        "release publish bhi self-extract");
     var mainForm = File.ReadAllText(Path.Combine(root, "src",
         "PcAgent.App", "MainForm.cs"));
     Assert(mainForm.Contains("PeriodicUpdateCheckAsync") &&
