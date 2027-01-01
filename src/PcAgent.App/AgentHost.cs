@@ -205,6 +205,7 @@ public sealed class AgentHost : IDisposable
             Connectors = Connectors,
             Os = Os,
             Settings = () => Settings,
+            SaveSettings = () => SaveSettings(),
             IsPaired = () => IsPaired,
             DeviceName = Settings.DeviceName,
             Stop = Stop,

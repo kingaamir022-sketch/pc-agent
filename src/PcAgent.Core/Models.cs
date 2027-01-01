@@ -170,6 +170,14 @@ public static class CommandTypes
     public const string PcSearch = "pc.search";
     /// <summary>v0.12.0 advance: hukum se plan, action nahi.</summary>
     public const string AgentPlan = "agent.plan";
+    /// <summary>v0.13.0 GPU halat dekhna (remote ho sakta hai):
+    /// device naam/VRAM/driver, mode, faisla, CapCut preference.</summary>
+    public const string GpuStatus = "gpu.status";
+    /// <summary>Local-only: CPU/GPU/Auto pasand sirf app se.</summary>
+    public const string GpuSetMode = "gpu.setMode";
+    /// <summary>Local-only: CapCut ko high-performance GPU
+    /// preference sirf user ke app mein dabane par.</summary>
+    public const string GpuApplyCapCut = "gpu.applyCapCut";
     public const string ClipboardGet = "clipboard.get";
     public const string ClipboardSet = "clipboard.set";
     public const string AppOpen = "app.open";
@@ -297,6 +305,7 @@ public static class CommandTypes
         KeyboardType, KeyboardKey, KeyboardHotkey, GuiBatch,
         UiDigest, UiFind, UiClick, UiType, UiSelect, UiToggle,
         UiWait, UiBatch, PcSearch, AgentPlan,
+        GpuStatus, GpuSetMode, GpuApplyCapCut,
         ClipboardGet, ClipboardSet,
         AppOpen, WindowList, WindowFocus, ProcessList, ProcessKill, ShellRun,
         FileList, FileRead, FileWrite, FileCopy, FileMove, FileMkdir, FileDelete,

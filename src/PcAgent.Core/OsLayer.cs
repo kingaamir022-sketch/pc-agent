@@ -154,4 +154,30 @@ public interface IOsLayer
     Task<List<SearchHit>> SearchLocalAsync(string query,
         IReadOnlySet<string> kinds, CancellationToken ct) =>
         Task.FromResult(new List<SearchHit>());
+
+    /// <summary>v0.13.0 asal GPU pehchan (naam/VRAM/driver).
+    /// Default khali = GPU Unknown, CPU normal. Windows layer
+    /// registry display class se asal device deti hai.</summary>
+    Task<List<GpuDevice>> GpuDevicesAsync(CancellationToken ct) =>
+        Task.FromResult(new List<GpuDevice>());
+
+    /// <summary>Windows per-app Graphics preference parho
+    /// (cpu/gpu/auto). Na mile to auto.</summary>
+    Task<string> GetGraphicsPreferenceAsync(string exePath,
+        CancellationToken ct) =>
+        Task.FromResult(GpuCompute.ModeAuto);
+
+    /// <summary>Windows per-app Graphics preference lagao.
+    /// Sirf user ijazat par bulaya jata hai. False = na laga,
+    /// wajah detail mein, crash nahi.</summary>
+    Task<(bool Ok, string Detail)> SetGraphicsPreferenceAsync(
+        string exePath, string mode, CancellationToken ct) =>
+        Task.FromResult((false,
+            "Is layer par Graphics preference available nahi."));
+
+    /// <summary>CapCut exe ka asal rasta (mile to), warna null.
+    /// Andaza rasta kabhi nahi.</summary>
+    Task<string?> ResolveAppExeAsync(string target,
+        CancellationToken ct) =>
+        Task.FromResult<string?>(null);
 }

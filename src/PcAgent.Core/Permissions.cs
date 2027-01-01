@@ -288,6 +288,7 @@ public static class PermissionClassifier
             case CommandTypes.UiWait:
             case CommandTypes.PcSearch:
             case CommandTypes.AgentPlan:
+            case CommandTypes.GpuStatus:
             case CommandTypes.SecurityStatus:
             case CommandTypes.SecurityEvents:
             case CommandTypes.SecurityIpLookup:

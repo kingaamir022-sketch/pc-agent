@@ -64,7 +64,11 @@ public static class OriginGate
           // channel naam user khud likhta/chunta hai, remote se
           // galat channel nahi ban sakta. channel.list remote.
           "channel.create", "channel.rename", "channel.delete",
-          "channel.select" };
+          "channel.select",
+          // v0.13.0 CPU/GPU pasand + CapCut GPU preference sirf
+          // app se (system setting hai, user khud dabaye);
+          // gpu.status halat dekhna remote ho sakta hai.
+          "gpu.setMode", "gpu.applyCapCut" };
 
     /// <summary>OTP material must never arrive in command params/chat
     /// either (kept from the OTP era as a secret-material refusal).</summary>

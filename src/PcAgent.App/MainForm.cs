@@ -71,6 +71,9 @@ public sealed class MainForm : Form
     private StatusPillForm? _statusPill;
     private DateTime _lastUiRecover = DateTime.MinValue;
     private readonly ComboBox _permissionMode = new();
+    // v0.13.0 CPU/GPU/Auto pasand card.
+    private readonly WrapLabel _gpuNoteLabel = new("", 11f);
+    private RoundedButton? _gpuModeCpu, _gpuModeGpu, _gpuModeAuto;
     private readonly TextBox _relayUrlBox = new();
     private readonly Panel _updateBanner = new();
     private readonly WrapLabel _updateLabel = new("", 11.5f, bold: true);
@@ -5680,6 +5683,47 @@ public sealed class MainForm : Form
         Row(general, SettingRow("PC ka khyal",
             "Halat, backup aur rozana report", goKhyal, 220));
 
+        // v0.13.0 CPU/GPU/Auto (Aamir: GPU ho to option mile,
+        // GPU par working fast, warna CPU normal).
+        var compute = Card(stack, "CPU / GPU — speed pasand",
+            "Video/editing GPU par tez, chhote kaam CPU par. " +
+            "Auto naap/kaam dekh kar khud chunta hai",
+            "gpu", Theme.SuccessBg);
+        _gpuModeCpu = Primary("CPU", variant: "secondary",
+            icon: "cpu");
+        _gpuModeGpu = Primary("GPU", icon: "gpu");
+        _gpuModeAuto = Primary("Auto (tez wala)",
+            variant: "success", icon: "health");
+        _gpuModeCpu.Click += async (_, _) =>
+            await SetComputeModeAsync(GpuCompute.ModeCpu);
+        _gpuModeGpu.Click += async (_, _) =>
+            await SetComputeModeAsync(GpuCompute.ModeGpu);
+        _gpuModeAuto.Click += async (_, _) =>
+            await SetComputeModeAsync(GpuCompute.ModeAuto);
+        Row(compute, ButtonRow(_gpuModeCpu, _gpuModeGpu,
+            _gpuModeAuto));
+        Row(compute, _gpuNoteLabel);
+        var capcutBtn = Primary(
+            "CapCut ko GPU do (high performance)",
+            variant: "secondary", icon: "gpu");
+        capcutBtn.Click += async (_, _) =>
+        {
+            var (ok, detail) = await _host.Os
+                .ResolveAppExeAsync("CapCut",
+                    CancellationToken.None) is { } exe
+                ? await _host.Os.SetGraphicsPreferenceAsync(
+                    exe, GpuCompute.ModeGpu,
+                    CancellationToken.None)
+                : (false, "CapCut is PC par nahi mila.");
+            MessageBox.Show(this, detail + "\n\n" +
+                string.Join("\n", GpuCompute.CapCutGuide),
+                "PC Agent — CapCut GPU");
+        };
+        Row(compute, SettingRow("CapCut editing tez karo",
+            "Windows ko kaho CapCut dedicated GPU par chalaye; " +
+            "CapCut dobara kholne par lagega", capcutBtn, 300));
+        _ = RefreshGpuCardAsync();
+
         var editing = Card(stack, "Editing Mode",
             "Editing ke doran load zyada ho to sirf mehfooz " +
             "background cheezein band hongi. System, browser, " +
@@ -5786,6 +5830,70 @@ public sealed class MainForm : Form
         _logBox.WordWrap = false;
         _logBox.ScrollBars = ScrollBars.Both;
         Row(raw, _logBox);
+    }
+
+    /// <summary>v0.13.0 GPU card taaza karo: asal device naam/
+    /// VRAM, GPU na ho to button band + wajah, chuni pasand
+    /// rang se saaf.</summary>
+    private async Task RefreshGpuCardAsync()
+    {
+        try
+        {
+            var devices = await _host.Os.GpuDevicesAsync(
+                CancellationToken.None);
+            var (enabled, text, note) =
+                GpuCompute.UiState(devices);
+            if (_gpuModeGpu is not null)
+            {
+                _gpuModeGpu.Enabled = enabled;
+                _gpuModeGpu.Text = text;
+            }
+            var mode = GpuCompute.NormalizeMode(
+                _host.Settings.ComputeMode);
+            _gpuNoteLabel.Text =
+                $"Abhi pasand: {mode.ToUpperInvariant()}. {note}";
+            foreach (var (btn, m) in new[]
+            {
+                (_gpuModeCpu, GpuCompute.ModeCpu),
+                (_gpuModeGpu, GpuCompute.ModeGpu),
+                (_gpuModeAuto, GpuCompute.ModeAuto),
+            })
+                if (btn is not null)
+                {
+                    btn.Variant = m == mode
+                        ? "success" : "secondary";
+                    btn.Invalidate();
+                }
+        }
+        catch
+        {
+            _gpuNoteLabel.Text =
+                "GPU maloom nahi ho saka — CPU normal chalega.";
+            if (_gpuModeGpu is not null)
+                _gpuModeGpu.Enabled = false;
+        }
+    }
+
+    private async Task SetComputeModeAsync(string mode)
+    {
+        _host.Settings.ComputeMode =
+            GpuCompute.NormalizeMode(mode);
+        _host.SaveSettings();
+        string extra = "";
+        if (mode != GpuCompute.ModeCpu &&
+            _host.Settings.CapCutGpuHighPerf &&
+            await _host.Os.ResolveAppExeAsync("CapCut",
+                CancellationToken.None) is { } exe)
+        {
+            var (_, detail) = await _host.Os
+                .SetGraphicsPreferenceAsync(exe,
+                    GpuCompute.ModeGpu, CancellationToken.None);
+            extra = "\n" + detail;
+        }
+        await RefreshGpuCardAsync();
+        MessageBox.Show(this,
+            $"Speed pasand save ho gayi: {mode.ToUpperInvariant()}." +
+            extra, "PC Agent — CPU/GPU");
     }
 
     private void SaveSettings()

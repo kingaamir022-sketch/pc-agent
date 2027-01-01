@@ -527,6 +527,9 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
             { new { action = "find", name = "Settings" } } },
         ["pc.search"] = new { query = "capcut" },
         ["agent.plan"] = new { instruction = "Settings kholo" },
+        ["gpu.status"] = null,
+        ["gpu.setMode"] = new { mode = "gpu" },
+        ["gpu.applyCapCut"] = null,
         ["clipboard.get"] = null,
         ["clipboard.set"] = new { text = "copied" },
         ["app.open"] = new { target = "notepad" },
@@ -647,7 +650,8 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
             "permission.set" or "connector.connect" or
             "connector.disconnect" or "channel.create" or
             "channel.rename" or "channel.delete" or
-            "channel.select")
+            "channel.select" or "gpu.setMode" or
+            "gpu.applyCapCut")
         {
             Assert(!result.Ok &&
                    result.Error!.Code == ErrorCodes.LocalOnly, type);
@@ -6925,7 +6929,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.12.0", File.ReadAllText(Path.Combine(
+    AssertEq("0.13.0", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6956,7 +6960,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.12.0", Read("VERSION").Trim());
+    AssertEq("0.13.0", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -7063,7 +7067,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.12.0", Read("VERSION").Trim());
+    AssertEq("0.13.0", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7169,7 +7173,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.12.0", Read("VERSION").Trim());
+    AssertEq("0.13.0", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7267,7 +7271,7 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.12.0", Read("VERSION").Trim());
+    AssertEq("0.13.0", Read("VERSION").Trim());
     AssertEq(TimeSpan.FromSeconds(90),
         WorkStatusTracker.BetweenCommandsGrace);
 
@@ -7706,7 +7710,7 @@ Test("offline v0.11.1: probe 2s, replacement, abort 6s, log spam band, watchdog"
     Assert(program.Contains("TryClaimAutoRestart") &&
            program.Contains("--restart-after-crash"),
         "crash par khud restart-after-crash, hadd ke saath");
-    AssertEq("0.12.0", File.ReadAllText(
+    AssertEq("0.13.0", File.ReadAllText(
         Path.Combine(root, "VERSION")).Trim());
 });
 
@@ -7792,6 +7796,98 @@ Test("design v0.12.0: colourful heroes alag rang, dark palette contrast", () =>
     Assert(UiLayout.FitsWithoutCutoff(1920, 1.5));
     var shell = UiLayout.ShellLayoutFor(1920, 1.5);
     Assert(shell.CenterLogical > 400, "chat jagah kata nahi");
+});
+
+Test("gpu v0.13.0: pehchan vendor VRAM encoder, Unknown sach", () =>
+{
+    var nv = GpuCompute.MakeDevice(
+        "NVIDIA GeForce RTX 4060", 8L << 30, "560.94");
+    Assert(nv.Vendor == "NVIDIA" && nv.Dedicated &&
+        nv.Encoder == "NVENC" && nv.VramText == "8.0 GB");
+    var intel = GpuCompute.MakeDevice(
+        "Intel(R) UHD Graphics 620", 0, "31.0");
+    Assert(intel.Vendor == "Intel" && !intel.Dedicated &&
+        intel.Encoder == "QuickSync" &&
+        intel.VramText == "Unknown");
+    var amd = GpuCompute.MakeDevice(
+        "AMD Radeon RX 6600", 8L << 30, null);
+    Assert(amd.Encoder == "AMF" && amd.DriverVersion == "Unknown");
+    var basic = GpuCompute.MakeDevice(
+        "Microsoft Basic Display Adapter", 0, null);
+    Assert(GpuCompute.Best(new[] { basic }) is null,
+        "basic adapter GPU nahi gina jata");
+    Assert(GpuCompute.Best(new[] { intel, nv })!.Name
+        .Contains("RTX"), "dedicated GPU pehle");
+});
+
+Test("gpu v0.13.0: CPU/GPU/Auto faisla, GPU na ho CPU fallback", () =>
+{
+    var nv = GpuCompute.MakeDevice(
+        "NVIDIA GeForce RTX 4060", 8L << 30, "560.94");
+    var none = Array.Empty<GpuDevice>();
+    var d = GpuCompute.Decide("gpu", none, "video");
+    Assert(d.Effective == "cpu" && !d.GpuAvailable &&
+        d.Reason.Contains("nahi mila"), d.Reason);
+    Assert(GpuCompute.Decide("cpu", new[] { nv }, "video")
+        .Effective == "cpu");
+    Assert(GpuCompute.Decide("gpu", new[] { nv }, "video")
+        .Effective == "gpu");
+    Assert(GpuCompute.Decide("auto", new[] { nv }, "video")
+        .Effective == "gpu", "auto video GPU");
+    Assert(GpuCompute.Decide("auto", new[] { nv }, "general")
+        .Effective == "cpu", "auto chhota kaam CPU sach");
+    Assert(GpuCompute.Decide("auto", new[] { nv }, "video",
+        cpuMs: 900, gpuMs: 200).Effective == "gpu",
+        "naap tez GPU");
+    Assert(GpuCompute.Decide("auto", new[] { nv }, "video",
+        cpuMs: 100, gpuMs: 400).Effective == "cpu",
+        "naap slow GPU to CPU fallback");
+    Assert(GpuCompute.NormalizeMode("GARBAGE") == "auto");
+    var (on, _, note) = GpuCompute.UiState(none);
+    Assert(!on && note.Contains("nahi mila"),
+        "GPU na ho button band wajah");
+    Assert(GpuCompute.UiState(new[] { nv }).GpuButtonEnabled);
+});
+
+Test("gpu v0.13.0: Windows preference + settings pasand save", () =>
+{
+    Assert(GpuCompute.PreferenceValue("gpu") ==
+        "GpuPreference=2;");
+    Assert(GpuCompute.PreferenceValue("cpu") ==
+        "GpuPreference=1;");
+    Assert(GpuCompute.ParsePreference("GpuPreference=2;") ==
+        "gpu");
+    Assert(GpuCompute.ParsePreference(null) == "auto");
+    Assert(GpuCompute.CapCutGuide.Length >= 3);
+    var s = new AgentSettings { ComputeMode = "GPU" };
+    s.Normalize();
+    Assert(s.ComputeMode == "gpu" && s.CapCutGpuHighPerf);
+    s.ComputeMode = "ajeeb";
+    s.Normalize();
+    Assert(s.ComputeMode == "auto", "kharab mode auto");
+    Assert(CommandTypes.All.Contains(CommandTypes.GpuStatus));
+    var remote = new CommandObj
+    {
+        Type = CommandTypes.GpuSetMode, Origin = "chat",
+    };
+    Assert(OriginGate.LocalOnlyViolation(remote, out _) is
+        not null, "gpu pasand remote se nahi badalti");
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }
+            .Concat(parts).ToArray()));
+    AssertEq("0.13.0", Read("VERSION").Trim());
+    var main = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(main.Contains("CPU / GPU — speed pasand") &&
+        main.Contains("CapCut ko GPU do"),
+        "Settings mein GPU card asal hai");
+    var win = Read("src", "PcAgent.App", "WindowsOsLayer.cs");
+    Assert(win.Contains("UserGpuPreferences") &&
+        win.Contains("HardwareInformation.qwMemorySize"),
+        "asal registry pehchan + preference");
 });
 
 int passed = 0, failed = 0;
@@ -8048,6 +8144,16 @@ sealed class FakeOs : IOsLayer
                 SearchRank.Score("capcut-video.mp4", query)));
         return Task.FromResult(
             hits.Where(h => h.Score >= 0).ToList());
+    }
+    public Task<List<GpuDevice>> GpuDevicesAsync(
+        CancellationToken ct)
+    {
+        Calls.Add("gpu.devices");
+        return Task.FromResult(new List<GpuDevice>
+        {
+            GpuCompute.MakeDevice("NVIDIA GeForce RTX 4060",
+                8L << 30, "560.94"),
+        });
     }
     public Func<string, HealthRepairActionResult>? RepairHandler { get; set; }
     public List<string> RepairCalls { get; } = new();

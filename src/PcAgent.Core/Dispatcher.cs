@@ -8,6 +8,9 @@ public sealed class DispatcherOptions
 {
     public required IOsLayer Os { get; init; }
     public required Func<AgentSettings> Settings { get; init; }
+    /// <summary>v0.13.0 local settings save (GPU pasand app se
+    /// badle to mehfooz ho). Host asal save deta hai.</summary>
+    public Action? SaveSettings { get; init; }
     public required Func<bool> IsPaired { get; init; }
     public required string DeviceName { get; init; }
     public string AppVersion { get; init; } = Core.AppVersion.Current;
@@ -1258,6 +1261,16 @@ public sealed partial class CommandDispatcher
                     .ConfigureAwait(false);
             case CommandTypes.AgentPlan:
                 return ExecuteAgentPlan(p);
+            case CommandTypes.GpuStatus:
+                return await ExecuteGpuStatusAsync(p, ct)
+                    .ConfigureAwait(false);
+            case CommandTypes.GpuSetMode:
+                // Local-only: remote OriginGate par ruk jata hai.
+                return await ExecuteGpuSetModeAsync(p, ct)
+                    .ConfigureAwait(false);
+            case CommandTypes.GpuApplyCapCut:
+                return await ExecuteGpuApplyCapCutAsync(ct)
+                    .ConfigureAwait(false);
             case CommandTypes.MouseMove:
                 await os.MouseMoveAsync(ReqInt(p, "x"), ReqInt(p, "y"), ct).ConfigureAwait(false);
                 return new { moved = true };

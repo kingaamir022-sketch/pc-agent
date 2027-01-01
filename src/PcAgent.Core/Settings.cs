@@ -32,6 +32,20 @@ public sealed class AgentSettings
     public int StatusPillY { get; set; } = -1;
     /// <summary>"ask" (default) or "normal". Neither skips sensitive approval.</summary>
     [JsonPropertyName("permissionMode")] public string PermissionMode { get; set; } = "ask";
+    /// <summary>v0.13.0 CPU/GPU pasand (Aamir order): "auto"
+    /// (default, naap/kaam dekh kar), "gpu" ya "cpu". Sirf app
+    /// ke Settings se badalta hai; GPU na ho to CPU normal,
+    /// crash kabhi nahi.</summary>
+    [JsonPropertyName("computeMode")] public string ComputeMode { get; set; } = "auto";
+    /// <summary>GPU/Auto par CapCut ko Windows high-performance
+    /// GPU preference dena (user ke GPU chunne par hi lagta
+    /// hai). Default ON taake GPU chunty hi CapCut tez ho.</summary>
+    [JsonPropertyName("capcutGpuHighPerf")]
+    public bool CapCutGpuHighPerf { get; set; } = true;
+    /// <summary>Aakhri naap (ms), Auto faislay ke liye. 0 =
+    /// naap nahi hua, andaza nahi lagta.</summary>
+    [JsonPropertyName("gpuBenchCpuMs")] public double GpuBenchCpuMs { get; set; }
+    [JsonPropertyName("gpuBenchGpuMs")] public double GpuBenchGpuMs { get; set; }
     /// <summary>Permission center (v0.5.0): category id -> ON/OFF.
     /// Default sab ON (user ki ijazat 2026-12-24). Sirf app ke Ijazat
     /// page se badalta hai; remote/chat se kabhi nahi. Hamesha-mana
@@ -267,6 +281,11 @@ public sealed class AgentSettings
     public void Normalize()
     {
         PermissionMode = NormalizedPermissionMode;
+        ComputeMode = GpuCompute.NormalizeMode(ComputeMode);
+        if (!double.IsFinite(GpuBenchCpuMs) || GpuBenchCpuMs < 0)
+            GpuBenchCpuMs = 0;
+        if (!double.IsFinite(GpuBenchGpuMs) || GpuBenchGpuMs < 0)
+            GpuBenchGpuMs = 0;
         // Permission center: sirf maloom categories rakho, missing
         // default ON (user ijazat). Unknown id settings mein ghus
         // jaye to hata do — woh koi ijazat nahi de sakta.

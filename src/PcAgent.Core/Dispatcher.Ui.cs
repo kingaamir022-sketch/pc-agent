@@ -61,6 +61,120 @@ public sealed partial class CommandDispatcher
         };
     }
 
+    /// <summary>v0.13.0 gpu.status: asal device, pasand, faisla
+    /// har kaam qisam ke liye, CapCut preference halat. GPU na
+    /// mile to Unknown/CPU saaf, andaza nahi.</summary>
+    private async Task<object> ExecuteGpuStatusAsync(
+        JsonElement p, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        var devices = await _opt.Os.GpuDevicesAsync(ct)
+            .ConfigureAwait(false);
+        var settings = _opt.Settings();
+        double? cpuMs = settings.GpuBenchCpuMs > 0
+            ? settings.GpuBenchCpuMs : null;
+        double? gpuMs = settings.GpuBenchGpuMs > 0
+            ? settings.GpuBenchGpuMs : null;
+        var video = GpuCompute.Decide(settings.ComputeMode,
+            devices, "video", cpuMs, gpuMs);
+        var general = GpuCompute.Decide(settings.ComputeMode,
+            devices, "general");
+        var (btnOn, btnText, note) = GpuCompute.UiState(devices);
+        string? capcutExe = null;
+        string capcutPref = GpuCompute.ModeAuto;
+        try
+        {
+            capcutExe = await _opt.Os.ResolveAppExeAsync(
+                "CapCut", ct).ConfigureAwait(false);
+            if (capcutExe is not null)
+                capcutPref = await _opt.Os
+                    .GetGraphicsPreferenceAsync(capcutExe, ct)
+                    .ConfigureAwait(false);
+        }
+        catch { /* CapCut na mile to Unknown halat hi sach hai */ }
+        return new
+        {
+            mode = GpuCompute.NormalizeMode(settings.ComputeMode),
+            gpuAvailable = video.GpuAvailable,
+            devices = devices.Select(d => new
+            {
+                name = d.Name, vendor = d.Vendor,
+                vramBytes = d.VramBytes, vram = d.VramText,
+                driver = d.DriverVersion,
+                dedicated = d.Dedicated, encoder = d.Encoder,
+            }).ToList(),
+            deviceCount = devices.Count,
+            bestDevice = video.Device?.Name ?? "Unknown",
+            videoEffective = video.Effective,
+            videoReason = video.Reason,
+            generalEffective = general.Effective,
+            generalReason = general.Reason,
+            gpuButtonEnabled = btnOn,
+            gpuButtonText = btnText,
+            note,
+            capcutFound = capcutExe is not null,
+            capcutPreference = capcutPref,
+            capcutGuide = GpuCompute.CapCutGuide,
+            benchCpuMs = cpuMs,
+            benchGpuMs = gpuMs,
+            durationMs = sw.ElapsedMilliseconds,
+            roundtrips = 1,
+        };
+    }
+
+    /// <summary>Local-only (OriginGate): pasand app se badli,
+    /// save, GPU/Auto par CapCut preference bhi lagao agar
+    /// user ne woh option on rakha hai.</summary>
+    private async Task<object> ExecuteGpuSetModeAsync(
+        JsonElement p, CancellationToken ct)
+    {
+        var mode = GpuCompute.NormalizeMode(
+            OptString(p, "mode") ?? "auto");
+        var settings = _opt.Settings();
+        settings.ComputeMode = mode;
+        _opt.SaveSettings?.Invoke();
+        string capcutDetail = "";
+        if (mode != GpuCompute.ModeCpu &&
+            settings.CapCutGpuHighPerf)
+        {
+            var r = await ApplyCapCutPreferenceAsync(ct)
+                .ConfigureAwait(false);
+            capcutDetail = r.Detail;
+        }
+        var status = await ExecuteGpuStatusAsync(p, ct)
+            .ConfigureAwait(false);
+        return new { saved = true, mode, capcutDetail, status };
+    }
+
+    private async Task<(bool Ok, string Detail)>
+        ApplyCapCutPreferenceAsync(CancellationToken ct)
+    {
+        var exe = await _opt.Os.ResolveAppExeAsync("CapCut", ct)
+            .ConfigureAwait(false);
+        if (exe is null)
+            return (false, "CapCut is PC par nahi mila — " +
+                "preference nahi lagi, koi nuqsan nahi.");
+        var devices = await _opt.Os.GpuDevicesAsync(ct)
+            .ConfigureAwait(false);
+        if (GpuCompute.Best(devices) is null)
+            return (false, "GPU nahi mila — CapCut CPU par " +
+                "normal chalega.");
+        return await _opt.Os.SetGraphicsPreferenceAsync(
+            exe, GpuCompute.ModeGpu, ct).ConfigureAwait(false);
+    }
+
+    private async Task<object> ExecuteGpuApplyCapCutAsync(
+        CancellationToken ct)
+    {
+        var (ok, detail) = await ApplyCapCutPreferenceAsync(ct)
+            .ConfigureAwait(false);
+        return new
+        {
+            applied = ok, detail,
+            guide = GpuCompute.CapCutGuide,
+        };
+    }
+
     private static UiQuery ParseUiQuery(JsonElement p)
     {
         var q = Prop(p, "query") ?? Prop(p, "selector") ?? p;

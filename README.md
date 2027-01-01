@@ -1,5 +1,12 @@
 # PC Agent
 
+> **v0.13.0:** CPU/GPU/Auto speed pasand Settings mein. Asal GPU
+> pehchan (naam/VRAM/driver, NVIDIA/AMD/Intel), GPU na ho to button
+> band + wajah aur CPU normal. GPU/Auto par CapCut ko Windows
+> high-performance GPU preference milti hai (CapCut dobara kholne
+> par lagti hai). Sach: video/editing GPU par tez hota hai, chhote
+> click/type/search CPU par hi tez rehte hain — Auto yahi karta hai.
+
 > **v0.3.0 (2026-12-24):** OTP system khatam. Ab app mein Gmail + apna password
 > login hai (password sirf app mein, PBKDF2 hash + DPAPI; relay/controller ko
 > sirf login halat). STOP persistent hai — restart/update ke baad bhi auto ON

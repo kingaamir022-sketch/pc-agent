@@ -1488,6 +1488,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=lambda a: cmd_typed(
         a, "agent.plan", {"instruction": a.instruction}))
 
+    p = sub.add_parser(
+        "gpu-status",
+        help="gpu.status: asal GPU naam/VRAM/driver, CPU/GPU/"
+             "Auto pasand, faisla, CapCut preference halat")
+    _add_ui_options(p, query=False)
+    p.set_defaults(func=lambda a: cmd_typed(a, "gpu.status", {}))
+
     p = sub.add_parser("direct", help="send a command over loopback HTTP")
     p.add_argument("--host", default=DEFAULT_DIRECT_HOST)
     p.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)

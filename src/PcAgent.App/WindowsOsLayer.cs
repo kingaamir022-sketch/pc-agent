@@ -31,7 +31,15 @@ public sealed partial class WindowsOsLayer : IOsLayer
     }
 
     public Task<ScreenshotResult> ScreenshotAsync(int? x, int? y, int? width,
-        int? height, int? maxWidth, ScreenshotOptions? options, CancellationToken ct)
+        int? height, int? maxWidth, ScreenshotOptions? options, CancellationToken ct) =>
+        // v0.13.0 speed: resize/encode bhaari CPU kaam hai, UI/
+        // relay thread par nahi — background thread par chale
+        // taake app aur heartbeat atke nahi.
+        Task.Run(() => ScreenshotCore(x, y, width, height,
+            maxWidth, options), ct);
+
+    private ScreenshotResult ScreenshotCore(int? x, int? y, int? width,
+        int? height, int? maxWidth, ScreenshotOptions? options)
     {
         options ??= new ScreenshotOptions();
         var screen = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
@@ -68,11 +76,11 @@ public sealed partial class WindowsOsLayer : IOsLayer
                 if (bytes.Length <= cap || current.Width <= 320)
                 {
                     var display = DisplayInfo();
-                    return Task.FromResult(new ScreenshotResult(
+                    return new ScreenshotResult(
                         jpeg ? "jpeg" : "png", current.Width, current.Height,
                         Convert.ToBase64String(bytes),
                         screen.Width, screen.Height, display.Scale,
-                        rx, ry));
+                        rx, ry);
                 }
                 if (jpeg && quality > 40) { quality -= 15; continue; }
                 var smaller = Resize(current, Math.Max(320, current.Width * 3 / 4));
@@ -117,6 +125,131 @@ public sealed partial class WindowsOsLayer : IOsLayer
         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
         g.DrawImage(source, 0, 0, newWidth, newHeight);
         return resized;
+    }
+
+    // ---------------- v0.13.0 GPU pehchan + preference ----------------
+    // Asal device registry display class se: naam (DriverDesc),
+    // VRAM (HardwareInformation.qwMemorySize), driver version.
+    // Na mile to khali list = Unknown/CPU, crash kabhi nahi —
+    // customer PC par driver na ho tab bhi app chalegi.
+
+    private List<GpuDevice>? _gpuCache;
+    private DateTimeOffset _gpuCacheAt;
+
+    public Task<List<GpuDevice>> GpuDevicesAsync(
+        CancellationToken ct)
+    {
+        if (_gpuCache is not null &&
+            DateTimeOffset.UtcNow - _gpuCacheAt <
+                TimeSpan.FromMinutes(5))
+            return Task.FromResult(_gpuCache);
+        var found = new List<GpuDevice>();
+        try
+        {
+            using var video = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\Video");
+            if (video is not null)
+                foreach (var guid in video.GetSubKeyNames())
+                {
+                    using var adapter = video.OpenSubKey(guid);
+                    if (adapter is null) continue;
+                    foreach (var sub in adapter.GetSubKeyNames())
+                    {
+                        if (!sub.All(char.IsDigit)) continue;
+                        using var dev = adapter.OpenSubKey(sub);
+                        var name = dev?.GetValue("DriverDesc")
+                            as string;
+                        if (string.IsNullOrWhiteSpace(name))
+                            continue;
+                        long vram = 0;
+                        var raw = dev!.GetValue(
+                            "HardwareInformation.qwMemorySize");
+                        if (raw is long l) vram = l;
+                        else if (raw is int i && i > 0) vram = i;
+                        var driver = dev.GetValue("DriverVersion")
+                            as string;
+                        var device = GpuCompute.MakeDevice(
+                            name, vram, driver);
+                        if (!found.Any(d => string.Equals(
+                                d.Name, device.Name,
+                                StringComparison.OrdinalIgnoreCase)))
+                            found.Add(device);
+                    }
+                }
+        }
+        catch { /* registry na parhi jaye to Unknown/CPU */ }
+        _gpuCache = found;
+        _gpuCacheAt = DateTimeOffset.UtcNow;
+        return Task.FromResult(found);
+    }
+
+    private const string GpuPrefKey =
+        @"Software\Microsoft\DirectX\UserGpuPreferences";
+
+    public Task<string> GetGraphicsPreferenceAsync(
+        string exePath, CancellationToken ct)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(
+                GpuPrefKey);
+            return Task.FromResult(GpuCompute.ParsePreference(
+                key?.GetValue(exePath) as string));
+        }
+        catch
+        {
+            return Task.FromResult(GpuCompute.ModeAuto);
+        }
+    }
+
+    public Task<(bool Ok, string Detail)>
+        SetGraphicsPreferenceAsync(string exePath, string mode,
+            CancellationToken ct)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(
+                GpuPrefKey);
+            if (key is null)
+                return Task.FromResult((false,
+                    "Windows Graphics preference ki jagah " +
+                    "nahi khuli."));
+            key.SetValue(exePath,
+                GpuCompute.PreferenceValue(mode),
+                RegistryValueKind.String);
+            // Read-back saboot: likha wahi parha jaye.
+            var back = GpuCompute.ParsePreference(
+                key.GetValue(exePath) as string);
+            bool ok = back == GpuCompute.NormalizeMode(mode);
+            return Task.FromResult((ok, ok
+                ? "CapCut ko high-performance GPU pasand mil " +
+                  "gayi. CapCut band karke dobara kholo, tab " +
+                  "GPU lagega."
+                : "Preference likhi lekin read-back match " +
+                  "nahi hua."));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult((false,
+                "GPU preference nahi lagi: " + ex.Message));
+        }
+    }
+
+    public Task<string?> ResolveAppExeAsync(string target,
+        CancellationToken ct)
+    {
+        try
+        {
+            var resolved = ResolveApp(target);
+            // Sirf asal .exe par preference lagti hai; shortcut
+            // (.lnk) par Windows preference kaam nahi karti.
+            return Task.FromResult(
+                resolved is not null &&
+                resolved.EndsWith(".exe",
+                    StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(resolved) ? resolved : null);
+        }
+        catch { return Task.FromResult<string?>(null); }
     }
 
     // ---------------- mouse / keyboard (SendInput) ----------------
