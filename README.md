@@ -1,5 +1,7 @@
 # PC Agent
 
+> **v0.13.1:** GPU naam button mein wrap hokar poora dikhta hai (kata nahi), plan target baghair quotes bhi nikalta hai.
+>
 > **v0.13.0:** CPU/GPU/Auto speed pasand Settings mein. Asal GPU
 > pehchan (naam/VRAM/driver, NVIDIA/AMD/Intel), GPU na ho to button
 > band + wajah aur CPU normal. GPU/Auto par CapCut ko Windows

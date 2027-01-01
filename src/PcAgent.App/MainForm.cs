@@ -5700,8 +5700,15 @@ public sealed class MainForm : Form
             await SetComputeModeAsync(GpuCompute.ModeGpu);
         _gpuModeAuto.Click += async (_, _) =>
             await SetComputeModeAsync(GpuCompute.ModeAuto);
-        Row(compute, ButtonRow(_gpuModeCpu, _gpuModeGpu,
-            _gpuModeAuto));
+        // v0.13.1: GPU naam lamba hota hai ("Intel(R) UHD
+        // Graphics...") — teen barabar columns mein kata tha
+        // (screenshot saboot). Ab GPU apni poori chaudi row
+        // mein wrap text ke saath, CPU/Auto ek row mein.
+        _gpuModeGpu.WrapText = true;
+        _gpuModeGpu.Font = Theme.Font(10f, FontStyle.Bold);
+        _gpuModeGpu.Height = 58;
+        Row(compute, ButtonRow(_gpuModeCpu, _gpuModeAuto));
+        Row(compute, _gpuModeGpu);
         Row(compute, _gpuNoteLabel);
         var capcutBtn = Primary(
             "CapCut ko GPU do (high performance)",

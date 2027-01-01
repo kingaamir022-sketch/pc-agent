@@ -42,8 +42,7 @@ public static class TaskPlanner
     }
 
     private static bool Has(string s, params string[] words) =>
-        words.Any(w => s.Contains(w,
-            StringComparison.OrdinalIgnoreCase));
+        words.Any(w => VerbIndex(s, w.Trim()) >= 0);
 
     /// <summary>Roman Urdu/English hukum se chhota plan.
     /// Pehla step hamesha saboot wala (digest/search) hota hai
@@ -74,16 +73,7 @@ public static class TaskPlanner
                 label, target, text, verify, safe));
 
         string intent;
-        if (Has(low, "search", "dhoondo", "dhundo", "talash",
-                "find "))
-        {
-            intent = "search";
-            var q = quoted ?? AfterVerb(s,
-                "search", "dhoondo", "dhundo", "talash", "find");
-            Add("search", "Foran search: " + (q ?? s), q, null,
-                "Natija gintee + pehla natija waqt report");
-        }
-        else if (Has(low, "screenshot", "tasveer lo",
+        if (Has(low, "screenshot", "tasveer lo",
                 "screen dikhao"))
         {
             intent = "screenshot";
@@ -95,23 +85,41 @@ public static class TaskPlanner
         else if (Has(low, "click", "dabao", "press"))
         {
             intent = "click";
+            // v0.13.1: quotes na hon to bhi target nikalo —
+            // "Settings button dabao" / "GPU wala button
+            // click karo" mein target khali reh jata tha.
+            var target = quoted ?? TargetAroundVerb(s,
+                "click", "dabao", "press");
             Add("digest", "Screen dekho, element saboot se mile",
                 null, null, "Window + element gintee");
             Add("find", "Element naam se dhoondo: " +
-                (quoted ?? "hukum wala"), quoted, null,
+                (target ?? "hukum wala"), target, null,
                 "Element mila, enabled hai");
-            Add("click", "Element click karo", quoted, null,
+            Add("click", "Element click karo", target, null,
                 "Click ke baad screen badli/expected text");
         }
         else if (Has(low, "type", "likho", "likh do"))
         {
             intent = "type";
+            // v0.13.1: "search box mein hello likho" — text
+            // aur field dono nikalo, quotes lazmi nahi.
+            var (field, text) = TypeParts(s, quoted);
             Add("digest", "Screen dekho, field saboot se mile",
                 null, null, "Window + field gintee");
-            Add("find", "Field naam se dhoondo", null, null,
+            Add("find", "Field naam se dhoondo: " +
+                (field ?? "hukum wala"), field, null,
                 "Field mila, password field nahi");
-            Add("type", "Text likho", null, quoted,
-                "Readback exact match");
+            Add("type", "Text likho: " + (text ?? "hukum wala"),
+                field, text, "Readback exact match");
+        }
+        else if (Has(low, "search", "dhoondo", "dhundo", "talash",
+                "find "))
+        {
+            intent = "search";
+            var q = quoted ?? AfterVerb(s,
+                "search", "dhoondo", "dhundo", "talash", "find");
+            Add("search", "Foran search: " + (q ?? s), q, null,
+                "Natija gintee + pehla natija waqt report");
         }
         else if (Has(low, "kholo", "open", "chalao", "start"))
         {
@@ -146,24 +154,84 @@ public static class TaskPlanner
             sw.ElapsedMilliseconds);
     }
 
-    private static string? AfterVerb(string s,
+    private static readonly string[] FillerWords =
+    {
+        "button", "wala", "wali", "walay", "ko", "par", "pe",
+        "mein", "main", "ka", "ki", "ke", "karo", "kar", "do",
+        "please", "zara", "the", "a", "an", "on", "in",
+    };
+
+    /// <summary>Filler lafz hata kar asal target rakho:
+    /// "GPU wala button" -> "GPU", "Settings ko" -> "Settings".
+    /// Sab filler hon to asal phrase wapas (khali kabhi nahi
+    /// jab phrase maujood ho).</summary>
+    private static string? CleanTarget(string? phrase)
+    {
+        if (string.IsNullOrWhiteSpace(phrase)) return null;
+        var words = phrase.Trim(' ', ':', '-', '"', '\'', '.', ',')
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var kept = words.Where(w => !FillerWords.Contains(
+            w.ToLowerInvariant())).ToArray();
+        // Sab filler hon ("karo") to target nahi hai —
+        // verb ke doosri taraf dekho.
+        if (kept.Length == 0) return null;
+        var result = string.Join(" ", kept).Trim();
+        return result.Length is > 0 and <= 80 ? result : null;
+    }
+
+    /// <summary>Verb word-boundary par dhoondo — "openai"
+    /// ke andar "open" verb nahi hai (v0.13.1).</summary>
+    private static int VerbIndex(string s, string verb)
+    {
+        var m = Regex.Match(s,
+            @"(?<![\p{L}\p{N}])" + Regex.Escape(verb) +
+            @"(?![\p{L}\p{N}])",
+            RegexOptions.IgnoreCase);
+        return m.Success ? m.Index : -1;
+    }
+
+    /// <summary>Target verb ke aas paas: pehle baad wala hissa
+    /// ("click Settings"), warna pehle wala ("Settings
+    /// dabao") — Roman Urdu hukum aksar aakhir mein hota hai.</summary>
+    private static string? TargetAroundVerb(string s,
         params string[] verbs)
     {
-        var low = s.ToLowerInvariant();
         foreach (var v in verbs)
         {
-            int i = low.IndexOf(v, StringComparison.Ordinal);
+            int i = VerbIndex(s, v);
             if (i < 0) continue;
-            var rest = s[(i + v.Length)..].Trim(
-                ' ', ':', '-', '"', '\'');
-            // Roman Urdu hukum aksar aakhir mein hota hai:
-            // "Settings kholo" — verb se pehle wala hissa lo.
-            if (rest.Length == 0)
-                rest = s[..i].Trim(' ', ':', '-', '"', '\'');
-            if (rest.Length is > 0 and <= 80) return rest;
+            var after = CleanTarget(s[(i + v.Length)..]);
+            if (after is not null) return after;
+            var before = CleanTarget(s[..i]);
+            if (before is not null) return before;
         }
         return null;
     }
+
+    /// <summary>Type hukum ke hisse: "search box mein hello
+    /// likho" -> field "search box", text "hello";
+    /// "hello likho" -> text "hello"; quotes hon to text
+    /// wahi, field aas paas se.</summary>
+    private static (string? Field, string? Text) TypeParts(
+        string s, string? quoted)
+    {
+        var mein = Regex.Match(s, @"^(.+?)\s+(?:mein|main|in)\s+(.+)$",
+            RegexOptions.IgnoreCase);
+        if (mein.Success)
+        {
+            var field = CleanTarget(mein.Groups[1].Value);
+            var rest = mein.Groups[2].Value;
+            var text = quoted ?? TargetAroundVerb(rest,
+                "likho", "likh do", "type");
+            return (field, text);
+        }
+        var t = quoted ?? TargetAroundVerb(s,
+            "likho", "likh do", "type");
+        return (null, t);
+    }
+
+    private static string? AfterVerb(string s,
+        params string[] verbs) => TargetAroundVerb(s, verbs);
 }
 
 /// <summary>Screen yaad: pehle dekhi halat ka fingerprint,

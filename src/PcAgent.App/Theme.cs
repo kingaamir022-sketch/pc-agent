@@ -278,6 +278,9 @@ internal sealed class RoundedButton : Button
     public Color FillHover { get; set; } = Theme.PrimaryDark;
     public int Radius { get; set; } = UiLayout.ButtonRadius;
     public string? IconKind { get; set; }
+    /// <summary>v0.13.1: lamba text (GPU naam) kata nahi —
+    /// wrap hokar poora dikhe, ellipsis kabhi nahi.</summary>
+    public bool WrapText { get; set; }
     /// <summary>primary | secondary | success | danger | ghost</summary>
     public string Variant { get; set; } = "primary";
     private bool _hover, _down;
@@ -316,6 +319,19 @@ internal sealed class RoundedButton : Button
         height = Math.Max(height,
             UiLayout.MinTextHeightPx(Font.Size, scale,
                 padLogical: 14));
+        if (WrapText && Text.Length > 0)
+        {
+            // Wrap wali height asal naap se: jitni lines
+            // chahiyein utni jagah, 150% par bhi kata nahi.
+            var w = proposedSize.Width > 0
+                ? proposedSize.Width : Width;
+            var avail = Math.Max(60, w - Theme.Px(this, 56));
+            var measured = TextRenderer.MeasureText(Text, Font,
+                new Size(avail, int.MaxValue),
+                TextFormatFlags.WordBreak);
+            height = Math.Max(height,
+                measured.Height + Theme.Px(this, 16));
+        }
         return new Size(
             proposedSize.Width > 0 ? proposedSize.Width : Width,
             height);
@@ -373,6 +389,32 @@ internal sealed class RoundedButton : Button
             using (var pen = new Pen(border, 1.2f)) g.DrawPath(pen, path);
         ForeColor = ink;
         var textRect = rect;
+        if (WrapText)
+        {
+            // v0.13.1 GPU naam: icon bayein, text baqi poori
+            // chaudi jagah mein wrap — "Intel(R) UH" kata
+            // wala masla jad se khatam.
+            var sc2 = Theme.Scale(this);
+            var pad = Theme.Px(this, 12);
+            var left = pad;
+            if (IconKind is not null)
+            {
+                var iconSize2 = (float)(22 * sc2);
+                Icons.Draw(g, IconKind,
+                    new RectangleF(pad,
+                        (Height - iconSize2) / 2f,
+                        iconSize2, iconSize2), ink,
+                    (float)(2 * sc2));
+                left += (int)iconSize2 + Theme.Px(this, 8);
+            }
+            textRect = new Rectangle(left, 0,
+                Math.Max(40, Width - left - pad), Height);
+            TextRenderer.DrawText(g, Text, Font, textRect, ink,
+                TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.WordBreak);
+            return;
+        }
         if (IconKind is not null)
         {
             // Icon + text ek group ban kar darmiyan mein (v0.9.4
