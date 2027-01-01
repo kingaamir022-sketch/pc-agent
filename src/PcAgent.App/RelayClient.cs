@@ -10,7 +10,10 @@ namespace PcAgent.App;
 /// Outbound WSS relay client (PROTOCOL.md sections 5+7):
 /// - first message: {type:"claim", code, deviceId, deviceName, appVersion}
 ///   -> {type:"claim_ok", pairingId, deviceId, deviceToken} (store token DPAPI)
-///   or {type:"auth", deviceId, deviceToken} -> {type:"auth_ok", deviceId}
+///   or {type:"auth", deviceId, deviceToken, appVersion,
+///   deviceName} -> {type:"auth_ok", deviceId, appVersion}
+///   (v0.14.0: auth par asal version bhejo taake relay devices
+///   list pairing wali purani version par atki na rahe)
 /// - errors: {type:"error", code, message}, close 4003 on failed first message
 /// - heartbeat {type:"ping", seq} every 500 ms, relay {type:"pong", seq};
 ///   pong par RTT naapa jata hai (last/avg/max).
@@ -26,7 +29,8 @@ namespace PcAgent.App;
 /// - relay->device: {type:"command", envelope}, {type:"pairing_payload", payload}
 /// - device->relay: {type:"result", envelope},
 ///   {type:"hello", envelope, helloSignature},
-///   {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt}
+///   {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt,
+///   freshUntil} (fresh expiry session expiry se alag)
 ///   (password/hash kabhi nahi)
 /// - relay.offline log sirf asal online->offline transition par;
 ///   degraded/RTT/supervisor halki throttled lines, security
@@ -69,6 +73,10 @@ public sealed class RelayClient : IDisposable
     private DateTimeOffset _lastReplacementEnded =
         DateTimeOffset.MinValue;
     private int _supervisorRestarts;
+    // Auth reject ki security line sirf pehli dafa (kamyab auth
+    // par reset): lamba backoff ke bawajood har 30s wahi record
+    // spam tha.
+    private bool _authRejectLogged;
     // Pong RTT stats (ms): last/avg/max, log/status ke liye.
     private long _rttLastMs = -1;
     private long _rttSumMs;
@@ -394,7 +402,12 @@ public sealed class RelayClient : IDisposable
                         RelayReconnect.HealthyResetSeconds);
             bool waitingPairing = !_host.IsPaired &&
                 _pendingClaimCode is null;
-            int waitMs = RelayReconnect.WaitMs(backoffMs, closeCode);
+            // Token ghayb / auth reject khud theek nahi hota:
+            // lamba backoff (30s), 100-250ms par relay spam nahi.
+            // Pairing code likhne par ClaimWithCode -> Start()
+            // foran dobara chalata hai.
+            int waitMs = RelayReconnect.WaitMs(backoffMs, closeCode,
+                conn.AuthRejected || conn.TokenMissing);
             if (!waitingPairing && IsCurrent(generation))
             {
                 _attempt++;
@@ -483,6 +496,9 @@ public sealed class RelayClient : IDisposable
         // replacement: is ki bandish offline nahi hai.
         public volatile bool Superseded;
         public volatile bool Degraded;
+        // Auth reject / token ghayb: RunLoop lamba backoff lega.
+        public volatile bool AuthRejected;
+        public volatile bool TokenMissing;
         public string? OfflineReason;
         public long LastInboundTicks;
         public long PingSeq;
@@ -502,6 +518,26 @@ public sealed class RelayClient : IDisposable
         CancellationToken ct)
     {
         conn.LoopCt = ct;
+        // Token ghayb aur claim code bhi nahi: relay se connect
+        // karne ka koi faida nahi (auth ho hi nahi sakta). Pehle
+        // har 100-250ms socket khul-band hota tha. Ab lamba
+        // backoff, status mein saaf wajah; pairing code likhte
+        // hi ClaimWithCode foran dobara chalata hai.
+        bool willClaim = !conn.IsReplacement &&
+            _pendingClaimCode is not null;
+        if (!willClaim &&
+            string.IsNullOrEmpty(_host.DeviceToken))
+        {
+            conn.TokenMissing = true;
+            conn.OfflineReason = _host.IsPaired
+                ? "device token ghayb hai, pairing dobara karni hogi"
+                : "pairing code ka intezar hai";
+            SetStatusConn(conn, false, _host.IsPaired
+                ? "Device token ghayb hai — app mein pairing code " +
+                  "se dobara pair karein"
+                : "Pairing code ka intezar hai");
+            return null;
+        }
         using var socket = new ClientWebSocket();
         conn.Socket = socket;
         // Protocol-level ping keeps NAT/relay from dropping an idle socket.
@@ -532,17 +568,23 @@ public sealed class RelayClient : IDisposable
                 appVersion = AppVersion.Current,
             }, authSendCts.Token);
         }
-        else if (_host.DeviceToken is not null)
+        else if (!string.IsNullOrEmpty(_host.DeviceToken))
         {
             await SendJsonAsync(socket, new
             {
                 type = "auth",
                 deviceId = _host.DeviceId,
                 deviceToken = _host.DeviceToken,
+                // v0.14.0: har reconnect par asal version +
+                // naam — relay devices list taaza rahegi,
+                // pairing wali 0.1.0 par atki nahi rahegi.
+                appVersion = AppVersion.Current,
+                deviceName = _host.Settings.DeviceName,
             }, authSendCts.Token);
         }
         else
         {
+            conn.TokenMissing = true;
             SetStatusConn(conn, false,
                 "Pairing code ka intezar hai");
             return null; // nothing to authenticate with yet
@@ -745,7 +787,7 @@ public sealed class RelayClient : IDisposable
                 primary.Superseded)
                 return;
             if (_pendingClaimCode is not null ||
-                _host.DeviceToken is null)
+                string.IsNullOrEmpty(_host.DeviceToken))
                 return;
             // Purana jawab aa gaya ho to replacement nahi, aur
             // fail replacement ke foran baad doosri nahi (1s
@@ -904,6 +946,7 @@ public sealed class RelayClient : IDisposable
                 var token = Str(root, "deviceToken");
                 if (!string.IsNullOrEmpty(token)) _host.StoreDeviceToken(token);
                 _everAuthed = true;
+                _authRejectLogged = false;
                 conn.Authed = true;
                 _pendingClaimCode = null;
                 _reportedOnline = true;
@@ -916,6 +959,7 @@ public sealed class RelayClient : IDisposable
             case "auth_ok":
             {
                 _everAuthed = true;
+                _authRejectLogged = false;
                 conn.Authed = true;
                 if (conn.IsReplacement &&
                     !PromoteReplacement(conn))
@@ -1086,24 +1130,45 @@ public sealed class RelayClient : IDisposable
             {
                 var code = Str(root, "code") ?? "?";
                 var message = Str(root, "message") ?? "";
+                // Benign error (unknown_message_type /
+                // already_authenticated): socket zinda hai,
+                // offline kehna jhoot hoga. Status online hi
+                // rahega, security record bhi nahi, socket bhi
+                // band nahi — sirf nazar-andaz.
+                if (RelayReconnect.IsBenignRelayError(code))
+                    break;
                 if (!conn.IsReplacement)
                     _pendingClaimCode = null;
+                bool authReject =
+                    RelayReconnect.IsAuthRejectCode(code);
+                if (authReject)
+                {
+                    // Token relay par qabool nahi: RunLoop lamba
+                    // backoff lega, bar bar auth spam nahi hoga.
+                    conn.AuthRejected = true;
+                    conn.OfflineReason =
+                        "relay ne auth reject kiya (" + code +
+                        "), pairing dobara karni par sakti hai";
+                }
                 // Replacement ki galti par security record har
-                // flap par nahi; primary ki galti record hoti hai.
-                if (!conn.IsReplacement)
+                // flap par nahi; primary ki galti record hoti
+                // hai. Auth reject sirf pehli dafa (kamyab auth
+                // par reset), warna har backoff par wahi line.
+                if (!conn.IsReplacement &&
+                    (!authReject || !_authRejectLogged))
+                {
+                    if (authReject) _authRejectLogged = true;
                     _host.Security.AuthFailure(null,
                         $"Relay error {code}: {message}");
-                SetStatusConn(conn, false,
-                    $"Relay error ({code}): {message}");
+                }
+                SetStatusConn(conn, false, authReject
+                    ? "Relay auth reject (" + code + ") — pairing " +
+                      "dobara karein, khud 30 second baad phir " +
+                      "koshish hogi"
+                    : $"Relay error ({code}): {message}");
                 // Post-auth error par sirf YAHI socket band:
                 // replacement ki galti primary ko na mare.
-                // Purana relay command_ack ko unknown kahe to
-                // loop nahi: woh error nazar-andaz.
-                if (code != "unknown_message_type" &&
-                    code != "already_authenticated")
-                {
-                    try { socket.Abort(); } catch { }
-                }
+                try { socket.Abort(); } catch { }
                 break;
             }
         }
@@ -1145,10 +1210,13 @@ public sealed class RelayClient : IDisposable
         if (socket is not null) SendTo(socket, payload);
     }
 
-    /// <summary>Login halat relay ko bhejo: connect/login/logout/STOP par.
-    /// Sirf loggedIn/fresh/masked email/expiry — password ya hash kabhi nahi.</summary>
+    /// <summary>Login halat relay ko bhejo: connect/login/logout/STOP
+    /// aur sliding renewal par. Sirf loggedIn/fresh/masked email/
+    /// session expiry/fresh expiry — password ya hash kabhi nahi.
+    /// Fresh expiry alag hai: renewal par expiresAt barhta hai,
+    /// freshUntil nahi.</summary>
     public void SendLoginStatus(bool loggedIn, bool fresh,
-        string maskedEmail, long expiresAtMs) =>
+        string maskedEmail, long expiresAtMs, long freshUntilMs) =>
         SendCurrent(new
         {
             type = "login_status",
@@ -1156,6 +1224,7 @@ public sealed class RelayClient : IDisposable
             fresh,
             maskedEmail = maskedEmail ?? "",
             expiresAt = expiresAtMs > 0 ? expiresAtMs : (long?)null,
+            freshUntil = freshUntilMs > 0 ? freshUntilMs : (long?)null,
         });
 
     private static string? EnvelopeId(string envelopeJson)

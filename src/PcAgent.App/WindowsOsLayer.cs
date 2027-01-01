@@ -80,7 +80,7 @@ public sealed partial class WindowsOsLayer : IOsLayer
                         jpeg ? "jpeg" : "png", current.Width, current.Height,
                         Convert.ToBase64String(bytes),
                         screen.Width, screen.Height, display.Scale,
-                        rx, ry);
+                        rx, ry, rw, rh);
                 }
                 if (jpeg && quality > 40) { quality -= 15; continue; }
                 var smaller = Resize(current, Math.Max(320, current.Width * 3 / 4));
@@ -221,10 +221,10 @@ public sealed partial class WindowsOsLayer : IOsLayer
             var back = GpuCompute.ParsePreference(
                 key.GetValue(exePath) as string);
             bool ok = back == GpuCompute.NormalizeMode(mode);
+            // Detail mode ke hisaab se sach: Auto wapas lane
+            // par "high-performance GPU mil gayi" jhoot tha.
             return Task.FromResult((ok, ok
-                ? "CapCut ko high-performance GPU pasand mil " +
-                  "gayi. CapCut band karke dobara kholo, tab " +
-                  "GPU lagega."
+                ? GpuCompute.PreferenceDetail(mode)
                 : "Preference likhi lekin read-back match " +
                   "nahi hua."));
         }

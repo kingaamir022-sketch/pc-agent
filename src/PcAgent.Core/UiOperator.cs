@@ -38,7 +38,12 @@ public sealed record UiElementInfo(
     IReadOnlyList<string> Patterns,
     string? Value,
     int Depth,
-    int Index)
+    int Index,
+    // Digest payload chhota rakhne ke liye Value 200 char par
+    // kata hota hai. Kata hua Value kabhi asal field value
+    // samajh kar overwrite/readback nahi karna — yahi flag
+    // batata hai ke Value adhoora hai (overwrite ki jad).
+    bool ValueTruncated = false)
 {
     public int CenterX => X + Width / 2;
     public int CenterY => Y + Height / 2;
@@ -225,6 +230,14 @@ public static class UiMatching
         return (ranked, true);
     }
 
+    /// <summary>Digest ke liye raw collect ki hadd: manga gaya
+    /// max jitna, us se kuch zyada (TrimDigest bekaar container
+    /// hatata aur interactive pehle rakhta hai) lekin kabhi
+    /// poora 2500 wala tree nahi jab max chhota ho. Pehle har
+    /// digest 2500 tak collect karta tha chahe max 50 ho.</summary>
+    public static int CollectLimit(int maxElements) =>
+        Math.Clamp(maxElements * 4, 100, 2500);
+
     /// <summary>Point ke neeche sab se specific (chhota) element
     /// jo point ko cover kare — coordinate click se pehle confirm
     /// ke click asal mein kis par parega.</summary>
@@ -237,6 +250,119 @@ public static class UiMatching
             .OrderBy(el => (long)el.Width * el.Height)
             .ThenByDescending(el => el.Depth)
             .FirstOrDefault();
+
+    /// <summary>Do element ek hi hain? Khali naam/id kabhi
+    /// pehchan nahi banta — do alag khali-naam element "same"
+    /// maan kar andha click nahi hoga.</summary>
+    public static bool SameElement(
+        UiElementInfo? a, UiElementInfo? b)
+    {
+        if (a is null || b is null) return false;
+        if (a.AutomationId.Length > 0 &&
+            string.Equals(a.AutomationId, b.AutomationId,
+                StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (a.Name.Length > 0 &&
+            string.Equals(a.Name, b.Name,
+                StringComparison.OrdinalIgnoreCase))
+            return true;
+        // Naam dono khali hon to bounds+type hi pehchan hai;
+        // naam mukhtalif ho to bounds milne par bhi same nahi.
+        return a.Name.Length == 0 && b.Name.Length == 0 &&
+            a.Width > 0 && a.Height > 0 &&
+            Math.Abs(a.X - b.X) <= 2 &&
+            Math.Abs(a.Y - b.Y) <= 2 &&
+            Math.Abs(a.Width - b.Width) <= 2 &&
+            Math.Abs(a.Height - b.Height) <= 2 &&
+            string.Equals(a.ControlType, b.ControlType,
+                StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Keyboard focus asal target par hai? Wahi
+    /// element, ya target ke andar wala inner editor (bounds
+    /// target ke andar). Focus mismatch ho to Ctrl+A/Delete
+    /// kabhi nahi — woh doosri field/document saaf kar dega.</summary>
+    public static bool FocusMatches(
+        UiElementInfo target, UiElementInfo? focused)
+    {
+        if (focused is null || focused.IsPassword) return false;
+        if (target.AutomationId.Length > 0 &&
+            string.Equals(target.AutomationId,
+                focused.AutomationId,
+                StringComparison.OrdinalIgnoreCase))
+            return true;
+        bool sameBounds =
+            Math.Abs(target.X - focused.X) <= 2 &&
+            Math.Abs(target.Y - focused.Y) <= 2 &&
+            Math.Abs(target.Width - focused.Width) <= 2 &&
+            Math.Abs(target.Height - focused.Height) <= 2;
+        if (sameBounds && target.Name.Length > 0 &&
+            string.Equals(target.Name, focused.Name,
+                StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(target.ControlType,
+                focused.ControlType,
+                StringComparison.OrdinalIgnoreCase))
+            return true;
+        // Inner editor: focused bounds target ke andar aur
+        // target ka khasa hissa (bara container ho to andar
+        // ki koi doosri field match nahi banegi).
+        return target.Width > 0 && target.Height > 0 &&
+            focused.Width > 0 && focused.Height > 0 &&
+            (long)focused.Width * focused.Height * 4 >=
+                (long)target.Width * target.Height &&
+            focused.X >= target.X - 2 &&
+            focused.Y >= target.Y - 2 &&
+            focused.X + focused.Width <=
+                target.X + target.Width + 2 &&
+            focused.Y + focused.Height <=
+                target.Y + target.Height + 2;
+    }
+}
+
+/// <summary>Element click ka fallback faisla (pure, testable).
+/// Center physical click sirf tab jab point ke neeche wahi
+/// element confirm ho — under null/mismatch par andha click
+/// kabhi nahi. Focus+Enter sirf left single click ka fallback
+/// hai; right/double click Enter se kabhi nahi hoga (Enter
+/// khol dega, context menu/double-click nahi banega) — woh
+/// saaf refuse hoga.</summary>
+public enum ClickFallback { CenterClick, KeyboardEnter, Refuse }
+
+public static class UiClickPlan
+{
+    public static (ClickFallback Action, string Reason) Decide(
+        string button, int count, UiElementInfo info,
+        UiElementInfo? under)
+    {
+        bool leftSingle =
+            string.Equals(button, "left",
+                StringComparison.OrdinalIgnoreCase) && count == 1;
+        if (info.Width > 0 && info.Height > 0 && !info.Offscreen)
+        {
+            if (UiMatching.SameElement(info, under))
+                return (ClickFallback.CenterClick,
+                    "point ke neeche wahi element confirm hai");
+            if (leftSingle)
+                return (ClickFallback.KeyboardEnter,
+                    under is null
+                        ? "point ke neeche element confirm nahi " +
+                          "hua — andha center click nahi, " +
+                          "focus+Enter"
+                        : "point ke neeche doosra element hai — " +
+                          "andha center click nahi, focus+Enter");
+            return (ClickFallback.Refuse,
+                under is null
+                    ? "point ke neeche element confirm nahi hua"
+                    : $"point ke neeche \"{under.Name}\" " +
+                      $"({under.ControlType}) hai, " +
+                      $"\"{info.Name}\" nahi");
+        }
+        if (leftSingle)
+            return (ClickFallback.KeyboardEnter,
+                "element screen par nazar nahi — focus+Enter");
+        return (ClickFallback.Refuse,
+            "element screen par nazar nahi hai");
+    }
 }
 
 /// <summary>Coordinate mapping: screenshot (logical/image) point
@@ -257,6 +383,33 @@ public static class CoordinateMap
             imageY * (double)physicalHeight / imageHeight);
         return (Math.Clamp(x, 0, Math.Max(0, physicalWidth - 1)),
                 Math.Clamp(y, 0, Math.Max(0, physicalHeight - 1)));
+    }
+
+    /// <summary>Screenshot image point -> physical point,
+    /// region ke saath: physical = origin + image point *
+    /// (region size / image size). Full screenshot par region
+    /// = poori screen, origin 0,0. Region screenshot par yahi
+    /// hisaab sahi hai; sirf screen size se hisaab region par
+    /// ghalat jagah click karega. Dims ghalat hon to caller
+    /// pehle validate kare — yahan andaza nahi, point waisa
+    /// hi wapas nahi jayega balkay region origin par rukega
+    /// sirf jab image dims hi na hon (caller refuse karega).</summary>
+    public static (int X, int Y) ImageRegionToPhysical(
+        int imageX, int imageY, int imageWidth, int imageHeight,
+        int originX, int originY,
+        int regionWidth, int regionHeight)
+    {
+        if (imageWidth <= 0 || imageHeight <= 0 ||
+            regionWidth <= 0 || regionHeight <= 0)
+            return (originX, originY);
+        int x = originX + (int)Math.Round(
+            imageX * (double)regionWidth / imageWidth);
+        int y = originY + (int)Math.Round(
+            imageY * (double)regionHeight / imageHeight);
+        return (Math.Clamp(x, originX,
+                    originX + regionWidth - 1),
+                Math.Clamp(y, originY,
+                    originY + regionHeight - 1));
     }
 
     public static (int X, int Y) LogicalToPhysical(
@@ -303,5 +456,71 @@ public static class TypingVerify
             return "pehla harf gir gaya tha";
         return $"readback mukhtalif hai (lambai {readback.Length}, " +
                $"chahiye {expected.Length})";
+    }
+}
+
+/// <summary>Typing ka mehfooz hisaab (pure, testable).
+/// Append mein purani (before) value hamesha mehfooz: round 2
+/// repair bhi before+text hi likhega, sirf naya text nahi —
+/// warna Ctrl+A purana text mita dega. Before maloom hi na ho
+/// (value pattern nahi / kata hua 200-char digest value) to
+/// expected/repair maloom nahi: null, aur caller Ctrl+A wala
+/// repair bilkul nahi karega.</summary>
+public static class TypingPlan
+{
+    /// <summary>Field ki aakhri value jo honi chahiye.
+    /// Clear par sirf naya text; append par before+text;
+    /// before maloom na ho to null (andaza nahi).</summary>
+    public static string? Expected(
+        bool clearFirst, string? beforeFull, string text) =>
+        clearFirst ? text
+        : beforeFull is null ? null
+        : beforeFull + text;
+
+    /// <summary>Ctrl+A+Delete ke baad jo likhna hai taake
+    /// before mehfooz rahe. Null = repair mehfooz nahi,
+    /// Ctrl+A bilkul mat karo: before maloom nahi, ya before
+    /// mein newline/tab hai (keyboard se dobara likhne par
+    /// Enter/Tab dab jayega, form submit/focus badal sakta
+    /// hai — purana text waisa hi chhodna behtar hai).</summary>
+    public static string? RepairText(
+        bool clearFirst, string? beforeFull, string text)
+    {
+        if (clearFirst) return text;
+        if (beforeFull is null) return null;
+        if (beforeFull.IndexOfAny(new[] { '\r', '\n', '\t' }) >= 0)
+            return null;
+        return beforeFull + text;
+    }
+}
+
+/// <summary>Readback poll: sust app/web field value dair se
+/// update karta hai; ek hi foran readback par mismatch maan
+/// kar Ctrl+A repair chalana ghalat hai. Exact milte hi ruk
+/// jao, warna hadd tak thori thori dair se dobara parho.</summary>
+public static class ReadbackPoll
+{
+    public static async Task<(string? Last, bool Exact, int Reads)>
+        UntilExactAsync(Func<Task<string?>> read, string expected,
+            int timeoutMs, int intervalMs, CancellationToken ct,
+            Func<int, Task>? delay = null)
+    {
+        delay ??= ms => Task.Delay(ms, ct);
+        string? last = null;
+        int reads = 0;
+        int waited = 0;
+        while (true)
+        {
+            last = await read().ConfigureAwait(false);
+            reads++;
+            if (TypingVerify.Exact(last, expected))
+                return (last, true, reads);
+            if (waited >= timeoutMs)
+                return (last, false, reads);
+            int step = Math.Min(
+                Math.Max(1, intervalMs), timeoutMs - waited);
+            await delay(step).ConfigureAwait(false);
+            waited += step;
+        }
     }
 }

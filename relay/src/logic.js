@@ -16,7 +16,8 @@
 // email-OTP system is REMOVED: the user now logs in with Gmail + password
 // inside the PC app only — the password never reaches chat, the controller
 // or this relay. The device only reports
-// {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt} over its
+// {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt,
+// freshUntil} over its
 // authenticated socket; the relay stores that snapshot on the device
 // record and shows it to the controller. A login_status carrying a
 // password/OTP/secret field is rejected outright and never stored. Old
@@ -288,7 +289,8 @@ export class RelayCore {
     this.pending = {}; // deviceId -> { commandId -> {commandId, envelope, createdAt} }
     this.results = {}; // deviceId -> { commandId -> {commandId, envelope, completedAt} }
     // App login snapshot lives on each device record as
-    // device.login = {loggedIn, fresh, maskedEmail, expiresAt} — reported
+    // device.login = {loggedIn, fresh, maskedEmail, expiresAt,
+    // freshUntil} — reported
     // by the device only; never a password/OTP (rejected, see below).
 
     // Live-only state (never serialized).
@@ -521,7 +523,8 @@ export class RelayCore {
    * Unknown device and wrong token are both rejected; comparison is
    * constant-time over hashes.
    */
-  authDevice({ deviceId, deviceToken } = {}, socket, rateKey) {
+  authDevice({ deviceId, deviceToken, appVersion, deviceName } = {},
+      socket, rateKey) {
     if (rateKey) this.#rateCheck(`auth:${rateKey}`, this.limits.authAttemptsPerMinute, 'auth attempts');
     this.#validateDeviceId(deviceId);
     const device = this.devices[deviceId];
@@ -532,8 +535,30 @@ export class RelayCore {
       throw new RelayError(401, 'bad_device_token', 'Device token does not match. Pair again.');
     }
     device.lastSeenAt = this.now();
+    // v0.14.0 jad fix: appVersion pehle sirf claim (pairing) par
+    // likha jata tha, is liye devices list hamesha pairing wali
+    // purani version (masalan 0.1.0) dikhati thi jabke asal app
+    // status mein nayi version (0.13.2) batati thi. Har auth
+    // (har reconnect/update ke baad pehla message) par asal
+    // appVersion + deviceName taaza karo; khali/ghalat value
+    // purani ko nahi urayegi. changed=true par worker persist
+    // karega, warna auth persist skip wala purana usool rahega.
+    let changed = false;
+    const nextVersion = cleanShortString(appVersion, 50, null);
+    if (nextVersion && nextVersion !== device.appVersion) {
+      device.appVersion = nextVersion;
+      changed = true;
+    }
+    const nextName = cleanShortString(deviceName, 100, null);
+    if (nextName && nextName !== device.deviceName) {
+      device.deviceName = nextName;
+      changed = true;
+    }
     if (socket) this.attachSocket(deviceId, socket);
-    return { deviceId, deviceName: device.deviceName };
+    return {
+      deviceId, deviceName: device.deviceName,
+      appVersion: device.appVersion ?? null, changed,
+    };
   }
 
   listDevices() {
@@ -909,7 +934,8 @@ export class RelayCore {
 
   // -- app login status -----------------------------------------------------
   // Gmail + password login happens ONLY inside the PC app. The device
-  // reports a snapshot {loggedIn, fresh, maskedEmail, expiresAt}; the
+  // reports a snapshot {loggedIn, fresh, maskedEmail, expiresAt,
+  // freshUntil}; the
   // relay stores it on the device record and shows it to the controller.
   // There is no route/message that can log in, log out, or carry a
   // password/OTP — a secret field in login_status is rejected, not stored.
@@ -926,20 +952,34 @@ export class RelayCore {
   #loginSnapshot(device) {
     const login = isPlainObject(device?.login) ? device.login : null;
     if (!login) {
-      return { loggedIn: false, fresh: false, maskedEmail: '', expiresAt: null };
+      return {
+        loggedIn: false, fresh: false, maskedEmail: '',
+        expiresAt: null, freshUntil: null,
+      };
     }
     const expiresAt = typeof login.expiresAt === 'string' ? login.expiresAt : null;
+    const freshUntil =
+      typeof login.freshUntil === 'string' ? login.freshUntil : null;
     const expired = expiresAt !== null && this.now() >= Date.parse(expiresAt);
+    // Fresh (sensitive 30 minute) ki expiry session expiry se
+    // ALAG hai: pehle fresh session ke 15 ghante tak true dikhta
+    // raha, jo jhoot tha. freshUntil na ho (purani app) to fresh
+    // maloom nahi — jhoot ki jagah false (fail closed); agent
+    // khud fresh gate enforce karta hai, yah sirf report hai.
+    const freshAlive = freshUntil !== null &&
+      this.now() < Date.parse(freshUntil);
     return {
       loggedIn: login.loggedIn === true && !expired,
-      fresh: login.loggedIn === true && login.fresh === true && !expired,
+      fresh: login.loggedIn === true && login.fresh === true &&
+        !expired && freshAlive,
       maskedEmail: RelayCore.maskEmail(login.maskedEmail),
       expiresAt,
+      freshUntil,
     };
   }
 
   /**
-   * Device-only: record the app login snapshot. Only the four contract
+   * Device-only: record the app login snapshot. Only the five contract
    * fields are kept; any password/OTP/secret-looking field (top level or
    * nested) rejects the whole message and leaves the old snapshot intact.
    */
@@ -971,17 +1011,21 @@ export class RelayCore {
     if (msg.maskedEmail !== undefined && typeof msg.maskedEmail !== 'string') {
       throw new RelayError(400, 'invalid_login_status', 'login_status.maskedEmail must be a string.');
     }
-    let expiresAt = null;
-    if (msg.expiresAt !== undefined && msg.expiresAt !== null) {
-      const ms = typeof msg.expiresAt === 'number'
-        ? msg.expiresAt
-        : (typeof msg.expiresAt === 'string' ? Date.parse(msg.expiresAt) : NaN);
+    const parseTimeField = (value, field) => {
+      if (value === undefined || value === null) return null;
+      const ms = typeof value === 'number'
+        ? value
+        : (typeof value === 'string' ? Date.parse(value) : NaN);
       if (!Number.isFinite(ms)) {
         throw new RelayError(400, 'invalid_login_status',
-          'login_status.expiresAt must be an ISO time, epoch ms, or null.');
+          `login_status.${field} must be an ISO time, epoch ms, or null.`);
       }
-      expiresAt = new Date(ms).toISOString();
-    }
+      return new Date(ms).toISOString();
+    };
+    const expiresAt = parseTimeField(msg.expiresAt, 'expiresAt');
+    // Fresh ki alag expiry (sliding renewal par expiresAt barhta
+    // hai, freshUntil nahi barhta).
+    const freshUntil = parseTimeField(msg.freshUntil, 'freshUntil');
     const next = {
       loggedIn: msg.loggedIn,
       fresh: msg.loggedIn && msg.fresh === true,
@@ -990,6 +1034,7 @@ export class RelayCore {
       maskedEmail: RelayCore.maskEmail(
         typeof msg.maskedEmail === 'string' ? msg.maskedEmail.trim().toLowerCase() : ''),
       expiresAt,
+      freshUntil: msg.loggedIn ? freshUntil : null,
     };
     // Persist sirf material change par: wahi snapshot dobara
     // aye (har reconnect/swap par ata hai) to changed=false,
@@ -999,7 +1044,8 @@ export class RelayCore {
       prev.loggedIn !== next.loggedIn ||
       prev.fresh !== next.fresh ||
       prev.maskedEmail !== next.maskedEmail ||
-      prev.expiresAt !== next.expiresAt;
+      prev.expiresAt !== next.expiresAt ||
+      (prev.freshUntil ?? null) !== next.freshUntil;
     device.login = next;
     return { login: this.#loginSnapshot(device), changed };
   }

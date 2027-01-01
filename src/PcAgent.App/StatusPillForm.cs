@@ -182,13 +182,16 @@ internal sealed class StatusPillForm : Form
                 _signature = signature;
                 return;
             }
-            if (!Visible) Show();
-            if (changed || forcePlace)
+            // Pehle jagah/size tayyar, phir Show — warna patti
+            // ek jhalak purani/default jagah (0,0) par nazar
+            // ati thi, phir uchhal kar sahi jagah jati thi.
+            if (changed || forcePlace || !Visible)
             {
                 _signature = signature;
                 PlacePill(forcePlace);
                 Invalidate();
             }
+            if (!Visible) Show();
             if (Visible && !TopMost) TopMost = true;
         }
         catch { /* patti ki wajah se app na rukay */ }
@@ -293,14 +296,24 @@ internal sealed class StatusPillForm : Form
 
     private void ApplyRegion()
     {
+        // Purana Region har dafa dispose: OnResize/PlacePill
+        // se yah bar bar chalta hai, dispose na ho to GDI
+        // handle leak hota rehta tha.
+        Region? old = null;
         try
         {
             using var path = Theme.Rounded(
                 new Rectangle(0, 0, Width, Height),
                 Math.Max(10, Height / 2));
+            old = Region;
             Region = new Region(path);
         }
-        catch { Region = null; }
+        catch
+        {
+            old ??= Region;
+            Region = null;
+        }
+        finally { old?.Dispose(); }
     }
 
     private void OnMouseDown(object? sender, MouseEventArgs e)
@@ -437,7 +450,9 @@ internal sealed class StatusPillForm : Form
         using (var clip = Theme.Rounded(rect,
                    Math.Max(10, Height / 2)))
         {
-            var oldClip = g.Clip;
+            // g.Clip getter clone deta hai — wapas lagane ke
+            // baad dispose, warna har paint par Region leak.
+            using var oldClip = g.Clip;
             g.SetClip(clip);
             g.FillRectangle(grad, 0, 0, Px(6), Height);
             g.Clip = oldClip;

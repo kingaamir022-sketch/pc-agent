@@ -74,6 +74,7 @@ public sealed class MainForm : Form
     // v0.13.0 CPU/GPU/Auto pasand card.
     private readonly WrapLabel _gpuNoteLabel = new("", 11f);
     private RoundedButton? _gpuModeCpu, _gpuModeGpu, _gpuModeAuto;
+    private RoundedButton? _capcutGpuBtn;
     private readonly TextBox _relayUrlBox = new();
     private readonly Panel _updateBanner = new();
     private readonly WrapLabel _updateLabel = new("", 11.5f, bold: true);
@@ -5686,8 +5687,9 @@ public sealed class MainForm : Form
         // v0.13.0 CPU/GPU/Auto (Aamir: GPU ho to option mile,
         // GPU par working fast, warna CPU normal).
         var compute = Card(stack, "CPU / GPU — speed pasand",
-            "Video/editing GPU par tez, chhote kaam CPU par. " +
-            "Auto naap/kaam dekh kar khud chunta hai",
+            "Video/editing GPU ko, chhote kaam CPU ko. Auto " +
+            "kaam ki qisam dekh kar chunta hai — bench naap " +
+            "abhi nahi hota, speed ka dawa nahi",
             "gpu", Theme.SuccessBg);
         _gpuModeCpu = Primary("CPU", variant: "secondary",
             icon: "cpu");
@@ -5710,11 +5712,26 @@ public sealed class MainForm : Form
         Row(compute, ButtonRow(_gpuModeCpu, _gpuModeAuto));
         Row(compute, _gpuModeGpu);
         Row(compute, _gpuNoteLabel);
-        var capcutBtn = Primary(
+        _capcutGpuBtn = Primary(
             "CapCut ko GPU do (high performance)",
             variant: "secondary", icon: "gpu");
-        capcutBtn.Click += async (_, _) =>
+        // GPU check honay tak band — bina GPU ke preference
+        // lagana bekaar/jhoota dawa tha.
+        _capcutGpuBtn.Enabled = false;
+        _capcutGpuBtn.Click += async (_, _) =>
         {
+            var devices = await _host.Os.GpuDevicesAsync(
+                CancellationToken.None);
+            if (GpuCompute.Best(devices) is null)
+            {
+                MessageBox.Show(this,
+                    "Is PC par asal GPU nahi mila (Basic/Remote " +
+                    "adapter GPU nahi gina jata) — CapCut CPU " +
+                    "par normal chalega, preference nahi lagi.",
+                    "PC Agent — CapCut GPU");
+                await RefreshGpuCardAsync();
+                return;
+            }
             var (ok, detail) = await _host.Os
                 .ResolveAppExeAsync("CapCut",
                     CancellationToken.None) is { } exe
@@ -5726,9 +5743,10 @@ public sealed class MainForm : Form
                 string.Join("\n", GpuCompute.CapCutGuide),
                 "PC Agent — CapCut GPU");
         };
-        Row(compute, SettingRow("CapCut editing tez karo",
-            "Windows ko kaho CapCut dedicated GPU par chalaye; " +
-            "CapCut dobara kholne par lagega", capcutBtn, 300));
+        Row(compute, SettingRow("CapCut editing GPU par",
+            "Windows ko kaho CapCut GPU par chalaye; CapCut " +
+            "dobara kholne par lagega. GPU na ho to button " +
+            "band rahega", _capcutGpuBtn, 300));
         _ = RefreshGpuCardAsync();
 
         var editing = Card(stack, "Editing Mode",
@@ -5855,6 +5873,8 @@ public sealed class MainForm : Form
                 _gpuModeGpu.Enabled = enabled;
                 _gpuModeGpu.Text = text;
             }
+            if (_capcutGpuBtn is not null)
+                _capcutGpuBtn.Enabled = enabled;
             var mode = GpuCompute.NormalizeMode(
                 _host.Settings.ComputeMode);
             _gpuNoteLabel.Text =
@@ -5871,6 +5891,20 @@ public sealed class MainForm : Form
                         ? "success" : "secondary";
                     btn.Invalidate();
                 }
+            // Refresh layout: lamba GPU naam/note anay ke baad
+            // height dobara naapo aur parent layout chalao —
+            // warna purani height par text kata rehta tha.
+            if (_gpuModeGpu is not null &&
+                _gpuModeGpu.Width > 60)
+                _gpuModeGpu.Height = Math.Max(58,
+                    _gpuModeGpu.GetPreferredSize(
+                        new Size(_gpuModeGpu.Width, 0)).Height);
+            if (_gpuNoteLabel.Width > 60)
+                _gpuNoteLabel.FitWidth(_gpuNoteLabel.Width);
+            _gpuModeGpu?.Parent?.PerformLayout();
+            _gpuNoteLabel.Parent?.PerformLayout();
+            _gpuModeGpu?.Invalidate();
+            _gpuNoteLabel.Invalidate();
         }
         catch
         {
@@ -5878,24 +5912,49 @@ public sealed class MainForm : Form
                 "GPU maloom nahi ho saka — CPU normal chalega.";
             if (_gpuModeGpu is not null)
                 _gpuModeGpu.Enabled = false;
+            if (_capcutGpuBtn is not null)
+                _capcutGpuBtn.Enabled = false;
+            _gpuNoteLabel.Parent?.PerformLayout();
         }
     }
 
     private async Task SetComputeModeAsync(string mode)
     {
-        _host.Settings.ComputeMode =
-            GpuCompute.NormalizeMode(mode);
+        mode = GpuCompute.NormalizeMode(mode);
+        _host.Settings.ComputeMode = mode;
         _host.SaveSettings();
         string extra = "";
-        if (mode != GpuCompute.ModeCpu &&
-            _host.Settings.CapCutGpuHighPerf &&
-            await _host.Os.ResolveAppExeAsync("CapCut",
-                CancellationToken.None) is { } exe)
+        if (mode == GpuCompute.ModeCpu)
         {
-            var (_, detail) = await _host.Os
-                .SetGraphicsPreferenceAsync(exe,
-                    GpuCompute.ModeGpu, CancellationToken.None);
-            extra = "\n" + detail;
+            // CPU chuna to CapCut preference wapas Auto —
+            // warna CapCut GPU par atka rehta tha.
+            if (await _host.Os.ResolveAppExeAsync("CapCut",
+                    CancellationToken.None) is { } exe)
+            {
+                var (_, detail) = await _host.Os
+                    .SetGraphicsPreferenceAsync(exe,
+                        GpuCompute.ModeAuto,
+                        CancellationToken.None);
+                extra = "\n" + detail;
+            }
+        }
+        else if (_host.Settings.CapCutGpuHighPerf)
+        {
+            var devices = await _host.Os.GpuDevicesAsync(
+                CancellationToken.None);
+            if (GpuCompute.Best(devices) is null)
+                extra = "\nGPU nahi mila — CapCut CPU par " +
+                    "normal chalega, preference nahi lagi.";
+            else if (await _host.Os.ResolveAppExeAsync(
+                    "CapCut", CancellationToken.None)
+                is { } exe)
+            {
+                var (_, detail) = await _host.Os
+                    .SetGraphicsPreferenceAsync(exe,
+                        GpuCompute.ModeGpu,
+                        CancellationToken.None);
+                extra = "\n" + detail;
+            }
         }
         await RefreshGpuCardAsync();
         MessageBox.Show(this,
@@ -5957,6 +6016,23 @@ public sealed class MainForm : Form
 
     private void EmergencyStop()
     {
+        if (_host.Stop.IsStopped) return;
+        // Ghalti click par foran sab band na ho: pehle tasdeeq.
+        // Default jawab "Nahi" hai taake ghalti se Enter dabne
+        // par bhi STOP na lage. Tray/hotkey/rail/sidebar sab
+        // yahin se guzarte hain, is liye tasdeeq har jagah hai.
+        // Owner form tray mein chhupa ho sakta hai, is liye
+        // dialog baghair owner ke (hamesha nazar aye).
+        var jawab = MessageBox.Show(
+            "STOP karne se sab remote commands band ho jayenge, " +
+            "login band ho jayega aur chal raha kaam ruk jayega.\n\n" +
+            "Dobara ON sirf is PC par app se hoga.\n\n" +
+            "Kya aap waqai STOP karna chahte hain?",
+            "PC Agent — STOP ki tasdeeq",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+        if (jawab != DialogResult.Yes) return;
         _host.Stop.Stop();
         _tray?.ShowBalloonTip(5000, "PC Agent STOP",
             "Sab remote commands band hain. Dobara ON sirf is PC se hoga.",

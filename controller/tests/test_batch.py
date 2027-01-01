@@ -32,6 +32,20 @@ class TestGuiBatchHelpers(unittest.TestCase):
         # Screenshot default fast.
         self.assertTrue(params["actions"][-1]["fast"])
 
+    def test_gui_click_image(self):
+        # Screenshot result se image/region dims jate hain,
+        # physical hisaab agent app karti hai.
+        shot = {"width": 400, "height": 300,
+                "regionWidth": 800, "regionHeight": 600,
+                "originX": 100, "originY": 200}
+        action = pc_agent.gui_click_image(100, 50, shot)
+        self.assertEqual(
+            {"action": "click", "imageX": 100, "imageY": 50,
+             "imageWidth": 400, "imageHeight": 300,
+             "regionWidth": 800, "regionHeight": 600,
+             "originX": 100, "originY": 200,
+             "button": "left", "count": 1}, action)
+
     def test_region_screenshot(self):
         action = pc_agent.gui_screenshot(x=10, y=20, width=400,
                                          height=300)

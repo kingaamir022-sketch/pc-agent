@@ -15,7 +15,8 @@
 //
 // Login (v0.3.0): Gmail + password login happens ONLY inside the PC app;
 // the password never reaches chat/controller/relay. The device reports
-// {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt} and the
+// {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt,
+// freshUntil} and the
 // controller reads it via GET /devices/:id/login-status (and in
 // GET /devices). The old email-OTP system is removed — EMAIL_* secrets
 // are no longer used and can be deleted; old OTP routes answer
@@ -218,7 +219,8 @@ export class RelayDO {
     }
 
     // GET /devices/:id/login-status — app login snapshot the device
-    // reported ({loggedIn, fresh, maskedEmail, expiresAt}); read-only.
+    // reported ({loggedIn, fresh, maskedEmail, expiresAt, freshUntil});
+  // read-only.
     // Login/logout themselves happen only inside the PC app.
     m = /^\/devices\/([^/]+)\/login-status$/.exec(path);
     if (m && method === 'GET') {
@@ -307,12 +309,20 @@ export class RelayDO {
             deviceId = authed.deviceId;
             authenticated = true;
             clearTimeout(authTimer);
-            server.send(JSON.stringify({ type: 'auth_ok', deviceId: authed.deviceId }));
+            server.send(JSON.stringify({
+              type: 'auth_ok', deviceId: authed.deviceId,
+              appVersion: authed.appVersion,
+            }));
             // v0.11.1: auth par persist SKIP. Sirf lastSeenAt
             // badla tha, aur login_status is ke foran baad ata
             // hai — material change ho to woh persist karega.
             // Har reconnect/swap par DO storage likhna pong/
             // auth ko sust karta tha (flap ki ek wajah).
+            // v0.14.0: appVersion/deviceName asal mein badla ho
+            // (update ke baad pehla auth) to yahi material
+            // change hai — persist karo warna devices list
+            // restart par phir purani version dikhayegi.
+            if (authed.changed) await this.persist();
           } else {
             throw new RelayError(400, 'auth_required', 'First message must be {type:"auth"} or {type:"claim"}.');
           }

@@ -44,7 +44,8 @@ class FakeAgent:
         # App login snapshot the device would report (password stays in app).
         self.login = {"loggedIn": True, "fresh": True,
                       "maskedEmail": "aa***@example.com",
-                      "expiresAt": "2099-01-01T00:00:00Z"}
+                      "expiresAt": "2099-01-01T00:00:00Z",
+                      "freshUntil": "2099-01-01T00:30:00Z"}
 
     def accept_pairing_payload(self, code, payload):
         opened = crypto.decrypt_pairing_payload(code, payload)
@@ -411,6 +412,9 @@ class TestVoiceAndLoginCli(TestRelayFlow):
         printed = json.loads(output)
         self.assertTrue(printed["login"]["loggedIn"])
         self.assertEqual(printed["login"]["maskedEmail"], "aa***@example.com")
+        # Fresh expiry session expiry se alag aage jati hai.
+        self.assertEqual(printed["login"]["freshUntil"],
+                         "2099-01-01T00:30:00Z")
 
         # Device reports logged out: chat and voice work both refused
         # pre-send with Roman Urdu guidance; status.ping still allowed.

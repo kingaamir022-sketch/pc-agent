@@ -33,7 +33,8 @@ public sealed class AgentSettings
     /// <summary>"ask" (default) or "normal". Neither skips sensitive approval.</summary>
     [JsonPropertyName("permissionMode")] public string PermissionMode { get; set; } = "ask";
     /// <summary>v0.13.0 CPU/GPU pasand (Aamir order): "auto"
-    /// (default, naap/kaam dekh kar), "gpu" ya "cpu". Sirf app
+    /// (default, kaam ki qisam dekh kar — bench naap abhi
+    /// hota hi nahi), "gpu" ya "cpu". Sirf app
     /// ke Settings se badalta hai; GPU na ho to CPU normal,
     /// crash kabhi nahi.</summary>
     [JsonPropertyName("computeMode")] public string ComputeMode { get; set; } = "auto";
@@ -42,8 +43,10 @@ public sealed class AgentSettings
     /// hai). Default ON taake GPU chunty hi CapCut tez ho.</summary>
     [JsonPropertyName("capcutGpuHighPerf")]
     public bool CapCutGpuHighPerf { get; set; } = true;
-    /// <summary>Aakhri naap (ms), Auto faislay ke liye. 0 =
-    /// naap nahi hua, andaza nahi lagta.</summary>
+    /// <summary>Purane bench fields, sirf settings file ki
+    /// compatibility ke liye. Bench naap kabhi chalaya hi
+    /// nahi gaya, is liye yeh values faislay mein istemal
+    /// NAHI hotin — bhari hui value bhi naap ka saboot nahi.</summary>
     [JsonPropertyName("gpuBenchCpuMs")] public double GpuBenchCpuMs { get; set; }
     [JsonPropertyName("gpuBenchGpuMs")] public double GpuBenchGpuMs { get; set; }
     /// <summary>Permission center (v0.5.0): category id -> ON/OFF.
@@ -409,23 +412,47 @@ public sealed class AgentSettings
         return new AgentSettings();
     }
 
+    // Ek hi process mein kai thread (UI, relay, health loop) ek
+    // saath Save kar sakte hain: lock ke baghair Normalize/serialize
+    // takrata tha aur sab ek hi ".tmp" file par likhte thay — ek
+    // ki tmp doosra move kar deta, save fail ya aadhi file reh
+    // jati thi. Lock saari saves ko tartib deta hai, aur har save
+    // ki apni unique tmp file hoti hai (doosre process/instance se
+    // bhi takrao nahi).
+    private static readonly object SaveLock = new();
+
     /// <summary>Save kabhi throw nahi karta (v0.5.3): disk/permission
     /// masla app khulne se na rokay. True = save ho gaya.</summary>
     public bool Save(string path)
     {
-        try
+        lock (SaveLock)
         {
-            Normalize();
-            var dir = Path.GetDirectoryName(Path.GetFullPath(path));
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp,
-                JsonSerializer.Serialize(this, JsonUtil.Options));
-            File.Move(tmp, path, overwrite: true);
-            return true;
+            string? tmp = null;
+            try
+            {
+                Normalize();
+                var full = Path.GetFullPath(path);
+                var dir = Path.GetDirectoryName(full);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                tmp = full + "." +
+                    Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllText(tmp,
+                    JsonSerializer.Serialize(this, JsonUtil.Options));
+                File.Move(tmp, full, overwrite: true);
+                tmp = null; // move ho gayi, saaf karne ko kuch nahi
+                return true;
+            }
+            catch
+            {
+                // Fail par apni tmp file peeche na chhodo.
+                if (tmp is not null)
+                {
+                    try { File.Delete(tmp); } catch { }
+                }
+                return false;
+            }
         }
-        catch { return false; }
     }
 }
 

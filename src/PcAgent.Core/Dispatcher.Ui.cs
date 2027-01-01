@@ -24,9 +24,13 @@ public sealed partial class CommandDispatcher
     private async Task<UiDigest> CachedDigestAsync(
         int max, CancellationToken ct)
     {
-        if (_digestCache.TryGet(DateTimeOffset.UtcNow,
-                out var cached) &&
-            cached.Elements.Count >= Math.Min(max, 50))
+        // Hit shart: cache wala digest is max ko poora karta
+        // ho (truncated na ho, ya count >= max). Purani shart
+        // (count >= min(max,50)) chhoti screen par kabhi hit
+        // nahi deti thi aur truncated chhota digest baray max
+        // par bhi wapas kar deti thi.
+        if (_digestCache.TryGetFor(max, DateTimeOffset.UtcNow,
+                out var cached))
             return cached;
         var fresh = await _opt.Os.UiDigestAsync(max, ct)
             .ConfigureAwait(false);
@@ -71,12 +75,12 @@ public sealed partial class CommandDispatcher
         var devices = await _opt.Os.GpuDevicesAsync(ct)
             .ConfigureAwait(false);
         var settings = _opt.Settings();
-        double? cpuMs = settings.GpuBenchCpuMs > 0
-            ? settings.GpuBenchCpuMs : null;
-        double? gpuMs = settings.GpuBenchGpuMs > 0
-            ? settings.GpuBenchGpuMs : null;
+        // Sach: bench naap kabhi chalaya hi nahi gaya, settings
+        // mein pari purani/manual values naap ka saboot nahi —
+        // faislay mein istemal nahi hotin, Auto kaam ki qisam
+        // dekh kar chunta hai.
         var video = GpuCompute.Decide(settings.ComputeMode,
-            devices, "video", cpuMs, gpuMs);
+            devices, "video");
         var general = GpuCompute.Decide(settings.ComputeMode,
             devices, "general");
         var (btnOn, btnText, note) = GpuCompute.UiState(devices);
@@ -102,6 +106,7 @@ public sealed partial class CommandDispatcher
                 vramBytes = d.VramBytes, vram = d.VramText,
                 driver = d.DriverVersion,
                 dedicated = d.Dedicated, encoder = d.Encoder,
+                excluded = GpuCompute.IsExcludedAdapter(d.Name),
             }).ToList(),
             deviceCount = devices.Count,
             bestDevice = video.Device?.Name ?? "Unknown",
@@ -115,16 +120,21 @@ public sealed partial class CommandDispatcher
             capcutFound = capcutExe is not null,
             capcutPreference = capcutPref,
             capcutGuide = GpuCompute.CapCutGuide,
-            benchCpuMs = cpuMs,
-            benchGpuMs = gpuMs,
+            benchCpuMs = (double?)null,
+            benchGpuMs = (double?)null,
+            benchNote = "Bench naap abhi nahi hota — Auto " +
+                "kaam ki qisam dekh kar chunta hai, speed " +
+                "ka dawa nahi.",
             durationMs = sw.ElapsedMilliseconds,
             roundtrips = 1,
         };
     }
 
     /// <summary>Local-only (OriginGate): pasand app se badli,
-    /// save, GPU/Auto par CapCut preference bhi lagao agar
-    /// user ne woh option on rakha hai.</summary>
+    /// save. GPU/Auto par CapCut preference high-performance
+    /// (option on ho to); CPU chunne par CapCut preference
+    /// wapas Auto — warna CPU chunne ke baad bhi CapCut GPU
+    /// par atka rehta tha.</summary>
     private async Task<object> ExecuteGpuSetModeAsync(
         JsonElement p, CancellationToken ct)
     {
@@ -134,11 +144,16 @@ public sealed partial class CommandDispatcher
         settings.ComputeMode = mode;
         _opt.SaveSettings?.Invoke();
         string capcutDetail = "";
-        if (mode != GpuCompute.ModeCpu &&
-            settings.CapCutGpuHighPerf)
+        if (mode == GpuCompute.ModeCpu)
         {
-            var r = await ApplyCapCutPreferenceAsync(ct)
-                .ConfigureAwait(false);
+            var r = await ApplyCapCutPreferenceAsync(
+                GpuCompute.ModeAuto, ct).ConfigureAwait(false);
+            capcutDetail = r.Detail;
+        }
+        else if (settings.CapCutGpuHighPerf)
+        {
+            var r = await ApplyCapCutPreferenceAsync(
+                GpuCompute.ModeGpu, ct).ConfigureAwait(false);
             capcutDetail = r.Detail;
         }
         var status = await ExecuteGpuStatusAsync(p, ct)
@@ -147,27 +162,34 @@ public sealed partial class CommandDispatcher
     }
 
     private async Task<(bool Ok, string Detail)>
-        ApplyCapCutPreferenceAsync(CancellationToken ct)
+        ApplyCapCutPreferenceAsync(string mode,
+            CancellationToken ct)
     {
         var exe = await _opt.Os.ResolveAppExeAsync("CapCut", ct)
             .ConfigureAwait(false);
         if (exe is null)
             return (false, "CapCut is PC par nahi mila — " +
                 "preference nahi lagi, koi nuqsan nahi.");
-        var devices = await _opt.Os.GpuDevicesAsync(ct)
-            .ConfigureAwait(false);
-        if (GpuCompute.Best(devices) is null)
-            return (false, "GPU nahi mila — CapCut CPU par " +
-                "normal chalega.");
+        // GPU preference sirf asal GPU ho tab; Auto wapas
+        // lane ke liye GPU ki shart nahi.
+        if (GpuCompute.NormalizeMode(mode) ==
+                GpuCompute.ModeGpu)
+        {
+            var devices = await _opt.Os.GpuDevicesAsync(ct)
+                .ConfigureAwait(false);
+            if (GpuCompute.Best(devices) is null)
+                return (false, "GPU nahi mila — CapCut CPU " +
+                    "par normal chalega, preference nahi lagi.");
+        }
         return await _opt.Os.SetGraphicsPreferenceAsync(
-            exe, GpuCompute.ModeGpu, ct).ConfigureAwait(false);
+            exe, mode, ct).ConfigureAwait(false);
     }
 
     private async Task<object> ExecuteGpuApplyCapCutAsync(
         CancellationToken ct)
     {
-        var (ok, detail) = await ApplyCapCutPreferenceAsync(ct)
-            .ConfigureAwait(false);
+        var (ok, detail) = await ApplyCapCutPreferenceAsync(
+            GpuCompute.ModeGpu, ct).ConfigureAwait(false);
         return new
         {
             applied = ok, detail,
@@ -417,22 +439,31 @@ public sealed partial class CommandDispatcher
         var results = new List<object>();
         var batchSw = Stopwatch.StartNew();
         long firstStepMs = -1;
-        // Screen yaad: batch se pehle ki halat, aakhir mein
-        // badli cheez report. Ghalat window ho to shuru hi nahi.
+        // Screen yaad sirf zaroorat par: pehle wala digest tab
+        // hi lo jab window guard check karna ho ya screenDiff
+        // manga gaya ho. Har batch par before+after do baray
+        // digest speed kha jate thay, aksar bina faiday ke.
+        bool wantDiff = OptBool(p, "screenDiff") ??
+            OptBool(p, "diff") ?? false;
+        var expectWindow = OptString(p, "expectWindow");
+        var expectProcess = OptString(p, "expectProcess");
         UiDigest? beforeDigest = null;
-        try
+        if (wantDiff || expectWindow is not null ||
+            expectProcess is not null)
         {
-            beforeDigest = await _opt.Os.UiDigestAsync(500, ct)
-                .ConfigureAwait(false);
-            var guard = ScreenMemory.WindowGuard(beforeDigest,
-                OptString(p, "expectWindow"),
-                OptString(p, "expectProcess"));
-            if (guard is not null)
-                throw new AgentException(
-                    ErrorCodes.NotFound, guard);
+            try
+            {
+                beforeDigest = await _opt.Os
+                    .UiDigestAsync(500, ct).ConfigureAwait(false);
+                var guard = ScreenMemory.WindowGuard(
+                    beforeDigest, expectWindow, expectProcess);
+                if (guard is not null)
+                    throw new AgentException(
+                        ErrorCodes.NotFound, guard);
+            }
+            catch (AgentException) { throw; }
+            catch { /* digest na mile to batch phir bhi chale */ }
         }
-        catch (AgentException) { throw; }
-        catch { /* digest na mile to batch phir bhi chale */ }
 
         async Task<object> Partial(int failedIndex, string code,
             string message)
@@ -649,7 +680,7 @@ public sealed partial class CommandDispatcher
             catch { }
         }
         object? screenDiff = null;
-        if (beforeDigest is not null)
+        if (wantDiff && beforeDigest is not null)
         {
             try
             {

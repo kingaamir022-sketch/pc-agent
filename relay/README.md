@@ -72,8 +72,10 @@ must be one of:
   (32 random bytes, hex) is shown once, the relay keeps only its hash, the
   agent stores it DPAPI-protected. Code entry is forgiving: any case, dash
   optional.
-- `{type:"auth", deviceId, deviceToken}` — returning device.
-  Reply `{type:"auth_ok", deviceId}`.
+- `{type:"auth", deviceId, deviceToken, appVersion, deviceName}` — returning device.
+  Reply `{type:"auth_ok", deviceId, appVersion}`. v0.14.0: auth par
+  bheja gaya appVersion/deviceName devices list mein taaza ho jata hai
+  (pairing wali purani version par atka nahi rehta); badla ho to persist.
 
 Failed first message → `{type:"error", code, message}` then the socket is
 closed (4003); each guess costs a fresh connection. After auth:

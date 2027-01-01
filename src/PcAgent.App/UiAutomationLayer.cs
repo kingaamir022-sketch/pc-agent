@@ -76,6 +76,7 @@ public sealed partial class WindowsOsLayer
         var patterns = el.GetSupportedPatterns()
             .Select(PatternName).Distinct().ToList();
         string? value = null;
+        bool valueTruncated = false;
         if (!cur.IsPassword &&
             el.TryGetCurrentPattern(ValuePattern.Pattern,
                 out var vp) && vp is ValuePattern valuePattern)
@@ -83,7 +84,11 @@ public sealed partial class WindowsOsLayer
             try
             {
                 var v = valuePattern.Current.Value ?? "";
-                value = v.Length > 200 ? v[..200] : v;
+                // Digest ke liye 200 char hadd, magar flag
+                // lazmi: kata value asal value samajh kar
+                // overwrite karna purana text mita deta tha.
+                valueTruncated = v.Length > 200;
+                value = valueTruncated ? v[..200] : v;
             }
             catch { }
         }
@@ -100,25 +105,89 @@ public sealed partial class WindowsOsLayer
             double.IsInfinity(rect.Height)
                 ? 0 : (int)Math.Round(rect.Height),
             cur.IsEnabled, cur.IsOffscreen, cur.HasKeyboardFocus,
-            cur.IsPassword, patterns, value, depth, index);
+            cur.IsPassword, patterns, value, depth, index,
+            valueTruncated);
+    }
+
+    /// <summary>CacheRequest se bhara element parho: har
+    /// property/pattern Cached se — ek bulk fetch, har
+    /// property par alag cross-process roundtrip nahi. Cache
+    /// mein na ho/stale ho to Current par fallback.</summary>
+    private static UiElementInfo ToInfoCached(
+        AutomationElement el, int depth, int index)
+    {
+        try
+        {
+            var cur = el.Cached;
+            var rect = cur.BoundingRectangle;
+            var patterns = new List<string>();
+            string? value = null;
+            void Pattern(AutomationPattern pat, string name)
+            {
+                if (el.TryGetCachedPattern(pat, out var o) &&
+                    o is not null)
+                {
+                    patterns.Add(name);
+                    if (pat == ValuePattern.Pattern &&
+                        !cur.IsPassword &&
+                        o is ValuePattern vp)
+                    {
+                        try
+                        {
+                            var v = vp.Cached.Value ?? "";
+                            value = v.Length > 200
+                                ? v[..200] : v;
+                        }
+                        catch { }
+                    }
+                }
+            }
+            Pattern(InvokePattern.Pattern, "invoke");
+            Pattern(ValuePattern.Pattern, "value");
+            Pattern(SelectionItemPattern.Pattern,
+                "selectionItem");
+            Pattern(TogglePattern.Pattern, "toggle");
+            Pattern(ExpandCollapsePattern.Pattern,
+                "expandCollapse");
+            Pattern(ScrollPattern.Pattern, "scroll");
+            Pattern(TextPattern.Pattern, "text");
+            return new UiElementInfo(
+                cur.Name ?? "",
+                cur.AutomationId ?? "",
+                cur.ControlType?.ProgrammaticName
+                    .Replace("ControlType.", "") ?? "",
+                cur.ClassName ?? "",
+                double.IsInfinity(rect.X)
+                    ? 0 : (int)Math.Round(rect.X),
+                double.IsInfinity(rect.Y)
+                    ? 0 : (int)Math.Round(rect.Y),
+                double.IsInfinity(rect.Width)
+                    ? 0 : (int)Math.Round(rect.Width),
+                double.IsInfinity(rect.Height)
+                    ? 0 : (int)Math.Round(rect.Height),
+                cur.IsEnabled, cur.IsOffscreen,
+                cur.HasKeyboardFocus, cur.IsPassword,
+                patterns, value, depth, index);
+        }
+        catch
+        {
+            return ToInfo(el, depth, index);
+        }
     }
 
     /// <summary>Foreground window ke elements ikatthe karo.
-    /// CacheRequest se ek hi round mein properties+patterns —
-    /// tez. Waqt hadd 2.5s, raw hadd 2500 elements.</summary>
+    /// CacheRequest ASAL istemal: root/child/sibling sab cache
+    /// ke saath liye jate hain aur properties/patterns Cached
+    /// se parhe jate hain — pehle cache bana kar phenk diya
+    /// jata tha aur har property Current se alag roundtrip
+    /// mein ati thi. Waqt hadd 2.5s, raw hadd maxRaw (queue
+    /// bhi hadd ke andar, result+queue kabhi maxRaw se zyada
+    /// nahi).</summary>
     private List<Collected> CollectElements(int maxRaw = 2500)
     {
+        maxRaw = Math.Clamp(maxRaw, 10, 2500);
         var result = new List<Collected>();
         var hwnd = GetForegroundWindow();
-        AutomationElement? root = null;
-        try
-        {
-            root = hwnd != IntPtr.Zero
-                ? AutomationElement.FromHandle(hwnd)
-                : AutomationElement.RootElement;
-        }
-        catch { }
-        if (root is null) return result;
 
         var cache = new CacheRequest();
         cache.Add(AutomationElement.NameProperty);
@@ -130,13 +199,30 @@ public sealed partial class WindowsOsLayer
         cache.Add(AutomationElement.IsOffscreenProperty);
         cache.Add(AutomationElement.HasKeyboardFocusProperty);
         cache.Add(AutomationElement.IsPasswordProperty);
+        cache.Add(ValuePattern.ValueProperty);
         cache.Add(InvokePattern.Pattern);
         cache.Add(ValuePattern.Pattern);
         cache.Add(SelectionItemPattern.Pattern);
         cache.Add(TogglePattern.Pattern);
         cache.Add(ExpandCollapsePattern.Pattern);
         cache.Add(ScrollPattern.Pattern);
+        cache.Add(TextPattern.Pattern);
         cache.TreeScope = TreeScope.Element;
+        // Full mode: cached element par baad mein asal action
+        // (Invoke/Value) bhi chal sakta hai.
+        cache.AutomationElementMode =
+            AutomationElementMode.Full;
+
+        AutomationElement? root = null;
+        try
+        {
+            root = (hwnd != IntPtr.Zero
+                ? AutomationElement.FromHandle(hwnd)
+                : AutomationElement.RootElement)
+                .GetUpdatedCache(cache);
+        }
+        catch { }
+        if (root is null) return result;
 
         var walker = TreeWalker.ControlViewWalker;
         var sw = Stopwatch.StartNew();
@@ -147,32 +233,23 @@ public sealed partial class WindowsOsLayer
                sw.ElapsedMilliseconds < 2500)
         {
             var (el, depth) = queue.Dequeue();
-            try
-            {
-                using (cache.Activate())
-                {
-                    var cached = AutomationElement.FromHandle(
-                        el.Current.NativeWindowHandle != 0
-                            ? new IntPtr(
-                                el.Current.NativeWindowHandle)
-                            : hwnd);
-                    _ = cached;
-                }
-            }
-            catch { }
             UiElementInfo info;
-            try { info = ToInfo(el, depth, index++); }
+            try { info = ToInfoCached(el, depth, index++); }
             catch { continue; }
             result.Add(new Collected(el, info));
             if (depth >= 14) continue;
+            // Queue hadd: result + queue maxRaw se zyada nahi,
+            // warna baray tree par hazaron element queue mein
+            // phans jate thay jo kabhi istemal hi nahi hote.
+            if (result.Count + queue.Count >= maxRaw) continue;
             try
             {
-                var child = walker.GetFirstChild(el);
-                while (child is not null)
+                var child = walker.GetFirstChild(el, cache);
+                while (child is not null &&
+                       result.Count + queue.Count < maxRaw)
                 {
                     queue.Enqueue((child, depth + 1));
-                    if (queue.Count > maxRaw * 2) break;
-                    child = walker.GetNextSibling(child);
+                    child = walker.GetNextSibling(child, cache);
                 }
             }
             catch { /* element gayab ho gaya, agla */ }
@@ -200,14 +277,17 @@ public sealed partial class WindowsOsLayer
     {
         return Task.Run(() =>
         {
-            var collected = CollectElements();
+            // Collect hadd manga gaya max ke hisaab se — max
+            // 50 ho to poora 2500 wala tree nahi parhna.
+            int collectMax = UiMatching.CollectLimit(maxElements);
+            var collected = CollectElements(collectMax);
             // Chrome pehli dafa accessibility tree dair se deta
             // hai: boht kam elements hon to pal bhar ruk kar
             // ek dafa dobara.
             if (collected.Count < 8)
             {
                 Thread.Sleep(350);
-                var again = CollectElements();
+                var again = CollectElements(collectMax);
                 if (again.Count > collected.Count)
                     collected = again;
             }
@@ -245,7 +325,7 @@ public sealed partial class WindowsOsLayer
                 if (el is not null) return ToInfo(el, 0, 0);
             }
             catch { }
-            var collected = CollectElements();
+            var collected = CollectElements(1200);
             return UiMatching.AtPoint(
                 collected.Select(c => c.Info), x, y);
         }, ct);
@@ -395,14 +475,22 @@ public sealed partial class WindowsOsLayer
                 ex.Message);
         }
         bool ok = exact is not false;
+        string detail = ok
+            ? $"\"{info.Name}\" ({info.ControlType}) " +
+              $"{strategy} se ho gaya."
+            : strategy == "focus-mismatch"
+                ? $"\"{info.Name}\" par focus confirm nahi " +
+                  "hua — kuch nahi likha, Ctrl+A bhi nahi " +
+                  "chalaya taake doosri field saaf na ho."
+            : strategy == "repair-unsafe"
+                ? $"\"{info.Name}\" mein purana text mehfooz " +
+                  "rakh kar repair nahi ho saka — Ctrl+A " +
+                  "nahi chalaya, purana text waisa hi hai."
+            : $"\"{info.Name}\" mein likha lekin " +
+              TypingVerify.Explain(readback,
+                  request.Text ?? "") + ".";
         return new UiActionResult(ok, strategy, attempts, info,
-            readback, exact,
-            ok
-                ? $"\"{info.Name}\" ({info.ControlType}) " +
-                  $"{strategy} se ho gaya."
-                : $"\"{info.Name}\" mein likha lekin " +
-                  TypingVerify.Explain(readback,
-                      request.Text ?? "") + ".");
+            readback, exact, detail);
     }
 
     /// <summary>Click tartib: Invoke -> Toggle -> Selection ->
@@ -448,80 +536,142 @@ public sealed partial class WindowsOsLayer
             }
         }
         // Physical fallback: sirf element ke asal center par,
-        // aur pehle confirm ke point ke neeche yahi element hai.
+        // aur pehle confirm ke point ke neeche yahi element
+        // hai. Under null/mismatch par andha click kabhi
+        // nahi. Enter fallback sirf left single ke liye;
+        // right/double click Enter se nahi banega — saaf
+        // refuse, ghalat action se behtar rukna hai.
+        UiElementInfo? under = null;
         if (info.Width > 0 && info.Height > 0 && !info.Offscreen)
-        {
-            attempts++;
-            var under = await UiAtPointAsync(info.CenterX,
+            under = await UiAtPointAsync(info.CenterX,
                 info.CenterY, ct).ConfigureAwait(false);
-            bool same = under is not null &&
-                (string.Equals(under.Name, info.Name,
-                    StringComparison.OrdinalIgnoreCase) ||
-                 (info.AutomationId.Length > 0 &&
-                  string.Equals(under.AutomationId,
-                      info.AutomationId,
-                      StringComparison.OrdinalIgnoreCase)));
-            if (same || under is null)
-            {
+        var (fallback, reason) = UiClickPlan.Decide(
+            request.Button, request.Count, info, under);
+        attempts++;
+        switch (fallback)
+        {
+            case ClickFallback.CenterClick:
                 await MouseClickAsync(info.CenterX, info.CenterY,
                     request.Button, request.Count, ct)
                     .ConfigureAwait(false);
                 return ("center-click", attempts);
-            }
+            case ClickFallback.KeyboardEnter:
+                try { el.SetFocus(); } catch { }
+                await KeyboardKeyAsync("enter", ct)
+                    .ConfigureAwait(false);
+                return ("keyboard-enter", attempts);
+            default:
+                throw new AgentException(ErrorCodes.NotFound,
+                    $"\"{info.Name}\" par " +
+                    $"{request.Button} click" +
+                    (request.Count == 2 ? " (double)" : "") +
+                    $" nahi kiya: {reason}. Andha click/Enter " +
+                    "fallback nahi chalaya; ui.digest se " +
+                    "element ki asal halat dekhein.");
         }
-        attempts++;
-        try { el.SetFocus(); } catch { }
-        await KeyboardKeyAsync("enter", ct).ConfigureAwait(false);
-        return ("keyboard-enter", attempts);
     }
 
     /// <summary>Typing pakki: ValuePattern pehle, warna focus
-    /// confirm + unicode SendInput + readback; pehla harf gira
-    /// ho to ek dafa saaf karke dobara, phir exact saboot.</summary>
+    /// confirm + unicode SendInput + readback poll; pehla harf
+    /// gira ho to ek dafa repair, phir exact saboot.
+    /// Mehfooz usool: before value hamesha poori (SafeValue,
+    /// 200-char kata digest value kabhi nahi — woh overwrite
+    /// karke purana text mita deta tha); append repair mein
+    /// before+text dobara likha jata hai, sirf naya text nahi;
+    /// focus mismatch par Ctrl+A/Delete/type kuch nahi.</summary>
     private async Task<(string, int, string?, bool?)>
         TypeElementAsync(AutomationElement el, UiElementInfo info,
             UiActionRequest request, CancellationToken ct)
     {
         var text = request.Text ?? "";
-        string before = info.Value ?? "";
-        string expected = request.ClearFirst
-            ? text : before + text;
+        // Poori asal value, kata hua info.Value kabhi nahi.
+        string? beforeFull = SafeValue(el);
+        string? expected = TypingPlan.Expected(
+            request.ClearFirst, beforeFull, text);
         int attempts = 0;
+        bool valuePatternTried = false;
 
-        if (el.TryGetCurrentPattern(ValuePattern.Pattern,
+        if (expected is not null &&
+            el.TryGetCurrentPattern(ValuePattern.Pattern,
                 out var vp) && vp is ValuePattern valuePattern &&
             !valuePattern.Current.IsReadOnly)
         {
             attempts++;
+            valuePatternTried = true;
             try { el.SetFocus(); } catch { }
             valuePattern.SetValue(expected);
-            await Task.Delay(80, ct).ConfigureAwait(false);
-            var readback = SafeValue(el);
-            if (TypingVerify.Exact(readback, expected))
-                return ("value", attempts, readback, true);
+            var poll = await ReadbackPoll.UntilExactAsync(
+                () => Task.FromResult(SafeValue(el)),
+                expected, timeoutMs: 1200, intervalMs: 100, ct)
+                .ConfigureAwait(false);
+            if (poll.Exact)
+                return ("value", attempts, poll.Last, true);
             // Kuch web fields SetValue ko ignore karte hain —
-            // neeche keyboard rasta azmayega.
+            // neeche keyboard rasta azmayega, magar current
+            // value dekh kar: aadha lag gaya ho to append
+            // dobara nahi, repair hoga.
         }
 
         for (int round = 0; round < 2; round++)
         {
             attempts++;
             try { el.SetFocus(); } catch { }
-            await Task.Delay(120, ct).ConfigureAwait(false);
-            // Focus confirm: focused element yahi hai?
-            var focused = await Task.Run(() =>
+            // Focus confirm poll: focused element yahi hai?
+            // Mismatch par Ctrl+A kabhi nahi, type bhi nahi —
+            // woh doosri field/document mein jayega.
+            UiElementInfo? focused = null;
+            bool focusOk = false;
+            for (int waited = 0; waited <= 600; waited += 100)
             {
-                try
+                focused = await Task.Run(() =>
                 {
-                    var f = AutomationElement.FocusedElement;
-                    return f is null ? null : ToInfo(f, 0, 0);
+                    try
+                    {
+                        var f = AutomationElement.FocusedElement;
+                        return f is null ? null : ToInfo(f, 0, 0);
+                    }
+                    catch { return null; }
+                }, ct).ConfigureAwait(false);
+                if (focused is { IsPassword: true })
+                    return ("refused", attempts, null, false);
+                if (UiMatching.FocusMatches(info, focused))
+                {
+                    focusOk = true;
+                    break;
                 }
-                catch { return null; }
-            }, ct).ConfigureAwait(false);
-            if (focused is { IsPassword: true })
-                return ("refused", attempts, null, false);
-            if (request.ClearFirst || round > 0)
+                if (waited < 600)
+                    await Task.Delay(100, ct)
+                        .ConfigureAwait(false);
+            }
+            if (!focusOk)
             {
+                if (round == 1)
+                    return ("focus-mismatch", attempts,
+                        SafeValue(el), false);
+                continue; // dobara SetFocus, kuch likha nahi
+            }
+
+            var current = SafeValue(el);
+            // Clear, repair round, ya ValuePattern aadha lag
+            // gaya (current before se badla magar expected
+            // nahi) — teeno mein pehle saaf karke poora
+            // expected likhna hoga, before samet.
+            bool needClear = request.ClearFirst || round > 0 ||
+                (valuePatternTried && current is not null &&
+                 beforeFull is not null &&
+                 current != beforeFull && current != expected);
+            string typeText;
+            if (needClear)
+            {
+                var repair = TypingPlan.RepairText(
+                    request.ClearFirst, beforeFull, text);
+                if (repair is null)
+                    // Before mehfooz nahi ho sakta (maloom
+                    // nahi / newline wala) — Ctrl+A bilkul
+                    // nahi, purana text waisa hi chhodo.
+                    return ("repair-unsafe", attempts, current,
+                        false);
+                typeText = repair;
                 await KeyboardHotkeyAsync(
                     new[] { "ctrl", "a" }, ct)
                     .ConfigureAwait(false);
@@ -529,18 +679,34 @@ public sealed partial class WindowsOsLayer
                     .ConfigureAwait(false);
                 await Task.Delay(60, ct).ConfigureAwait(false);
             }
-            await KeyboardTypeAsync(text, ct)
+            else
+            {
+                typeText = text; // append: sirf naya hissa
+            }
+            await KeyboardTypeAsync(typeText, ct)
                 .ConfigureAwait(false);
-            await Task.Delay(120, ct).ConfigureAwait(false);
-            var readback = SafeValue(el);
-            if (readback is null)
+            if (expected is null)
+            {
+                // Before maloom nahi tha, exact saboot bhi
+                // nahi ban sakta — jhoota exact nahi.
+                await Task.Delay(120, ct).ConfigureAwait(false);
+                return ("keyboard", attempts, SafeValue(el),
+                    null);
+            }
+            // Readback poll: sust field dair se update kare
+            // to foran mismatch maan kar repair nahi chalega.
+            var poll = await ReadbackPoll.UntilExactAsync(
+                () => Task.FromResult(SafeValue(el)),
+                expected, timeoutMs: 1500, intervalMs: 100, ct)
+                .ConfigureAwait(false);
+            if (poll.Exact)
+                return ("keyboard", attempts, poll.Last, true);
+            if (poll.Last is null)
                 return ("keyboard", attempts, null, null);
-            if (TypingVerify.Exact(readback, expected))
-                return ("keyboard", attempts, readback, true);
-            // Pehla harf gira / adhoora: ek dafa saaf dobara.
-            expected = text;
             if (round == 1)
-                return ("keyboard", attempts, readback, false);
+                return ("keyboard", attempts, poll.Last, false);
+            // Agla round repair: expected wahi before+text,
+            // before mehfooz rahega.
         }
         return ("keyboard", attempts, SafeValue(el), false);
     }

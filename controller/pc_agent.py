@@ -894,6 +894,25 @@ def gui_click(x: int, y: int, button: str = "left",
             "button": button, "count": count}
 
 
+def gui_click_image(image_x: int, image_y: int,
+                    screenshot: dict, button: str = "left",
+                    count: int = 1) -> dict:
+    """Screenshot tasveer mein naapa point click karo: image
+    dims + region dims/origin screenshot result se jate hain,
+    asal physical point agent app khud hisaab karti hai
+    (150% scaling par andaza nahi)."""
+    action = {"action": "click", "imageX": image_x,
+              "imageY": image_y,
+              "imageWidth": screenshot["width"],
+              "imageHeight": screenshot["height"],
+              "button": button, "count": count}
+    for key in ("regionWidth", "regionHeight",
+                "originX", "originY"):
+        if screenshot.get(key):
+            action[key] = screenshot[key]
+    return action
+
+
 def gui_type(text: str) -> dict:
     return {"action": "type", "text": text}
 
@@ -1153,7 +1172,7 @@ def cmd_security_alert(args) -> int:
 # App login status (chat/voice work gate). Gmail + password login happens
 # ONLY inside the PC app; the password never reaches chat, this controller
 # or the relay. The device reports {loggedIn, fresh, maskedEmail,
-# expiresAt} to the relay; this CLI only reads that snapshot.
+# expiresAt, freshUntil} to the relay; this CLI only reads that snapshot.
 # ---------------------------------------------------------------------------
 
 LOGIN_GUIDANCE_ROMAN_URDU = (
@@ -1174,6 +1193,8 @@ def _normalize_login(response) -> dict | None:
         "fresh": login.get("fresh") is True,
         "maskedEmail": login.get("maskedEmail") or "",
         "expiresAt": login.get("expiresAt"),
+        # Fresh (sensitive) ki expiry session expiry se alag hai.
+        "freshUntil": login.get("freshUntil"),
     }
 
 

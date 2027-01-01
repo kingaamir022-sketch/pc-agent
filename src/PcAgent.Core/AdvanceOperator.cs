@@ -30,10 +30,44 @@ public static class TaskPlanner
 {
     private static readonly string[] SensitiveWords =
     {
-        "password", "otp", "pin code", "card number",
+        "password", "passcode", "passcodes", "otp",
+        "pin code", "card number",
         "payment karo", "pay karo", "bank login",
-        "gmail login", "facebook access do",
+        "gmail login", "facebook login",
+        "facebook access do",
     };
+
+    // Mana walay hukum ke verb: "mat/na" in se pehle aye to
+    // hukum mana hai, action plan nahi banta.
+    private static readonly string[] NegationVerbs =
+    {
+        "kholo", "khol", "kholna", "dabao", "dabana", "click",
+        "press", "band", "save", "scroll", "likho", "likh",
+        "type", "chalao", "start", "open", "close", "karo",
+        "karna", "bhejo", "delete", "hatao", "dhoondo",
+    };
+
+    /// <summary>"Settings mat kholo" / "CapCut na kholo" /
+    /// "yeh mat karo" / "Save dabao mat" — mana wala hukum.
+    /// "kholo na" (aakhir wala na = zara/please) mana NAHI,
+    /// aur "na mile to batao" bhi nahi (mile verb list mein
+    /// nahi). Sirf mat/na + verb ya verb + mat.</summary>
+    private static bool IsNegated(string low)
+    {
+        foreach (var v in NegationVerbs)
+        {
+            if (Regex.IsMatch(low,
+                    @"(?<![\p{L}\p{N}])(?:mat|na)\s+" +
+                    @"(?:kabhi\s+|bilkul\s+)?" +
+                    Regex.Escape(v) + @"(?![\p{L}\p{N}])"))
+                return true;
+            if (Regex.IsMatch(low,
+                    @"(?<![\p{L}\p{N}])" + Regex.Escape(v) +
+                    @"\s+mat(?![\p{L}\p{N}])"))
+                return true;
+        }
+        return false;
+    }
 
     private static string? Quoted(string s)
     {
@@ -56,14 +90,22 @@ public static class TaskPlanner
             return new TaskPlan("Khali hukum", "unknown", true,
                 "Hukum khali hai, kya karna hai wazeh likhein.",
                 Array.Empty<PlanStep>(), sw.ElapsedMilliseconds);
+        // Word-boundary par check: "footpath" ke andar "otp"
+        // sensitive nahi hai; asal "otp likho" block hai.
         foreach (var w in SensitiveWords)
-            if (low.Contains(w))
+            if (VerbIndex(low, w) >= 0)
                 return new TaskPlan(s, "sensitive", true,
                     "Yah sensitive kaam hai (" + w + ") — agent " +
                     "password/OTP/payment khud nahi karta, " +
                     "Aamir khud karein ge.",
                     Array.Empty<PlanStep>(),
                     sw.ElapsedMilliseconds);
+        if (IsNegated(low))
+            return new TaskPlan(s, "negated", true,
+                "Aap ne mana kiya hai (mat/na) — koi action " +
+                "plan nahi banaya, kuch nahi chalega.",
+                Array.Empty<PlanStep>(),
+                sw.ElapsedMilliseconds);
 
         var quoted = Quoted(s);
         var steps = new List<PlanStep>();
@@ -82,14 +124,38 @@ public static class TaskPlanner
             Add("screenshot", "Screenshot lo", null, null,
                 "Tasveer wapas ayi");
         }
-        else if (Has(low, "click", "dabao", "press"))
+        else if (Has(low, "save karo", "save kar do"))
+        {
+            intent = "save";
+            var target = quoted ?? "Save";
+            Add("digest", "Screen dekho, Save button saboot se mile",
+                null, null, "Window + element gintee");
+            Add("find", "Save button dhoondo: " + target,
+                target, null, "Element mila, enabled hai");
+            Add("click", "Save dabao", target, null,
+                "Save ke baad screen badli/saved nishan");
+        }
+        else if (Has(low, "band karo", "band kar do", "close"))
+        {
+            intent = "close";
+            var target = quoted ?? TargetAroundVerb(s,
+                "band kar do", "band karo", "close");
+            Add("digest", "Screen dekho, band karne wali " +
+                "window saboot se mile", null, null,
+                "Window naam saboot");
+            Add("close", "Band karo: " + (target ?? "window"),
+                target, null,
+                "Window band ho gayi, save poochha to rukna");
+        }
+        else if (Has(low, "click", "dabao", "dabana",
+                "daba do", "press"))
         {
             intent = "click";
             // v0.13.1: quotes na hon to bhi target nikalo —
             // "Settings button dabao" / "GPU wala button
             // click karo" mein target khali reh jata tha.
             var target = quoted ?? TargetAroundVerb(s,
-                "click", "dabao", "press");
+                "daba do", "dabana", "dabao", "click", "press");
             Add("digest", "Screen dekho, element saboot se mile",
                 null, null, "Window + element gintee");
             Add("find", "Element naam se dhoondo: " +
@@ -121,11 +187,26 @@ public static class TaskPlanner
             Add("search", "Foran search: " + (q ?? s), q, null,
                 "Natija gintee + pehla natija waqt report");
         }
-        else if (Has(low, "kholo", "open", "chalao", "start"))
+        else if (Has(low, "scroll"))
+        {
+            intent = "scroll";
+            var dir = Has(low, "upar", "up")
+                ? "up" : "down";
+            Add("digest", "Screen dekho, scroll wali jagah " +
+                "saboot se mile", null, null,
+                "Window + element gintee");
+            Add("scroll",
+                dir == "up" ? "Upar scroll karo"
+                    : "Neeche scroll karo",
+                dir, null, "Scroll ke baad naya content dikha");
+        }
+        else if (Has(low, "kholo", "khol do", "khol dein",
+                "open", "chalao", "start"))
         {
             intent = "open";
             var app = quoted ?? AfterVerb(s,
-                "kholo", "open", "chalao", "start");
+                "khol do", "khol dein", "kholo", "open",
+                "chalao", "start");
             Add("search", "App pehle search se confirm: " +
                 (app ?? s), app, null, "App mila saboot se");
             Add("open", "App kholo", app, null,
@@ -158,7 +239,7 @@ public static class TaskPlanner
     {
         "button", "wala", "wali", "walay", "ko", "par", "pe",
         "mein", "main", "ka", "ki", "ke", "karo", "kar", "do",
-        "please", "zara", "the", "a", "an", "on", "in",
+        "please", "zara", "the", "a", "an", "on", "in", "hai",
     };
 
     /// <summary>Filler lafz hata kar asal target rakho:
@@ -208,10 +289,61 @@ public static class TaskPlanner
         return null;
     }
 
+    /// <summary>Type wala asal text: filler lafz (the/wala/
+    /// do/karo) hata kar kharab NAHI karna — jo likhna hai
+    /// wahi exact text hai. Sirf verb aur us ke aas paas ke
+    /// hukum walay lafz alag hote hain. Roman mein verb
+    /// aakhir mein ("the cat likho" -> "the cat", "do likho"
+    /// -> "do"), English "type" mein verb pehle
+    /// ("type the cat" -> "the cat").</summary>
+    private static string? RawTypeText(string phrase)
+    {
+        foreach (var v in new[] { "likh do", "likh dein",
+                     "likho", "type" })
+        {
+            int i = VerbIndex(phrase, v);
+            if (i < 0) continue;
+            var before = CleanRaw(phrase[..i]);
+            var after = CleanRaw(phrase[(i + v.Length)..]);
+            // "likho ke ghar mein hoon" — ke hukum ka hissa hai.
+            if (after is not null &&
+                after.StartsWith("ke ",
+                    StringComparison.OrdinalIgnoreCase))
+                after = CleanRaw(after[3..]);
+            bool beforeReal = before is not null &&
+                !OnlyFiller(before);
+            bool afterReal = after is not null &&
+                !OnlyFiller(after);
+            if (v == "type" && afterReal) return after;
+            if (beforeReal) return before;
+            if (afterReal) return after;
+            // Text sirf filler lafz hi hai ("do likho" mein
+            // before "do" asal text hai, upar beforeReal
+            // false hua kyunke do filler list mein hai).
+            return before ?? after;
+        }
+        return CleanRaw(phrase);
+    }
+
+    private static bool OnlyFiller(string phrase) =>
+        phrase.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .All(w => FillerWords.Contains(
+                w.ToLowerInvariant().Trim('.', ',')));
+
+    private static string? CleanRaw(string? phrase)
+    {
+        if (string.IsNullOrWhiteSpace(phrase)) return null;
+        var t = phrase.Trim(' ', ':', '-', '"', '\'', '.', ',');
+        return t.Length is > 0 and <= 500 ? t : null;
+    }
+
     /// <summary>Type hukum ke hisse: "search box mein hello
     /// likho" -> field "search box", text "hello";
-    /// "hello likho" -> text "hello"; quotes hon to text
-    /// wahi, field aas paas se.</summary>
+    /// "search box mein do likh do" -> field "search box",
+    /// text "do"; "hello likho" -> text "hello";
+    /// "type hello in search box" -> field "search box",
+    /// text "hello"; quotes hon to text wahi, field aas
+    /// paas se.</summary>
     private static (string? Field, string? Text) TypeParts(
         string s, string? quoted)
     {
@@ -219,14 +351,18 @@ public static class TaskPlanner
             RegexOptions.IgnoreCase);
         if (mein.Success)
         {
-            var field = CleanTarget(mein.Groups[1].Value);
+            var head = mein.Groups[1].Value;
             var rest = mein.Groups[2].Value;
-            var text = quoted ?? TargetAroundVerb(rest,
-                "likho", "likh do", "type");
+            // English tartib: "type hello in search box" —
+            // verb head mein hai, field rest hai.
+            if (VerbIndex(head, "type") >= 0)
+                return (CleanTarget(rest),
+                    quoted ?? RawTypeText(head));
+            var field = CleanTarget(head);
+            var text = quoted ?? RawTypeText(rest);
             return (field, text);
         }
-        var t = quoted ?? TargetAroundVerb(s,
-            "likho", "likh do", "type");
+        var t = quoted ?? RawTypeText(s);
         return (null, t);
     }
 
@@ -371,6 +507,39 @@ public sealed class DigestCache
             {
                 Hits++;
                 digest = _cached;
+                return true;
+            }
+            Misses++;
+            digest = null!;
+            return false;
+        }
+    }
+
+    /// <summary>max ke hisaab se hit: cache wala digest is
+    /// max ko poora kare tab hi hit — truncated digest sirf
+    /// tab jab us ke elements >= max hon; truncated na ho to
+    /// woh poori screen hai, har max ke liye hit (chhoti
+    /// screen par bhi). Zyada elements hon to max tak trim
+    /// karke do, manga gaya max kabhi paar nahi. Hit gintee
+    /// sirf asal hit par barhti hai.</summary>
+    public bool TryGetFor(int max, DateTimeOffset now,
+        out UiDigest digest)
+    {
+        lock (_lock)
+        {
+            if (_cached is not null && now - _at <= Ttl &&
+                (!_cached.Truncated ||
+                 _cached.Elements.Count >= max))
+            {
+                Hits++;
+                digest = _cached.Elements.Count <= max
+                    ? _cached
+                    : _cached with
+                    {
+                        Elements = _cached.Elements
+                            .Take(max).ToList(),
+                        Truncated = true,
+                    };
                 return true;
             }
             Misses++;

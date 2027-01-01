@@ -337,7 +337,13 @@ public sealed partial class CommandDispatcher
         try
         {
             if (command is null || type.Length == 0 ||
-                IsStatusCheckOnly(type))
+                IsStatusCheckOnly(type) ||
+                RelayReconnect.IsFastLane(type))
+                // Fast-lane parhne walay command (ui.digest/
+                // ui.find/pc.search/status) patti session
+                // kabhi nahi banayenge: woh chal rahe kaam ke
+                // timer/step ko bhi nahi chheedenge aur akelay
+                // hon to patti jhalak bhi nahi maregi.
                 return null;
             // App ke andar ka local action chal rahe agent
             // task mein nahi ghusega aur usay band bhi nahi
@@ -401,7 +407,13 @@ public sealed partial class CommandDispatcher
             return _opt.WorkStatus.Begin(workName, stepName,
                 completed, total, id: id, groupKey: groupKey,
                 workNameExplicit: workNameExplicit,
-                progressExplicit: progressExplicit);
+                progressExplicit: progressExplicit,
+                // Sirf batch har step par progress bhejta hai.
+                // Akeli lambi command (shell/export/wait) ke
+                // doran progress nahi ata — patti usay jhoota
+                // "ruka hua" nahi kahegi.
+                expectProgress: type is CommandTypes.GuiBatch
+                    or CommandTypes.UiBatch);
         }
         catch { return null; }
     }
@@ -1282,6 +1294,65 @@ public sealed partial class CommandDispatcher
                 int count = OptInt(p, "count") ?? 1;
                 if (count is not (1 or 2)) throw Invalid("count must be 1 or 2");
                 int? cx = OptInt(p, "x"), cy = OptInt(p, "y");
+                // Screenshot image point se click: agent tasveer
+                // mein naapa point deta hai, app asal physical
+                // point khud hisaab karti hai (150% offset ki
+                // jad yahi thi — conversion sirf test mein tha,
+                // production params mein nahi). Params:
+                // imageX/imageY (ya x/y) + imageWidth/
+                // imageHeight (screenshot width/height) +
+                // regionWidth/regionHeight/originX/originY
+                // (screenshot result se; na dein to poori
+                // screen region, origin 0,0).
+                int? imageX = OptInt(p, "imageX");
+                int? imageY = OptInt(p, "imageY");
+                int? imageWidth = OptInt(p, "imageWidth");
+                int? imageHeight = OptInt(p, "imageHeight");
+                bool fromImage = imageX is not null ||
+                    imageY is not null || imageWidth is not null ||
+                    imageHeight is not null;
+                int? usedRegionWidth = null, usedRegionHeight = null;
+                int usedOriginX = 0, usedOriginY = 0;
+                if (fromImage)
+                {
+                    int ix = imageX ?? cx ?? throw Invalid(
+                        "image click needs imageX (or x)");
+                    int iy = imageY ?? cy ?? throw Invalid(
+                        "image click needs imageY (or y)");
+                    if (imageWidth is not > 0 ||
+                        imageHeight is not > 0)
+                        throw Invalid(
+                            "image click needs imageWidth/" +
+                            "imageHeight (screenshot width/height)");
+                    if (ix < 0 || ix >= imageWidth ||
+                        iy < 0 || iy >= imageHeight)
+                        throw Invalid(
+                            $"image point ({ix},{iy}) image " +
+                            $"{imageWidth}x{imageHeight} se bahir hai");
+                    int? regionWidth = OptInt(p, "regionWidth");
+                    int? regionHeight = OptInt(p, "regionHeight");
+                    if ((regionWidth is null) !=
+                        (regionHeight is null) ||
+                        regionWidth is <= 0 ||
+                        regionHeight is <= 0)
+                        throw Invalid(
+                            "regionWidth/regionHeight dono " +
+                            "positive dein (screenshot result se)");
+                    var screenSize = os.GetScreenSize();
+                    usedRegionWidth = regionWidth ??
+                        screenSize.Width;
+                    usedRegionHeight = regionHeight ??
+                        screenSize.Height;
+                    usedOriginX = OptInt(p, "originX") ?? 0;
+                    usedOriginY = OptInt(p, "originY") ?? 0;
+                    (cx, cy) = CoordinateMap.ImageRegionToPhysical(
+                        ix, iy, imageWidth.Value,
+                        imageHeight.Value, usedOriginX,
+                        usedOriginY, usedRegionWidth.Value,
+                        usedRegionHeight.Value);
+                    imageX = ix;
+                    imageY = iy;
+                }
                 // v0.11.0 coordinate click andha nahi: point ke
                 // neeche element confirm karo; expectName diya ho
                 // aur na mile to click hi mat karo (offset par
@@ -1325,6 +1396,12 @@ public sealed partial class CommandDispatcher
                 {
                     clicked = true,
                     x = cx, y = cy,
+                    convertedFromImage = fromImage,
+                    imageX, imageY, imageWidth, imageHeight,
+                    regionWidth = usedRegionWidth,
+                    regionHeight = usedRegionHeight,
+                    originX = fromImage ? usedOriginX : (int?)null,
+                    originY = fromImage ? usedOriginY : (int?)null,
                     elementUnderPoint = under,
                     cursorX = display?.CursorX,
                     cursorY = display?.CursorY,
@@ -1365,17 +1442,40 @@ public sealed partial class CommandDispatcher
                 await os.KeyboardTypeAsync(text, ct).ConfigureAwait(false);
                 // Readback saboot jab field value deta ho:
                 // pehla harf gira ho to yahin pakra jayega.
+                // Sust field value dair se update karta hai —
+                // ek foran readback par mismatch nahi, poll
+                // karo. Kata hua (200 char) value exact ka
+                // saboot nahi ban sakta: exact null (maloom
+                // nahi), jhoota false nahi.
                 string? readback = null;
                 bool? exact = null;
-                if (focused is not null && before is not null)
+                if (focused is not null && before is not null &&
+                    !focused.ValueTruncated)
                 {
                     try
                     {
-                        readback = (await os.UiFocusedAsync(ct)
-                            .ConfigureAwait(false))?.Value;
+                        var expected = before + text;
+                        var poll = await ReadbackPoll
+                            .UntilExactAsync(async () =>
+                            {
+                                var nowFocused = await os
+                                    .UiFocusedAsync(ct)
+                                    .ConfigureAwait(false);
+                                // Focus badal gaya (Enter se
+                                // agli field) to doosri field
+                                // ki value saboot nahi.
+                                if (nowFocused is null ||
+                                    nowFocused.ValueTruncated ||
+                                    !UiMatching.SameElement(
+                                        focused, nowFocused))
+                                    return null;
+                                return nowFocused.Value;
+                            }, expected, timeoutMs: 800,
+                            intervalMs: 100, ct)
+                            .ConfigureAwait(false);
+                        readback = poll.Last;
                         if (readback is not null)
-                            exact = TypingVerify.Appended(
-                                readback, before, text);
+                            exact = poll.Exact;
                     }
                     catch { }
                 }

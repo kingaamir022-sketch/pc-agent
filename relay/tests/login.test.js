@@ -23,7 +23,8 @@ test('login: default is logged out until the device reports', () => {
   assert.equal(status.deviceId, DEVICE_ID);
   assert.equal(status.online, true);
   assert.deepEqual(status.login, {
-    loggedIn: false, fresh: false, maskedEmail: '', expiresAt: null,
+    loggedIn: false, fresh: false, maskedEmail: '',
+    expiresAt: null, freshUntil: null,
   });
   assert.deepEqual(core.listDevices()[0].login, status.login);
 });
@@ -31,15 +32,16 @@ test('login: default is logged out until the device reports', () => {
 test('login: login_status stored on device and forwarded to controller', () => {
   const { core, clock } = makeCore();
   pairDevice(core);
-  const expiresAt = new Date(clock.value() + 30 * 60 * 1000).toISOString();
+  const expiresAt = new Date(clock.value() + 15 * 60 * 60 * 1000).toISOString();
+  const freshUntil = new Date(clock.value() + 30 * 60 * 1000).toISOString();
   const outcome = sendLogin(core, {
     loggedIn: true, fresh: true,
-    maskedEmail: 'aa***@example.com', expiresAt,
+    maskedEmail: 'aa***@example.com', expiresAt, freshUntil,
   });
   assert.equal(outcome.type, 'login_status');
   assert.deepEqual(outcome.login, {
     loggedIn: true, fresh: true,
-    maskedEmail: 'aa***@example.com', expiresAt,
+    maskedEmail: 'aa***@example.com', expiresAt, freshUntil,
   });
   assert.deepEqual(core.loginStatus(DEVICE_ID).login, outcome.login);
   assert.deepEqual(core.listDevices()[0].login, outcome.login);
@@ -69,6 +71,7 @@ test('login: expiry flips loggedIn/fresh off, logout report stored', () => {
   sendLogin(core, {
     loggedIn: true, fresh: true, maskedEmail: 'aa***@example.com',
     expiresAt: new Date(clock.value() + 5 * 60 * 1000).toISOString(),
+    freshUntil: new Date(clock.value() + 5 * 60 * 1000).toISOString(),
   });
   clock.advance(5 * 60 * 1000 + 1);
   let login = core.loginStatus(DEVICE_ID).login;
@@ -79,6 +82,7 @@ test('login: expiry flips loggedIn/fresh off, logout report stored', () => {
   sendLogin(core, {
     loggedIn: true, fresh: true, maskedEmail: 'aa***@example.com',
     expiresAt: new Date(clock.value() + 30 * 60 * 1000).toISOString(),
+    freshUntil: new Date(clock.value() + 30 * 60 * 1000).toISOString(),
   });
   assert.equal(core.loginStatus(DEVICE_ID).login.loggedIn, true);
   sendLogin(core, {
@@ -86,7 +90,8 @@ test('login: expiry flips loggedIn/fresh off, logout report stored', () => {
   });
   login = core.loginStatus(DEVICE_ID).login;
   assert.deepEqual(login, {
-    loggedIn: false, fresh: false, maskedEmail: '', expiresAt: null,
+    loggedIn: false, fresh: false, maskedEmail: '',
+    expiresAt: null, freshUntil: null,
   });
 });
 
@@ -96,6 +101,7 @@ test('login: password/OTP field rejected, never stored, old snapshot kept', () =
   sendLogin(core, {
     loggedIn: true, fresh: true, maskedEmail: 'aa***@example.com',
     expiresAt: new Date(clock.value() + 30 * 60 * 1000).toISOString(),
+    freshUntil: new Date(clock.value() + 30 * 60 * 1000).toISOString(),
   });
   for (const bad of [
     { loggedIn: true, password: 'hunter2-secret' },
@@ -121,6 +127,9 @@ test('login: malformed login_status rejected', () => {
     () => sendLogin(core, { loggedIn: 'yes' }), 'invalid_login_status', 400);
   assertRelayError(assert,
     () => sendLogin(core, { loggedIn: true, expiresAt: 'kal' }),
+    'invalid_login_status', 400);
+  assertRelayError(assert,
+    () => sendLogin(core, { loggedIn: true, freshUntil: 'kal' }),
     'invalid_login_status', 400);
   assertRelayError(assert,
     () => core.loginStatus('unknown-device'), 'unknown_device', 404);
@@ -178,6 +187,7 @@ test('v0.11.1 login_status changed sirf material change par', () => {
   const fields = {
     loggedIn: true, fresh: true,
     maskedEmail: 'aa***@example.com', expiresAt,
+    freshUntil: expiresAt,
   };
   // Pehli dafa material hai (persist hoga).
   assert.equal(sendLogin(core, fields).changed, true);
@@ -196,4 +206,47 @@ test('v0.11.1 login_status changed sirf material change par', () => {
   assert.equal(sendLogin(core, {
     loggedIn: false, fresh: false, maskedEmail: '', expiresAt: null,
   }).changed, true);
+});
+
+test('login: fresh expiry session se alag, sliding renewal fresh nahi barhata', () => {
+  const { core, clock } = makeCore();
+  pairDevice(core);
+  const t0 = clock.value();
+  const freshUntil = new Date(t0 + 30 * 60 * 1000).toISOString();
+  sendLogin(core, {
+    loggedIn: true, fresh: true, maskedEmail: 'aa***@example.com',
+    expiresAt: new Date(t0 + 15 * 60 * 60 * 1000).toISOString(),
+    freshUntil,
+  });
+  assert.equal(core.loginStatus(DEVICE_ID).login.fresh, true);
+  // 31 minute baad: session zinda, fresh khatam (pehle relay
+  // fresh ko 15 ghante tak true dikhata tha — jhoot).
+  clock.advance(31 * 60 * 1000);
+  let login = core.loginStatus(DEVICE_ID).login;
+  assert.equal(login.loggedIn, true);
+  assert.equal(login.fresh, false);
+  // Sliding renewal: expiresAt aage, freshUntil wahi purana.
+  const renewed = sendLogin(core, {
+    loggedIn: true, fresh: false, maskedEmail: 'aa***@example.com',
+    expiresAt: new Date(clock.value() + 15 * 60 * 60 * 1000).toISOString(),
+    freshUntil,
+  });
+  assert.equal(renewed.changed, true, 'renewal material change hai');
+  login = core.loginStatus(DEVICE_ID).login;
+  assert.equal(login.loggedIn, true);
+  assert.equal(login.fresh, false, 'renewal se fresh wapas nahi');
+  assert.equal(login.freshUntil, freshUntil);
+});
+
+test('login: purani app freshUntil na bheje to fresh jhoot nahi (false)', () => {
+  const { core, clock } = makeCore();
+  pairDevice(core);
+  sendLogin(core, {
+    loggedIn: true, fresh: true, maskedEmail: 'aa***@example.com',
+    expiresAt: new Date(clock.value() + 15 * 60 * 60 * 1000).toISOString(),
+  });
+  const login = core.loginStatus(DEVICE_ID).login;
+  assert.equal(login.loggedIn, true);
+  assert.equal(login.fresh, false);
+  assert.equal(login.freshUntil, null);
 });

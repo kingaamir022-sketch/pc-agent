@@ -5,10 +5,15 @@ namespace PcAgent.Core;
 public sealed record ScreenSize(int Width, int Height);
 /// <summary>v0.11.0: screenshot ke saath physical size + scale +
 /// origin lazmi, taake image point ko physical point mein scale
-/// se badla jaye, andazay se kabhi nahi (150% offset ki jad).</summary>
+/// se badla jaye, andazay se kabhi nahi (150% offset ki jad).
+/// RegionWidth/RegionHeight: asal capture region ka physical
+/// size (resize se pehle) — region screenshot resized ho to
+/// image point ka hisaab isi se hoga, poori screen se nahi.
+/// Width/Height image (resized) ke dims hain.</summary>
 public sealed record ScreenshotResult(string Format, int Width, int Height, string ImageBase64,
     int PhysicalWidth = 0, int PhysicalHeight = 0, double Scale = 1.0,
-    int OriginX = 0, int OriginY = 0);
+    int OriginX = 0, int OriginY = 0,
+    int RegionWidth = 0, int RegionHeight = 0);
 
 /// <summary>Screenshot encoding. Default is a scaled JPEG: a full-screen
 /// PNG was ~794 KB live and the large relay result flapped the socket.

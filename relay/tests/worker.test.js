@@ -215,21 +215,23 @@ test('login routes: login-status forwarded, old OTP routes 410', async () => {
   let body = await res.json();
   assert.equal(body.deviceId, DEVICE_ID);
   assert.deepEqual(body.login, {
-    loggedIn: false, fresh: false, maskedEmail: '', expiresAt: null,
+    loggedIn: false, fresh: false, maskedEmail: '',
+    expiresAt: null, freshUntil: null,
   });
 
   // Device reports login over its socket; controller reads it back, and
   // GET /devices carries the same login snapshot.
-  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  const expiresAt = new Date(Date.now() + 15 * 60 * 60 * 1000).toISOString();
+  const freshUntil = new Date(Date.now() + 30 * 60 * 1000).toISOString();
   relay.core.handleDeviceMessage(DEVICE_ID, JSON.stringify({
     type: 'login_status', loggedIn: true, fresh: true,
-    maskedEmail: 'aa***@example.com', expiresAt,
+    maskedEmail: 'aa***@example.com', expiresAt, freshUntil,
   }));
   res = await relay.fetch(req(`/devices/${DEVICE_ID}/login-status`));
   body = await res.json();
   assert.deepEqual(body.login, {
     loggedIn: true, fresh: true,
-    maskedEmail: 'aa***@example.com', expiresAt,
+    maskedEmail: 'aa***@example.com', expiresAt, freshUntil,
   });
   res = await relay.fetch(req('/devices'));
   assert.deepEqual((await res.json())[0].login, body.login);

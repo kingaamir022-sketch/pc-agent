@@ -131,11 +131,46 @@ public static class RelayReconnect
         return t;
     }
 
+    /// <summary>
+    /// Auth reject / token ghayb par lamba backoff: yah halat
+    /// khud theek nahi hoti (pairing dobara lazmi hai), is liye
+    /// 100-250ms par bar bar connect/auth karna relay par spam
+    /// aur rate-limit (auth 180/min) ka khatra tha. 30 second
+    /// ruk kar koshish; pairing code likhne par Start() foran
+    /// dobara chalata hai, intezar nahi karna padta.
+    /// </summary>
+    public const int AuthRejectBackoffMs = 30_000;
+
+    /// <summary>Relay error code auth reject hai? unknown_device /
+    /// bad_device_token = token relay par qabool nahi; claim ke
+    /// code walay reject bhi bar bar koshish se theek nahi hote.</summary>
+    public static bool IsAuthRejectCode(string? code) =>
+        code is "unknown_device" or "bad_device_token" or
+            "invalid_code" or "pairing_burned" or
+            "pairing_already_used" or "pairing_expired" or
+            "auth_required";
+
+    /// <summary>
+    /// Benign relay error: socket zinda hai, offline kehna jhoot
+    /// hoga. unknown_message_type (purana relay command_ack na
+    /// samjhe) aur already_authenticated (rabta pehle se auth
+    /// hai) par status online hi rahega, security record bhi
+    /// nahi banega.
+    /// </summary>
+    public static bool IsBenignRelayError(string? code) =>
+        code is "unknown_message_type" or "already_authenticated";
+
     /// <summary>Agli koshish se pehle kitna rukna hai.</summary>
     public static int WaitMs(int backoffMs, int? closeCode) =>
-        closeCode == 4000
-            ? ReplacedWaitMs
-            : Math.Clamp(backoffMs, FirstBackoffMs, MaxBackoffMs);
+        WaitMs(backoffMs, closeCode, authRejectedOrTokenMissing: false);
+
+    public static int WaitMs(int backoffMs, int? closeCode,
+        bool authRejectedOrTokenMissing) =>
+        authRejectedOrTokenMissing
+            ? AuthRejectBackoffMs
+            : closeCode == 4000
+                ? ReplacedWaitMs
+                : Math.Clamp(backoffMs, FirstBackoffMs, MaxBackoffMs);
 
     /// <summary>Backoff barhao; sehatmand (auth + dair chala) rabta
     /// toota ho to pehle wali tez koshish par wapas.</summary>

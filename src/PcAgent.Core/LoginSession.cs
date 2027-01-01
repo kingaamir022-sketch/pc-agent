@@ -409,15 +409,85 @@ public sealed class LoginService
 
     public LoginService(ProtectedJsonStore<LoginCredentialDocument> store,
         LoginSessionState? session = null, Func<DateTimeOffset>? clock = null,
-        Action<string, string>? logEvent = null)
+        Action<string, string>? logEvent = null,
+        bool emergencyStopped = false)
     {
         _store = store;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         Session = session ?? new LoginSessionState(_clock);
         _logEvent = logEvent;
-        RestorePersistedState();
         Session.Revoked += ClearPersistedSession;
         Session.Renewed += PersistRenewedExpiry;
+        RestorePersistedState();
+        if (emergencyStopped)
+        {
+            // STOP restart/update ke baad bhi barqarar rehta hai
+            // aur STOP dabane par login band ho jata hai — magar
+            // mehfooz session restore ho kar login wapas aa jata
+            // tha, yani STOP ON + login ON ek saath (relay ko bhi
+            // loggedIn jata tha). Halat muwafiq rakho: startup par
+            // STOP ho to session revoke + mehfooz session saaf,
+            // Dobara ON ke baad password se login lazmi.
+            bool had = Session.IsLoggedIn() ||
+                Doc().SessionId.Length > 0;
+            Session.Revoke();
+            ClearPersistedSession();
+            if (had)
+                Log("login_session_revoked_stop",
+                    "STOP mode ON tha, is liye mehfooz login session " +
+                    "band kar diya gaya. Dobara ON karke app mein " +
+                    "phir login karein.");
+        }
+    }
+
+    // Session persist nakami khamosh nahi rahegi: pehle Save ka
+    // false/exception nigal liya jata tha, user ko lagta tha
+    // session mehfooz hai magar restart par login gayab, ya
+    // STOP/logout ke baad purana session file mein reh kar
+    // restart par wapas aa sakta tha. Ab har nakami log hoti
+    // hai aur status (PersistStatusText) mein dikhti hai.
+    private readonly HashSet<string> _persistFailed = new();
+    private string _lastPersistLogWhat = "";
+    private DateTimeOffset _lastPersistLogAt = DateTimeOffset.MinValue;
+
+    /// <summary>Koi login persist (session/renewal/clear/lockout)
+    /// nakam hua hai aur abhi tak theek nahi hua.</summary>
+    public bool SessionPersistFailed => _persistFailed.Count > 0;
+
+    /// <summary>UI status ke liye saadi line; khali = sab mehfooz.</summary>
+    public string PersistStatusText => SessionPersistFailed
+        ? "Login halat PC par mehfooz save nahi ho saki — app " +
+          "band honay par dobara login lag sakta hai."
+        : "";
+
+    public event Action? PersistStatusChanged;
+
+    private bool NotePersist(bool ok, string what, string failDetail)
+    {
+        bool wasFailed = SessionPersistFailed;
+        // Koi bhi kamyab save poora document (session/lockout
+        // sab) file mein likh deta hai, is liye purani nakami
+        // ki warning bhi khatam.
+        if (ok) _persistFailed.Clear();
+        else
+        {
+            _persistFailed.Add(what);
+            // Wahi nakami bar bar (Revoked + Logout dono clear
+            // karte hain) log spam na bane: 1 minute throttle.
+            var now = _clock();
+            if (what != _lastPersistLogWhat ||
+                now - _lastPersistLogAt >= TimeSpan.FromMinutes(1))
+            {
+                _lastPersistLogWhat = what;
+                _lastPersistLogAt = now;
+                Log("login_session_persist_failed", failDetail);
+            }
+        }
+        if (wasFailed != SessionPersistFailed)
+        {
+            try { PersistStatusChanged?.Invoke(); } catch { }
+        }
+        return ok;
     }
 
     private bool _clearingSession;
@@ -466,12 +536,10 @@ public sealed class LoginService
             if (expiresAt < migratedExpiry)
             {
                 expiresAt = migratedExpiry;
-                try
-                {
-                    doc.SessionExpiresAtUtc = expiresAt.ToString("o");
-                    _store.Save(doc);
-                }
-                catch { }
+                doc.SessionExpiresAtUtc = expiresAt.ToString("o");
+                NotePersist(_store.Save(doc), "renewal",
+                    "Login session ki barhi hui expiry mehfooz save " +
+                    "nahi ho saki; restart par purani expiry lagegi.");
             }
             Session.MarkLoggedIn(doc.SessionId, loggedInAt, expiresAt,
                 now, EmailUtil.Mask(doc.Email)); // fresh = abhi khatam
@@ -483,31 +551,27 @@ public sealed class LoginService
         catch { /* kharab halat par login dobara, app khule */ }
     }
 
-    private void PersistSession(string sessionId, DateTimeOffset now)
+    private bool PersistSession(string sessionId, DateTimeOffset now)
     {
-        try
-        {
-            var doc = Doc();
-            doc.SessionId = sessionId;
-            doc.SessionLoggedInAtUtc = now.ToString("o");
-            doc.SessionExpiresAtUtc = (now + SessionTtl).ToString("o");
-            doc.FailedAttempts = 0;
-            doc.LockoutUntilUtc = "";
-            _store.Save(doc);
-        }
-        catch { }
+        var doc = Doc();
+        doc.SessionId = sessionId;
+        doc.SessionLoggedInAtUtc = now.ToString("o");
+        doc.SessionExpiresAtUtc = (now + SessionTtl).ToString("o");
+        doc.FailedAttempts = 0;
+        doc.LockoutUntilUtc = "";
+        return NotePersist(_store.Save(doc), "session",
+            "Login ho gaya magar session PC par mehfooz save nahi " +
+            "ho saka; app band honay par dobara login lagega.");
     }
 
     private void PersistRenewedExpiry(DateTimeOffset expiresAt)
     {
-        try
-        {
-            var doc = Doc();
-            if (doc.SessionId.Length == 0) return;
-            doc.SessionExpiresAtUtc = expiresAt.ToString("o");
-            _store.Save(doc);
-        }
-        catch { }
+        var doc = Doc();
+        if (doc.SessionId.Length == 0) return;
+        doc.SessionExpiresAtUtc = expiresAt.ToString("o");
+        NotePersist(_store.Save(doc), "renewal",
+            "Login session ki barhi hui expiry mehfooz save nahi " +
+            "ho saki; restart par purani expiry lagegi.");
     }
 
     private void ClearPersistedSession()
@@ -517,27 +581,34 @@ public sealed class LoginService
         try
         {
             var doc = Doc();
+            // Pehli clear nakam hui ho to cache mein fields khali
+            // dikhte hain magar file mein purana session abhi bhi
+            // hai — dobara koshish lazmi hai, warna STOP/logout
+            // ke baad restart par session wapas aa sakta hai.
             if (doc.SessionId.Length == 0 &&
-                doc.SessionExpiresAtUtc.Length == 0) return;
+                doc.SessionExpiresAtUtc.Length == 0 &&
+                !_persistFailed.Contains("clear"))
+                return;
             doc.SessionId = "";
             doc.SessionLoggedInAtUtc = "";
             doc.SessionExpiresAtUtc = "";
-            _store.Save(doc);
+            NotePersist(_store.Save(doc), "clear",
+                "Mehfooz login session saaf save nahi ho saka; " +
+                "restart par purana session wapas aa sakta hai, " +
+                "STOP mode usay phir band kar dega.");
         }
-        catch { }
         finally { _clearingSession = false; }
     }
 
     private void PersistFailures()
     {
-        try
-        {
-            var doc = Doc();
-            doc.FailedAttempts = _failedAttempts;
-            doc.LockoutUntilUtc = LockoutUntil?.ToString("o") ?? "";
-            _store.Save(doc);
-        }
-        catch { }
+        var doc = Doc();
+        doc.FailedAttempts = _failedAttempts;
+        doc.LockoutUntilUtc = LockoutUntil?.ToString("o") ?? "";
+        NotePersist(_store.Save(doc), "lockout",
+            "Login ki ghalat koshishon/lockout ki halat mehfooz " +
+            "save nahi ho saki; restart par lockout khatam ho " +
+            "sakta hai.");
     }
 
     /// <summary>Set ki hui Gmail (sirf is PC ki app UI ke liye,
@@ -580,13 +651,21 @@ public sealed class LoginService
             salt, Math.Clamp(iterations, 1, 1_000_000),
             HashAlgorithmName.SHA256, HashBytes);
 
-    private void OpenSession(string email, DateTimeOffset now)
+    /// <summary>Session kholo; wapas: mehfooz save hua ya nahi.
+    /// Save nakam ho to login phir bhi chalta hai magar message/
+    /// status mein saaf warning aati hai (khamosh jhoot nahi).</summary>
+    private bool OpenSession(string email, DateTimeOffset now)
     {
         var id = Guid.NewGuid().ToString();
         Session.MarkLoggedIn(id, now,
             now + SessionTtl, now + FreshTtl, EmailUtil.Mask(email));
-        PersistSession(id, now);
+        return PersistSession(id, now);
     }
+
+    private static string PersistWarning(bool persisted) => persisted
+        ? ""
+        : " Magar session PC par mehfooz save nahi ho saka — " +
+          "app band honay par dobara login lagega.";
 
     private LoginResult? LockoutRefusal(DateTimeOffset now)
     {
@@ -675,12 +754,13 @@ public sealed class LoginService
                 return SaveFailed();
             _failedAttempts = 0;
             LockoutUntil = null;
-            OpenSession(normalized, now);
+            var persisted = OpenSession(normalized, now);
             Log("login_setup",
                 "Gmail login set ho gaya: " + EmailUtil.Mask(normalized));
             return new LoginResult(true, null,
                 "Login set ho gaya ✔ Aap login ho gaye hain (15 ghante). " +
-                "Password chat mein kabhi na likhein.");
+                "Password chat mein kabhi na likhein." +
+                PersistWarning(persisted));
         }
     }
 
@@ -731,11 +811,12 @@ public sealed class LoginService
                     : "Password ghalat hai");
             _failedAttempts = 0;
             LockoutUntil = null;
-            OpenSession(doc.Email, now);
+            var persisted = OpenSession(doc.Email, now);
             Log("login_ok",
                 "Gmail login ho gaya: " + EmailUtil.Mask(doc.Email));
             return new LoginResult(true, null,
-                "Login ho gaya ✔ Session 15 ghante ke liye khul gaya hai.");
+                "Login ho gaya ✔ Session 15 ghante ke liye khul gaya hai." +
+                PersistWarning(persisted));
         }
     }
 
@@ -812,13 +893,13 @@ public sealed class LoginService
             _failedAttempts = 0;
             LockoutUntil = null;
             // Password just entered = fresh login session.
-            OpenSession(doc.Email, now);
+            var persisted = OpenSession(doc.Email, now);
             Log("login_password_changed",
                 "Password badal diya gaya (app se): " +
                 EmailUtil.Mask(doc.Email));
             return new LoginResult(true, null,
                 "Password badal gaya ✔ Aap login hain. Naya password chat " +
-                "mein kabhi na likhein.");
+                "mein kabhi na likhein." + PersistWarning(persisted));
         }
     }
 }

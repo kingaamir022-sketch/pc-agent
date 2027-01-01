@@ -1,5 +1,15 @@
 # PC Agent
 
+> **v0.14.0:** Teen area fix (C#253/relay71/controller pass
+> ke upar): devices list appVersion ab har auth/reconnect par
+> asal version se taaza hoti hai (pairing wali 0.1.0 par atki
+> nahi rehti, status wali version se match karegi). STOP par
+> patti hamesha visible saaf "STOP hai" halat ke saath (kaam
+> ho ya na ho), timerRunning paused — kul timer, gintee aur
+> ruka waqt wahin rukay, STOP ka waqt kul timer mein nahi
+> ginta alag note hota hai; Dobara ON par timer wahin se
+> jaari, jump nahi.
+>
 > **v0.13.2:** GPU note mein poora naam (v0.13.1 push mein GpuCompute reh gaya tha, jad fix).
 >
 > **v0.13.1:** GPU naam button mein wrap hokar poora dikhta hai (kata nahi), plan target baghair quotes bhi nikalta hai.

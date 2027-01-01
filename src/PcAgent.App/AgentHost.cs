@@ -155,7 +155,17 @@ public sealed class AgentHost : IDisposable
             (evt, detail) =>
                 Security.Record(evt, evt.Contains("fail") ||
                     evt.Contains("lock") ? "medium" : "info",
-                    null, null, detail));
+                    null, null, detail),
+            // Startup par STOP ON ho to mehfooz session revoke:
+            // STOP + login ek saath wali halat muwafiq nahi thi.
+            emergencyStopped: Stop.IsStopped);
+        // Session persist nakami status mein dikhe (khamosh nahi).
+        Login.PersistStatusChanged += () =>
+        {
+            if (Login.SessionPersistFailed)
+                LoginStatusText = Login.PersistStatusText;
+            try { StateChanged?.Invoke(); } catch { }
+        };
         if (LoginSession.IsLoggedIn())
             LoginStatusText =
                 "Login hai ✔ Mehfooz session wapas aa gaya hai, " +
@@ -170,6 +180,8 @@ public sealed class AgentHost : IDisposable
             LoginStatusText +=
                 " STOP mode ON hai — update/restart se STOP khud " +
                 "nahi badla. Kaam ke liye pehle Dobara ON karein.";
+        if (Login.SessionPersistFailed)
+            LoginStatusText += " " + Login.PersistStatusText;
         StartupGuard.Step("host_stores");
         Tasks = new TaskCheckpointManager(
             new ProtectedJsonStore<TaskStoreDocument>(
@@ -244,6 +256,12 @@ public sealed class AgentHost : IDisposable
             Dispatcher, () => _sharedSecret, DeviceId);
         StartupGuard.Step("host_transports_create");
         Relay = new RelayClient(this);
+        // Sliding renewal (asal kaam par session barha) relay ko
+        // bhi batao: pehle sirf disk par expiry barhti thi, relay
+        // purani expiry par loggedIn=false dikha deta tha jabke
+        // PC par login zinda tha. Fresh expiry alag jati hai,
+        // renewal par fresh nahi barhta.
+        LoginSession.Renewed += _ => SendLoginStatusToRelay();
         Loopback = new LoopbackServer(this);
         StartupGuard.Step("host_ready");
         Stop.Changed += stopped =>
@@ -673,15 +691,18 @@ public sealed class AgentHost : IDisposable
         }
     }
 
-    /// <summary>Relay ko sirf login halat bhejo (password/hash kabhi nahi).</summary>
+    /// <summary>Relay ko sirf login halat bhejo (password/hash kabhi nahi).
+    /// Session expiry aur fresh expiry ALAG alag jati hain taake
+    /// relay fresh ko session ke 15 ghante tak true na dikhaye.</summary>
     public void SendLoginStatusToRelay()
     {
-        var (loggedIn, fresh, masked, remainingSec) = LoginSnapshot();
-        var expiresAtMs = loggedIn && remainingSec > 0
-            ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() +
-              remainingSec * 1000
-            : 0;
-        Relay.SendLoginStatus(loggedIn, fresh, masked, expiresAtMs);
+        var (loggedIn, fresh, masked, _) = LoginSnapshot();
+        var expiresAtMs = loggedIn && LoginSession.ExpiresAt is { } exp
+            ? exp.ToUnixTimeMilliseconds() : 0;
+        var freshUntilMs = loggedIn && LoginSession.FreshUntil is { } fu
+            ? fu.ToUnixTimeMilliseconds() : 0;
+        Relay.SendLoginStatus(loggedIn, fresh, masked,
+            expiresAtMs, freshUntilMs);
     }
 
     private string ApplyLoginResult(LoginResult result, string? email = null,

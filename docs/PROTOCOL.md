@@ -121,12 +121,24 @@ Command types (v1):
   screen:{width,height}} — allowed without OTP session (both origins)
 - `screen.screenshot` params {x?,y?,width?,height?, maxWidth?, format?
   ("jpeg"|"png", default jpeg), quality? (30-95, default 70), full?
-  (true = no downscale), fast?} → {format, width, height, imageBase64}.
-  Default maxWidth 1280 unless full or explicit maxWidth.
+  (true = no downscale), fast?} → {format, width, height, imageBase64,
+  physicalWidth, physicalHeight, scale, originX, originY,
+  regionWidth, regionHeight}. width/height image (resized) ke dims
+  hain; regionWidth/regionHeight asal capture region ke physical
+  dims (resize se pehle) — image point se click ka hisaab inhi se
+  hota hai. Default maxWidth 1280 unless full or explicit maxWidth.
   `fast:true` (v0.6.4) = maxWidth 960, quality 55 — chhoti tez tasveer
   GUI check ke liye; x/y/width/height se sirf region bhi milta hai.
 - `mouse.move` {x,y} ; `mouse.click` {x?,y?,button:"left|right|middle",
-  count:1|2} (x/y ke saath move+click ek hi command) ; `mouse.drag`
+  count:1|2, expectName?} (x/y ke saath move+click ek hi command) ya
+  screenshot image point se {imageX,imageY,imageWidth,imageHeight,
+  regionWidth?,regionHeight?,originX?,originY?,button?,count?,
+  expectName?} — imageWidth/Height screenshot ke width/height,
+  region/origin screenshot result se; asal physical point agent
+  khud hisaab karti hai aur result mein {x,y,convertedFromImage,
+  regionWidth,regionHeight,originX,originY} wapas deti hai.
+  Image point image se bahir ho ya dims adhooray hon to
+  invalid_command, click nahi hota. `mouse.drag`
   {fromX,fromY,toX,toY,durationMs?} ; `mouse.scroll` {x?,y?,deltaY,deltaX?}
 - `keyboard.type` {text} (max 10000 chars); `keyboard.key` {key};
   `keyboard.hotkey` {keys:[...]}
@@ -251,10 +263,12 @@ additionally enforces, and logs every refusal:
   - `POST /devices/:id/session/revoke` → revoke verified session
   - `DELETE /devices/:id` → unpair at relay
 - Device WebSocket: `GET /device/ws` upgrade; first message
-  `{type:"auth", deviceId, deviceToken}` where deviceToken is issued by the
+  `{type:"auth", deviceId, deviceToken, appVersion, deviceName}` where deviceToken is issued by the
   relay at pairing claim (random 32 bytes, relay stores hash; agent stores
   it DPAPI-protected) — OR `{type:"claim", code, deviceId, deviceName,
-  appVersion}` for first pairing. Then messages:
+  appVersion}` for first pairing. v0.14.0: auth par appVersion/deviceName
+  relay devices list mein taaza ho jata hai (stale pairing version nahi
+  rehti). Then messages:
   relay→device `{type:"command", envelope}`, `{type:"pairing_payload",
   payload}`, `{type:"pong"}` (ping ka jawab, v0.6.2),
   `{type:"result_ack", commandId}` (result pohanch gaya),

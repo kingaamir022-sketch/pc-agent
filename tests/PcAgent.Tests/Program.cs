@@ -6814,7 +6814,8 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
     tracker.Resume(id);
     now = now.AddSeconds(10);
     AssertEq("6:25", tracker.Snapshot().ElapsedText);
-    // Offline 2 minute + STOP 1 minute: kul timer chale.
+    // Offline 2 minute: kul timer chale. STOP 1 minute:
+    // v0.14.0 timer paused, gintee wahin, patti visible.
     tracker.SetExternal(stopped: false, offline: true,
         "relay offline hai");
     now = now.AddMinutes(2);
@@ -6829,15 +6830,18 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
     snap = tracker.Snapshot();
     AssertEq(WorkPillState.Stopped, snap.State);
     AssertEq("STOP hai", snap.Label);
-    AssertEq("9:35", snap.ElapsedText);
+    AssertEq("8:35", snap.ElapsedText);
+    Assert(!snap.TimerRunning && snap.PillVisible,
+        "STOP par timer paused, patti visible");
+    AssertEq("1:00", snap.StoppedText);
     tracker.SetExternal(stopped: false, offline: false);
     // Progress na ho to ruka + wajah, kul timer phir bhi chale.
     now = now.AddSeconds(20);
     snap = tracker.Snapshot();
     AssertEq(WorkPillState.Paused, snap.State);
-    AssertEq("9:55", snap.ElapsedText);
+    AssertEq("8:55", snap.ElapsedText);
     now = now.AddMinutes(3);
-    AssertEq("12:55", tracker.Snapshot().ElapsedText);
+    AssertEq("11:55", tracker.Snapshot().ElapsedText);
     // Mukammal report: kul + asal + ruka time/wajah.
     tracker.Progress(id, 42, 42, "Aakhri page");
     now = now.AddSeconds(10);
@@ -6846,13 +6850,15 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
     AssertEq(WorkPillState.Completed, snap.State);
     AssertEq("Mukammal ho gaya", snap.Label);
     AssertEq("42/42", snap.ProgressText);
-    AssertEq("13:05", snap.ElapsedText);
+    AssertEq("12:05", snap.ElapsedText);
     AssertEq("1:10", snap.ActiveText);
-    AssertEq("11:55", snap.PausedText);
+    AssertEq("10:55", snap.PausedText);
     Assert(!snap.TimerRunning, "mukammal par timer band");
-    Assert(snap.TimeReport.Contains("Kul time 13:05") &&
+    Assert(snap.TimeReport.Contains("Kul time 12:05") &&
            snap.TimeReport.Contains("asal kaam 1:10") &&
-           snap.TimeReport.Contains("ruka 11:55") &&
+           snap.TimeReport.Contains("ruka 10:55") &&
+           snap.TimeReport.Contains(
+               "STOP par timer paused 1:00") &&
            snap.TimeReport.Contains("approval") &&
            snap.TimeReport.Contains("offline"),
         snap.TimeReport);
@@ -6862,7 +6868,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
                t.PausedDuration > TimeSpan.FromMinutes(10)),
         "slow step ruka time samet pakra jaye");
     now = now.AddMinutes(10);
-    AssertEq("13:05", tracker.Snapshot().ElapsedText);
+    AssertEq("12:05", tracker.Snapshot().ElapsedText);
     // Fail: mukammal nahi, ruka + wajah + gintee wahin.
     var id2 = tracker.Begin("Video export", "CapCut export",
         3, 5);
@@ -6929,7 +6935,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.13.2", File.ReadAllText(Path.Combine(
+    AssertEq("0.14.0", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6960,7 +6966,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.13.2", Read("VERSION").Trim());
+    AssertEq("0.14.0", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -6968,8 +6974,12 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(!tracker.Snapshot().PillVisible,
         "kaam na ho to patti chhupi");
     tracker.SetExternal(stopped: true, offline: false);
-    Assert(!tracker.Snapshot().PillVisible,
-        "kaam baghair STOP par bhi patti chhupi");
+    var stopSnap = tracker.Snapshot();
+    Assert(stopSnap.PillVisible &&
+           stopSnap.State == WorkPillState.Stopped &&
+           stopSnap.Label == "STOP hai" &&
+           !stopSnap.TimerRunning,
+        "v0.14.0 kaam baghair bhi STOP patti saaf visible");
     tracker.SetExternal(stopped: false, offline: false);
     var id = tracker.Begin("Analyze", "Page 1", 1, 2);
     Assert(tracker.Snapshot().PillVisible,
@@ -7067,7 +7077,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.13.2", Read("VERSION").Trim());
+    AssertEq("0.14.0", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7173,7 +7183,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.13.2", Read("VERSION").Trim());
+    AssertEq("0.14.0", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7271,7 +7281,7 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.13.2", Read("VERSION").Trim());
+    AssertEq("0.14.0", Read("VERSION").Trim());
     AssertEq(TimeSpan.FromSeconds(90),
         WorkStatusTracker.BetweenCommandsGrace);
 
@@ -7710,7 +7720,7 @@ Test("offline v0.11.1: probe 2s, replacement, abort 6s, log spam band, watchdog"
     Assert(program.Contains("TryClaimAutoRestart") &&
            program.Contains("--restart-after-crash"),
         "crash par khud restart-after-crash, hadd ke saath");
-    AssertEq("0.13.2", File.ReadAllText(
+    AssertEq("0.14.0", File.ReadAllText(
         Path.Combine(root, "VERSION")).Trim());
 });
 
@@ -7879,7 +7889,7 @@ Test("gpu v0.13.0: Windows preference + settings pasand save", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.13.2", Read("VERSION").Trim());
+    AssertEq("0.14.0", Read("VERSION").Trim());
     var main = Read("src", "PcAgent.App", "MainForm.cs");
     Assert(main.Contains("CPU / GPU — speed pasand") &&
         main.Contains("CapCut ko GPU do"),
@@ -7906,7 +7916,7 @@ Test("v0.13.1: GPU naam kata nahi, plan target baghair quotes", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.13.2", Read("VERSION").Trim());
+    AssertEq("0.14.0", Read("VERSION").Trim());
     var main = Read("src", "PcAgent.App", "MainForm.cs");
     Assert(main.Contains("WrapText = true") &&
         main.Contains("ButtonRow(_gpuModeCpu, _gpuModeAuto)"),
@@ -7936,6 +7946,920 @@ Test("v0.13.1: GPU naam kata nahi, plan target baghair quotes", () =>
     var notVerb = TaskPlanner.Plan("openai check karo");
     Assert(notVerb.Intent == "check",
         "openai ke andar open verb nahi: " + notVerb.Intent);
+});
+
+
+Test("areaC gpu: Basic/Remote exclude, bench dawa sach text", () =>
+{
+    // VRAM likha ho tab bhi Basic/Remote GPU nahi.
+    var basic = GpuCompute.MakeDevice(
+        "Microsoft Basic Display Adapter", 8L << 30, null);
+    var remote = GpuCompute.MakeDevice(
+        "Microsoft Remote Display Adapter", 8L << 30, null);
+    Assert(GpuCompute.IsExcludedAdapter(basic.Name) &&
+        GpuCompute.IsExcludedAdapter(remote.Name));
+    Assert(GpuCompute.Best(new[] { basic, remote }) is null,
+        "Basic/Remote akelay hon to GPU nahi mila");
+    var intel = GpuCompute.MakeDevice(
+        "Intel(R) UHD Graphics 620", 0, "31.0");
+    Assert(GpuCompute.Best(new[] { basic, intel })!.Name
+        .Contains("Intel"), "asal GPU Basic par jeetay");
+    Assert(!GpuCompute.UiState(new[] { basic, remote })
+        .GpuButtonEnabled, "GPU button band");
+    // Bench naap nahi hota — text dawa nahi karta.
+    var auto = GpuCompute.Decide("auto", new[] { intel },
+        "video");
+    Assert(auto.Reason.Contains("Bench naap abhi nahi") &&
+        !auto.Reason.Contains("tez hoga"), auto.Reason);
+    Assert(GpuCompute.UiState(new[] { intel }).Note
+        .Contains("speed ka dawa nahi"));
+    Assert(GpuCompute.PreferenceDetail("auto")
+        .Contains("wapas Auto"));
+    Assert(!GpuCompute.PreferenceDetail("auto")
+        .Contains("high-performance"));
+});
+
+TestAsync("areaC gpu: CPU chunne CapCut preference wapas Auto", async () =>
+{
+    var settings = new AgentSettings
+    {
+        LoginEmail = "aamir@gmail.com",
+        ComputeMode = "gpu",
+    };
+    var (dispatcher, os, _) = MakeDispatcher(settings: settings);
+    os.CapCutPreference = "gpu";
+    var cpu = await dispatcher.DispatchAsync(
+        CommandObj.Create("gpu.setMode", new { mode = "cpu" },
+            origin: "local"), local: true);
+    Assert(cpu.Ok, cpu.Error?.Message);
+    Assert(os.PreferenceCalls.SequenceEqual(new[] { "auto" }),
+        "CPU par preference Auto: " +
+        string.Join(",", os.PreferenceCalls));
+    Assert(os.CapCutPreference == "auto");
+    Assert(cpu.Data!.ToJsonString().Contains("wapas Auto"),
+        cpu.Data.ToJsonString());
+    // GPU chunne par high-performance wapas.
+    var gpu = await dispatcher.DispatchAsync(
+        CommandObj.Create("gpu.setMode", new { mode = "gpu" },
+            origin: "local"), local: true);
+    Assert(gpu.Ok, gpu.Error?.Message);
+    Assert(os.PreferenceCalls[^1] == "gpu");
+    // GPU na ho (sirf Basic/Remote) to CapCut GPU preference
+    // nahi lagti, wajah saaf.
+    os.GpuDevicesList = new List<GpuDevice>
+    {
+        GpuCompute.MakeDevice(
+            "Microsoft Basic Display Adapter", 8L << 30, null),
+        GpuCompute.MakeDevice(
+            "Microsoft Remote Display Adapter", 8L << 30, null),
+    };
+    int before = os.PreferenceCalls.Count;
+    var apply = await dispatcher.DispatchAsync(
+        CommandObj.Create("gpu.applyCapCut", null,
+            origin: "local"), local: true);
+    Assert(apply.Ok, apply.Error?.Message);
+    Assert(os.PreferenceCalls.Count == before,
+        "bina GPU preference nahi lagi");
+    Assert(apply.Data!.ToJsonString()
+        .Contains("GPU nahi mila"), apply.Data.ToJsonString());
+    // gpu.status bench sach: purani settings value bhi naap
+    // nahi banti.
+    settings.GpuBenchCpuMs = 900;
+    settings.GpuBenchGpuMs = 100;
+    var status = await dispatcher.DispatchAsync(
+        CommandObj.Create("gpu.status"));
+    var json = status.Data!.ToJsonString();
+    Assert(json.Contains("\"benchCpuMs\":null") &&
+        json.Contains("Bench naap abhi nahi hota"), json);
+    Assert(json.Contains("\"excluded\":true"), json);
+    Assert(json.Contains("\"gpuAvailable\":false"), json);
+});
+
+Test("areaC plan: mat/na negation block, kholo na mana nahi", () =>
+{
+    foreach (var hukum in new[]
+    {
+        "Settings mat kholo", "CapCut na kholo",
+        "yeh mat karo", "Save dabao mat",
+        "CapCut band mat karo", "file save na karo",
+        "neeche scroll mat karo",
+    })
+    {
+        var plan = TaskPlanner.Plan(hukum);
+        Assert(plan.Blocked && plan.Intent == "negated" &&
+            plan.Steps.Count == 0,
+            hukum + " -> " + plan.Intent);
+    }
+    // Aakhir wala na = zara, mana nahi.
+    var please = TaskPlanner.Plan("CapCut kholo na");
+    Assert(!please.Blocked && please.Intent == "open",
+        please.Intent);
+    var mile = TaskPlanner.Plan(
+        "CapCut kholo, na mile to batao");
+    Assert(!mile.Blocked && mile.Intent == "open",
+        mile.Intent);
+});
+
+Test("areaC plan: verb forms khol do/dabana/band/save/scroll", () =>
+{
+    var khol = TaskPlanner.Plan("CapCut khol do");
+    Assert(khol.Intent == "open" &&
+        khol.Steps[^1].Target == "CapCut",
+        khol.Intent + "/" + khol.Steps[^1].Target);
+    var dabana = TaskPlanner.Plan("Save button dabana hai");
+    Assert(dabana.Intent == "click" &&
+        dabana.Steps[^1].Target == "Save",
+        dabana.Intent + "/" + dabana.Steps[^1].Target);
+    var band = TaskPlanner.Plan("CapCut band karo");
+    Assert(band.Intent == "close" &&
+        band.Steps[^1].Action == "close" &&
+        band.Steps[^1].Target == "CapCut",
+        band.Intent + "/" + band.Steps[^1].Target);
+    var save = TaskPlanner.Plan("file save karo");
+    Assert(save.Intent == "save" &&
+        save.Steps[^1].Target == "Save", save.Intent);
+    var scroll = TaskPlanner.Plan("neeche scroll karo");
+    Assert(scroll.Intent == "scroll" &&
+        scroll.Steps[^1].Target == "down", scroll.Intent);
+    var up = TaskPlanner.Plan("upar scroll karo");
+    Assert(up.Intent == "scroll" &&
+        up.Steps[^1].Target == "up", up.Intent);
+});
+
+Test("areaC plan: sensitive word boundary, facebook login/passcode", () =>
+{
+    var foot = TaskPlanner.Plan("footpath check karo");
+    Assert(!foot.Blocked && foot.Intent == "check",
+        "footpath mein otp nahi: " + foot.Intent);
+    Assert(TaskPlanner.Plan("otp likho").Blocked);
+    Assert(TaskPlanner.Plan("facebook login karo").Blocked,
+        "facebook login block");
+    Assert(TaskPlanner.Plan("passcode likho").Blocked,
+        "passcode block");
+    Assert(TaskPlanner.Plan("password likho").Blocked);
+});
+
+Test("areaC plan: type text filler se kharab nahi, do mein field sahi", () =>
+{
+    var t1 = TaskPlanner.Plan(
+        "search box mein the cat likho");
+    Assert(t1.Steps[^1].Text == "the cat" &&
+        t1.Steps[^1].Target == "search box",
+        $"text={t1.Steps[^1].Text} field={t1.Steps[^1].Target}");
+    var t2 = TaskPlanner.Plan(
+        "search box mein do likh do");
+    Assert(t2.Steps[^1].Text == "do" &&
+        t2.Steps[^1].Target == "search box",
+        $"text={t2.Steps[^1].Text} field={t2.Steps[^1].Target}");
+    var t3 = TaskPlanner.Plan(
+        "name field mein Aamir likh do");
+    Assert(t3.Steps[^1].Text == "Aamir" &&
+        t3.Steps[^1].Target == "name field",
+        $"text={t3.Steps[^1].Text} field={t3.Steps[^1].Target}");
+    var t4 = TaskPlanner.Plan("the quick brown fox likho");
+    Assert(t4.Steps[^1].Text == "the quick brown fox",
+        t4.Steps[^1].Text ?? "null");
+    var t5 = TaskPlanner.Plan("type the cat in search box");
+    Assert(t5.Steps[^1].Text == "the cat" &&
+        t5.Steps[^1].Target == "search box",
+        $"text={t5.Steps[^1].Text} field={t5.Steps[^1].Target}");
+    var t6 = TaskPlanner.Plan(
+        "note mein likho ke ghar mein hoon");
+    Assert(t6.Steps[^1].Text == "ghar mein hoon" &&
+        t6.Steps[^1].Target == "note",
+        $"text={t6.Steps[^1].Text} field={t6.Steps[^1].Target}");
+});
+
+Test("areaC speed: digest cache hit shart + collect hadd", () =>
+{
+    UiElementInfo El(string n, int i) => new(n, "", "Button",
+        "", 0, 0, 10, 10, true, false, false, false,
+        Array.Empty<string>(), null, 0, i);
+    var disp = new UiDisplayInfo(1920, 1080, 1.5, 0, 0);
+    var now = DateTimeOffset.UtcNow;
+    // Chhoti screen (30 element, truncated nahi): baray max
+    // par bhi hit — purani shart kabhi hit nahi deti thi.
+    var small = new UiDigest("W", "p", disp,
+        Enumerable.Range(0, 30).Select(i => El("E" + i, i))
+            .ToList(), false, null);
+    var cache = new DigestCache();
+    cache.Put(small, now);
+    Assert(cache.TryGetFor(500, now.AddMilliseconds(100),
+        out var hit) && hit.Elements.Count == 30);
+    // Truncated chhota digest baray max par hit nahi.
+    var trunc = new UiDigest("W", "p", disp,
+        Enumerable.Range(0, 50).Select(i => El("E" + i, i))
+            .ToList(), true, null);
+    cache.Put(trunc, now);
+    int hitsBefore = cache.Hits;
+    Assert(!cache.TryGetFor(500, now.AddMilliseconds(100),
+        out _), "truncated 50, max 500 hit nahi");
+    Assert(cache.Hits == hitsBefore,
+        "miss par hit gintee nahi barhti");
+    Assert(cache.TryGetFor(50, now.AddMilliseconds(100),
+        out _), "truncated 50, max 50 hit");
+    // Zyada elements: max tak trim, max paar nahi.
+    var big = new UiDigest("W", "p", disp,
+        Enumerable.Range(0, 500).Select(i => El("E" + i, i))
+            .ToList(), true, null);
+    cache.Put(big, now);
+    Assert(cache.TryGetFor(50, now.AddMilliseconds(100),
+        out var trimmed) && trimmed.Elements.Count == 50 &&
+        trimmed.Truncated);
+    // Collect hadd max ke hisaab se.
+    AssertEq(200, UiMatching.CollectLimit(50));
+    AssertEq(2000, UiMatching.CollectLimit(500));
+    AssertEq(100, UiMatching.CollectLimit(10));
+    AssertEq(2500, UiMatching.CollectLimit(5000));
+});
+
+TestAsync("areaC speed: batch before/after digest sirf zaroorat", async () =>
+{
+    // Bina guard/diff: batch koi before/after digest nahi
+    // leta (wait step khud bhi digest nahi leta).
+    var (d1, os1, _) = MakeDispatcher();
+    var plain = await d1.DispatchAsync(
+        CommandObj.Create("ui.batch", new
+        {
+            steps = new object[]
+            {
+                new { action = "wait", ms = 1 },
+            },
+        }));
+    Assert(plain.Ok, plain.Error?.Message);
+    Assert(!os1.Calls.Contains("ui.digest"),
+        "plain batch digest nahi: " +
+        string.Join(",", os1.Calls));
+    Assert(plain.Data!.ToJsonString()
+        .Contains("\"screenDiff\":null"));
+    // screenDiff manga to before+after dono.
+    var (d2, os2, _) = MakeDispatcher();
+    var diff = await d2.DispatchAsync(
+        CommandObj.Create("ui.batch", new
+        {
+            screenDiff = true,
+            steps = new object[]
+            {
+                new { action = "wait", ms = 1 },
+            },
+        }));
+    Assert(diff.Ok, diff.Error?.Message);
+    AssertEq(2, os2.Calls.Count(c => c == "ui.digest"),
+        "diff par before+after");
+    Assert(diff.Data!.ToJsonString().Contains("screenDiff") &&
+        !diff.Data.ToJsonString()
+            .Contains("\"screenDiff\":null"));
+    // Sirf guard: pehle wala ek digest, after wala nahi.
+    var (d3, os3, _) = MakeDispatcher();
+    var guard = await d3.DispatchAsync(
+        CommandObj.Create("ui.batch", new
+        {
+            expectWindow = "PageCommand",
+            steps = new object[]
+            {
+                new { action = "wait", ms = 1 },
+            },
+        }));
+    Assert(guard.Ok, guard.Error?.Message);
+    AssertEq(1, os3.Calls.Count(c => c == "ui.digest"),
+        "guard par sirf before digest");
+});
+
+Test("areaC source pin: UIA cache asal, CapCut button GPU check, refresh layout", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }
+            .Concat(parts).ToArray()));
+    AssertEq("0.14.0", Read("VERSION").Trim(),
+        "version bump nahi");
+    var uia = Read("src", "PcAgent.App", "UiAutomationLayer.cs");
+    Assert(uia.Contains("GetUpdatedCache(cache)") &&
+        uia.Contains("GetFirstChild(el, cache)") &&
+        uia.Contains("GetNextSibling(child, cache)") &&
+        uia.Contains("TryGetCachedPattern") &&
+        uia.Contains("el.Cached") &&
+        uia.Contains("CollectLimit(maxElements)"),
+        "CacheRequest asal istemal + collect hadd");
+    Assert(!uia.Contains("_ = cached"),
+        "cache bana kar phenkna khatam");
+    var main = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(main.Contains("_capcutGpuBtn.Enabled = enabled") &&
+        main.Contains("GpuCompute.Best(devices) is null") &&
+        main.Contains("GpuCompute.ModeAuto") &&
+        main.Contains("GetPreferredSize(") &&
+        main.Contains("PerformLayout()"),
+        "CapCut button GPU check + CPU Auto + refresh layout");
+});
+
+
+
+// ---------- area A: login/relay/STOP jad fixes ----------
+
+Test("areaA settings: ek saath saves lock + unique tmp, file saaf", () =>
+{
+    var dir = TempDir("areaA-settings-save");
+    var path = Path.Combine(dir, "settings.json");
+    var results = new bool[32];
+    Parallel.For(0, results.Length, i =>
+    {
+        results[i] = new AgentSettings
+        {
+            DeviceId = "dev-" + i,
+            DeviceName = "PC-" + i,
+        }.Save(path);
+    });
+    Assert(results.All(r => r), "sab concurrent saves kamyab");
+    var loaded = AgentSettings.Load(path);
+    Assert(loaded.DeviceId.StartsWith("dev-"),
+        "aakhri save ki poori file, aadhi nahi: " + loaded.DeviceId);
+    AssertEq(0, Directory.GetFiles(dir, "*.tmp").Length,
+        "tmp files peeche nahi rahein");
+});
+
+Test("areaA login: startup STOP ON ho to mehfooz session revoke", () =>
+{
+    var dir = TempDir("areaA-stop-startup");
+    var path = Path.Combine(dir, "login.json");
+    var login = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path));
+    Assert(login.SetupLocal(
+        "aamir@gmail.com", "password123", "password123").Ok);
+    Assert(login.Session.IsLoggedIn());
+    // Restart, STOP persisted ON: session wapas nahi ana chahiye.
+    var logs = new List<string>();
+    var stopped = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path),
+        logEvent: (evt, _) => logs.Add(evt),
+        emergencyStopped: true);
+    Assert(stopped.IsConfigured, "credential mehfooz rehta hai");
+    Assert(!stopped.Session.IsLoggedIn(),
+        "STOP ON + login ON ek saath nahi");
+    Assert(logs.Contains("login_session_revoked_stop"),
+        string.Join(",", logs));
+    var saved = new ProtectedJsonStore<LoginCredentialDocument>(path)
+        .Load();
+    AssertEq("", saved.SessionId, "mehfooz session file se saaf");
+    // Dobara ON ke baad aam login chalega.
+    Assert(stopped.LoginLocal("aamir@gmail.com", "password123").Ok);
+    Assert(stopped.Session.IsLoggedIn());
+    // STOP OFF restart par session barqarar (purana rule).
+    var restarted = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(path));
+    Assert(restarted.Session.IsLoggedIn(),
+        "STOP OFF ho to session mehfooz wapas");
+});
+
+Test("areaA login: session persist nakami log + status, khamosh nahi", () =>
+{
+    var dir = TempDir("areaA-persist-fail");
+    var path = Path.Combine(dir, "login.json");
+    int protectCalls = 0;
+    bool failProtect = false;
+    byte[] Protect(byte[] b)
+    {
+        protectCalls++;
+        // Pehli save (credential) theek, session save nakam.
+        if (failProtect || protectCalls > 1)
+            throw new InvalidOperationException("dpapi band");
+        return b;
+    }
+    var logs = new List<string>();
+    var now = DateTimeOffset.UtcNow;
+    var login = new LoginService(
+        new ProtectedJsonStore<LoginCredentialDocument>(
+            path, Protect, b => b),
+        clock: () => now,
+        logEvent: (evt, _) => logs.Add(evt));
+    var setup = login.SetupLocal(
+        "aamir@gmail.com", "password123", "password123");
+    Assert(setup.Ok, setup.Message);
+    Assert(setup.Message.Contains("mehfooz save nahi"),
+        "message mein warning: " + setup.Message);
+    Assert(login.SessionPersistFailed, "status flag on");
+    Assert(login.PersistStatusText.Length > 0, "status line hai");
+    Assert(logs.Contains("login_session_persist_failed"),
+        string.Join(",", logs));
+    // Save theek ho jaye to renewal par warning khatam.
+    failProtect = false;
+    protectCalls = 0;
+    // Protect ab pehli call par theek hai; renewal save chalega.
+    now = now.AddHours(10);
+    Assert(login.Session.TouchActivity(now), "sliding renewal");
+    Assert(!login.SessionPersistFailed,
+        "kamyab save par warning saaf");
+    // Clear nakami: logout par file mein purana session reh
+    // jaye to flag/log, dobara logout par retry kamyab.
+    failProtect = true;
+    login.Logout();
+    Assert(login.SessionPersistFailed, "clear nakami flag");
+    failProtect = false;
+    protectCalls = 0;
+    login.Logout();
+    Assert(!login.SessionPersistFailed, "clear retry kamyab");
+    var saved = new ProtectedJsonStore<LoginCredentialDocument>(path)
+        .Load();
+    AssertEq("", saved.SessionId, "purana session file se saaf");
+});
+
+Test("areaA relay: benign error offline nahi, auth reject lamba backoff", () =>
+{
+    Assert(RelayReconnect.IsBenignRelayError("unknown_message_type"));
+    Assert(RelayReconnect.IsBenignRelayError("already_authenticated"));
+    Assert(!RelayReconnect.IsBenignRelayError("bad_device_token"));
+    Assert(RelayReconnect.IsAuthRejectCode("unknown_device"));
+    Assert(RelayReconnect.IsAuthRejectCode("bad_device_token"));
+    Assert(!RelayReconnect.IsAuthRejectCode("unknown_message_type"));
+    AssertEq(RelayReconnect.AuthRejectBackoffMs,
+        RelayReconnect.WaitMs(100, 4003,
+            authRejectedOrTokenMissing: true));
+    Assert(RelayReconnect.AuthRejectBackoffMs >= 30_000,
+        "lamba backoff");
+    // Aam reconnect tez hi rehta hai.
+    AssertEq(100, RelayReconnect.WaitMs(100, null));
+    AssertEq(RelayReconnect.ReplacedWaitMs,
+        RelayReconnect.WaitMs(100, 4000));
+});
+
+Test("areaA source pins: renewal relay, freshUntil, STOP tasdeeq", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    string Read(params string[] parts) =>
+        File.ReadAllText(Path.Combine(
+            new[] { root }.Concat(parts).ToArray()))
+            .Replace("\r\n", "\n");
+    var host = Read("src", "PcAgent.App", "AgentHost.cs");
+    Assert(host.Contains(
+               "LoginSession.Renewed += _ => SendLoginStatusToRelay()"),
+        "sliding renewal par relay ko login_status");
+    Assert(host.Contains("freshUntilMs") &&
+           host.Contains("emergencyStopped: Stop.IsStopped"),
+        "fresh expiry alag + startup STOP session revoke");
+    var relay = Read("src", "PcAgent.App", "RelayClient.cs");
+    Assert(relay.Contains("freshUntil =") &&
+           relay.Contains("IsBenignRelayError(code)") &&
+           relay.Contains("conn.AuthRejected || conn.TokenMissing"),
+        "relay freshUntil + benign offline jhoot nahi + lamba backoff");
+    var main = Read("src", "PcAgent.App", "MainForm.cs");
+    int tasdeeq = main.IndexOf("STOP ki tasdeeq",
+        StringComparison.Ordinal);
+    int stopCall = main.IndexOf("_host.Stop.Stop();",
+        StringComparison.Ordinal);
+    Assert(tasdeeq >= 0 && stopCall > tasdeeq &&
+           main.Contains("MessageBoxDefaultButton.Button2") &&
+           main.Contains("jawab != DialogResult.Yes"),
+        "STOP pehle tasdeeq, default Nahi, phir stop");
+});
+
+
+// ---------- area B: patti/click/typing jad fix ----------
+Test("area B patti: Region dispose, Show se pehle Place", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }
+            .Concat(parts).ToArray())).Replace("\r\n", "\n");
+    AssertEq("0.14.0", Read("VERSION").Trim());
+    var pill = Read("src", "PcAgent.App", "StatusPillForm.cs");
+    // Purana Region dispose hota hai (GDI leak nahi), paint
+    // clip clone bhi.
+    Assert(pill.Contains("old?.Dispose()") &&
+           pill.Contains("using var oldClip = g.Clip"),
+        "Region/clip dispose leak band");
+    // PlacePill Show se pehle: default jagah ki jhalak nahi.
+    int place = pill.IndexOf("PlacePill(forcePlace);",
+        StringComparison.Ordinal);
+    int show = pill.IndexOf("if (!Visible) Show();",
+        StringComparison.Ordinal);
+    Assert(place >= 0 && show > place,
+        "Show se pehle Place");
+});
+
+Test("area B timer: lambi akeli command jhooti paused nahi, batch stall ruka", () =>
+{
+    var now = new DateTimeOffset(2027, 1, 1, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    // Akeli lambi command: progress expected nahi, 5 minute
+    // khamoshi par bhi Working, paused kabhi nahi.
+    var id = tracker.Begin("Shell command", "Export chal raha",
+        id: "c1", expectProgress: false);
+    now = now.AddMinutes(5);
+    var snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Working, snap.State);
+    AssertEq("5:00", snap.ElapsedText);
+    AssertEq("0:00", snap.PausedText);
+    tracker.CompleteCommand(id);
+    // Batch: har step progress expected hai, stall par ruka
+    // wajah ke saath (purana usool barqarar).
+    var batch = new WorkStatusTracker(() => now);
+    var bid = batch.Begin("Batch kaam", "Step 1", 0, 10,
+        id: "b1", groupKey: "Batch kaam",
+        workNameExplicit: true, expectProgress: true);
+    now = now.AddSeconds(65);
+    snap = batch.Snapshot();
+    AssertEq(WorkPillState.Paused, snap.State);
+    Assert(snap.Reason.Contains("progress nahi"), snap.Reason);
+    batch.Progress(bid, 1, 10, "Step 2");
+    AssertEq(WorkPillState.Working, batch.Snapshot().State);
+});
+
+Test("area B timer: groupKey khali alag kaam purane timer mein join nahi", () =>
+{
+    var now = new DateTimeOffset(2027, 1, 1, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    // Pehla kaam groupKey khali, darmiyan mein doosra khali
+    // groupKey wala kaam: naya timer, purana join nahi.
+    var id = tracker.Begin("Pehla kaam", "Step", id: "c1");
+    now = now.AddSeconds(40);
+    tracker.CompleteCommand(id);
+    now = now.AddSeconds(10);
+    var id2 = tracker.Begin("Doosra kaam", "Step", id: "c2");
+    Assert(id != id2, "alag session");
+    var snap = tracker.Snapshot();
+    AssertEq("Doosra kaam", snap.WorkName);
+    AssertEq("0:00", snap.ElapsedText);
+    tracker.CompleteCommand(id2);
+    // Khali groupKey purane par wazeh naya task bhi alag.
+    now = now.AddSeconds(30);
+    tracker.Begin("Wazeh task", "Step", id: "c3",
+        groupKey: "Wazeh task", workNameExplicit: true);
+    snap = tracker.Snapshot();
+    AssertEq("Wazeh task", snap.WorkName);
+    AssertEq("0:00", snap.ElapsedText);
+    // Wazeh task ke andar khali groupKey step wahi task
+    // jaari rakhta hai (timer reset nahi).
+    now = now.AddSeconds(20);
+    tracker.CompleteCommand(snap.StepName == "" ? null : "c3");
+    now = now.AddSeconds(5);
+    tracker.Begin("Screen ki tasveer li", null, id: "c4");
+    snap = tracker.Snapshot();
+    AssertEq("Wazeh task", snap.WorkName);
+    AssertEq("0:25", snap.ElapsedText);
+});
+
+TestAsync("area B fast-lane: digest/find/search patti session nahi banate", async () =>
+{
+    var now = new DateTimeOffset(2027, 1, 1, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    var (dispatcher, _, _) = MakeDispatcher(workStatus: tracker);
+    // Akelay fast-lane command: na patti, na session.
+    Assert((await dispatcher.DispatchAsync(
+        CommandObj.Create("ui.digest"))).Ok);
+    Assert((await dispatcher.DispatchAsync(
+        CommandObj.Create("ui.find",
+            new { name = "Settings" }))).Ok);
+    Assert((await dispatcher.DispatchAsync(
+        CommandObj.Create("pc.search",
+            new { query = "capcut" }))).Ok);
+    var snap = tracker.Snapshot();
+    Assert(!snap.PillVisible && !snap.ViewWorkButtonVisible &&
+           snap.ElapsedText == "0:00",
+        "fast-lane se session nahi bana");
+    // Chal rahe task ke darmiyan fast-lane task ko nahi
+    // chhedega: naam/gintee/darmiyan halat wahi.
+    var batch = await dispatcher.DispatchAsync(
+        CommandObj.Create("gui.batch", new
+        {
+            workName = "Poora task",
+            actions = new object[]
+            {
+                new { action = "wait", ms = 1 },
+                new { action = "wait", ms = 1 },
+            },
+        }));
+    Assert(batch.Ok, batch.Error?.Message);
+    now = now.AddSeconds(30);
+    Assert((await dispatcher.DispatchAsync(
+        CommandObj.Create("ui.digest"))).Ok);
+    Assert((await dispatcher.DispatchAsync(
+        CommandObj.Create("pc.search",
+            new { query = "capcut" }))).Ok);
+    snap = tracker.Snapshot();
+    AssertEq("Poora task", snap.WorkName);
+    Assert(snap.BetweenCommands && snap.PillVisible,
+        "task darmiyan barqarar");
+    AssertEq("0:30", snap.ElapsedText);
+});
+
+TestAsync("area B click: image coordinate conversion production params + region dims", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    // Full screenshot 1280x720 (1920x1080 physical, 150%):
+    // image (1130,167) -> physical (1695,250).
+    var full = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new
+        {
+            imageX = 1130, imageY = 167,
+            imageWidth = 1280, imageHeight = 720,
+            expectName = "Notifications",
+        }));
+    Assert(full.Ok, full.Error?.Message);
+    AssertEq((1695, 250),
+        (os.LastMouseClick!.Value.X, os.LastMouseClick.Value.Y));
+    Assert(full.Data!.ToJsonString()
+        .Contains("\"convertedFromImage\":true"),
+        full.Data.ToJsonString());
+    // Region screenshot: origin (100,200), region 800x600,
+    // image 400x300, point (100,50) -> (300,300).
+    var region = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new
+        {
+            imageX = 100, imageY = 50,
+            imageWidth = 400, imageHeight = 300,
+            regionWidth = 800, regionHeight = 600,
+            originX = 100, originY = 200,
+        }));
+    Assert(region.Ok, region.Error?.Message);
+    AssertEq((300, 300),
+        (os.LastMouseClick!.Value.X, os.LastMouseClick.Value.Y));
+    // x/y image point ke tor par bhi (image dims ke saath).
+    var xy = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new
+        {
+            x = 640, y = 360,
+            imageWidth = 1280, imageHeight = 720,
+        }));
+    Assert(xy.Ok, xy.Error?.Message);
+    AssertEq((960, 540),
+        (os.LastMouseClick!.Value.X, os.LastMouseClick.Value.Y));
+    // Adhooray dims / image se bahir point: click nahi.
+    int clicksBefore = os.Calls.Count(c => c == "mouse.click");
+    var badDims = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new
+        { imageX = 10, imageY = 10 }));
+    Assert(!badDims.Ok, "dims baghair image click mana");
+    var outside = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new
+        {
+            imageX = 1280, imageY = 10,
+            imageWidth = 1280, imageHeight = 720,
+        }));
+    Assert(!outside.Ok, "image se bahir point mana");
+    var halfRegion = await dispatcher.DispatchAsync(
+        CommandObj.Create("mouse.click", new
+        {
+            imageX = 10, imageY = 10,
+            imageWidth = 400, imageHeight = 300,
+            regionWidth = 800,
+        }));
+    Assert(!halfRegion.Ok, "aadha region mana");
+    AssertEq(clicksBefore,
+        os.Calls.Count(c => c == "mouse.click"));
+    // Screenshot result region dims deta hai (resize se
+    // pehle walay), image dims alag.
+    var shot = await dispatcher.DispatchAsync(
+        CommandObj.Create("screen.screenshot", new
+        {
+            x = 100, y = 200, width = 800, height = 600,
+            maxWidth = 400,
+        }));
+    Assert(shot.Ok, shot.Error?.Message);
+    var shotJson = shot.Data!.ToJsonString();
+    Assert(shotJson.Contains("\"width\":400") &&
+           shotJson.Contains("\"height\":300") &&
+           shotJson.Contains("\"regionWidth\":800") &&
+           shotJson.Contains("\"regionHeight\":600") &&
+           shotJson.Contains("\"originX\":100") &&
+           shotJson.Contains("\"originY\":200"), shotJson);
+    // gui.batch click action mein bhi image params chalein.
+    var batch = await dispatcher.DispatchAsync(
+        CommandObj.Create("gui.batch", new
+        {
+            actions = new object[]
+            {
+                new
+                {
+                    action = "click", imageX = 1130,
+                    imageY = 167, imageWidth = 1280,
+                    imageHeight = 720,
+                },
+            },
+        }));
+    Assert(batch.Ok, batch.Error?.Message);
+    AssertEq((1695, 250),
+        (os.LastMouseClick!.Value.X, os.LastMouseClick.Value.Y));
+    // Pure hisaab region ke saath.
+    AssertEq((300, 300), CoordinateMap.ImageRegionToPhysical(
+        100, 50, 400, 300, 100, 200, 800, 600));
+});
+
+Test("area B click: under null andha nahi, right/double Enter fallback nahi", () =>
+{
+    UiElementInfo El(string name, string id, int x, int y,
+        int w, int h, bool off = false) => new(name, id,
+        "Button", "", x, y, w, h, true, off, false, false,
+        Array.Empty<string>(), null, 0, 0);
+    var info = El("Save", "saveBtn", 100, 100, 80, 40);
+    // Under wahi element: center click (right/double bhi).
+    AssertEq(ClickFallback.CenterClick, UiClickPlan.Decide(
+        "right", 1, info, El("Save", "saveBtn", 100, 100, 80, 40)).Action);
+    AssertEq(ClickFallback.CenterClick, UiClickPlan.Decide(
+        "left", 2, info, El("Save", "", 110, 110, 20, 20)).Action);
+    // Under null: andha center click kabhi nahi; left single
+    // Enter, right/double saaf refuse.
+    AssertEq(ClickFallback.KeyboardEnter, UiClickPlan.Decide(
+        "left", 1, info, null).Action);
+    AssertEq(ClickFallback.Refuse, UiClickPlan.Decide(
+        "right", 1, info, null).Action);
+    AssertEq(ClickFallback.Refuse, UiClickPlan.Decide(
+        "left", 2, info, null).Action);
+    // Under doosra element: wahi usool.
+    var other = El("Delete", "delBtn", 100, 100, 80, 40);
+    AssertEq(ClickFallback.KeyboardEnter, UiClickPlan.Decide(
+        "left", 1, info, other).Action);
+    AssertEq(ClickFallback.Refuse, UiClickPlan.Decide(
+        "right", 1, info, other).Action);
+    AssertEq(ClickFallback.Refuse, UiClickPlan.Decide(
+        "left", 2, info, other).Action);
+    // Khali naam walay alag element same nahi bante.
+    Assert(!UiMatching.SameElement(
+        El("", "", 0, 0, 80, 40), El("", "", 500, 500, 80, 40)),
+        "khali naam pehchan nahi");
+    // Offscreen right click bhi refuse, Enter nahi.
+    AssertEq(ClickFallback.Refuse, UiClickPlan.Decide(
+        "right", 1, El("Save", "s", 0, 0, 80, 40, off: true),
+        null).Action);
+    // Source pin: purana andha rasta gaya.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var uia = File.ReadAllText(Path.Combine(dir!.FullName,
+        "src", "PcAgent.App", "UiAutomationLayer.cs"));
+    Assert(uia.Contains("UiClickPlan.Decide") &&
+           !uia.Contains("same || under is null"),
+        "under null andha click gaya");
+});
+
+TestAsync("area B typing: 200 truncation overwrite nahi, append repair before mehfooz, focus mismatch Ctrl+A nahi, readback poll", async () =>
+{
+    // 200 se lambi before value: expected/repair poori
+    // before samet, kata hua hissa kabhi overwrite nahi.
+    var before = new string('a', 250);
+    AssertEq(before + "XYZ",
+        TypingPlan.Expected(false, before, "XYZ"));
+    AssertEq(before + "XYZ",
+        TypingPlan.RepairText(false, before, "XYZ"));
+    // Append round2 repair sirf naya text nahi.
+    AssertEq("purana naya",
+        TypingPlan.RepairText(false, "purana ", "naya"));
+    // Before maloom nahi / newline wala: repair null,
+    // Ctrl+A nahi chalega.
+    Assert(TypingPlan.Expected(false, null, "x") is null);
+    Assert(TypingPlan.RepairText(false, null, "x") is null);
+    Assert(TypingPlan.RepairText(false, "line1\nline2", "x")
+        is null, "newline before keyboard repair mana");
+    AssertEq("x", TypingPlan.RepairText(true, before, "x"));
+    // Focus match: wahi element / inner editor haan, doosri
+    // field / null / password nahi.
+    UiElementInfo Field(string name, string id, int x, int y,
+        int w, int h, bool pw = false) => new(name, id, "Edit",
+        "", x, y, w, h, true, false, true, pw,
+        new[] { "value" }, "", 0, 0);
+    var target = Field("Search", "searchBox", 400, 230, 300, 40);
+    Assert(UiMatching.FocusMatches(target,
+        Field("Search", "searchBox", 400, 230, 300, 40)));
+    Assert(UiMatching.FocusMatches(target,
+        Field("", "", 402, 232, 296, 36)), "inner editor");
+    Assert(!UiMatching.FocusMatches(target,
+        Field("Address", "addr", 400, 400, 300, 40)),
+        "doosri field mismatch");
+    Assert(!UiMatching.FocusMatches(target, null));
+    Assert(!UiMatching.FocusMatches(target,
+        Field("Search", "searchBox", 400, 230, 300, 40,
+            pw: true)), "password focus kabhi match nahi");
+    // Readback poll: sust value teesri read par exact.
+    var values = new Queue<string?>(
+        new[] { "purana ", "purana na", "purana naya" });
+    var poll = await ReadbackPoll.UntilExactAsync(
+        () => Task.FromResult(values.Dequeue()),
+        "purana naya", timeoutMs: 1000, intervalMs: 100,
+        CancellationToken.None, _ => Task.CompletedTask);
+    Assert(poll.Exact && poll.Reads == 3, "poll exact");
+    var timeout = await ReadbackPoll.UntilExactAsync(
+        () => Task.FromResult<string?>("adhoora"),
+        "poora", timeoutMs: 200, intervalMs: 100,
+        CancellationToken.None, _ => Task.CompletedTask);
+    Assert(!timeout.Exact && timeout.Last == "adhoora" &&
+           timeout.Reads == 3, "poll hadd par rukay");
+    // Dispatcher keyboard.type readback exact saboot.
+    var (dispatcher, os, _) = MakeDispatcher();
+    var typed = await dispatcher.DispatchAsync(
+        CommandObj.Create("keyboard.type",
+            new { text = "Settings" }));
+    Assert(typed.Ok, typed.Error?.Message);
+    Assert(typed.Data!.ToJsonString()
+        .Contains("\"readbackExact\":true"),
+        typed.Data.ToJsonString());
+    // Source pin: Windows layer poori value, focus confirm,
+    // poll; kata digest value before nahi banta.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }
+            .Concat(parts).ToArray()));
+    var uia = Read("src", "PcAgent.App", "UiAutomationLayer.cs");
+    Assert(uia.Contains("string? beforeFull = SafeValue(el)") &&
+           uia.Contains("TypingPlan.RepairText") &&
+           uia.Contains("UiMatching.FocusMatches") &&
+           uia.Contains("ReadbackPoll.UntilExactAsync") &&
+           uia.Contains("valueTruncated") &&
+           !uia.Contains("string before = info.Value"),
+        "typing jad fix source mein");
+    var win = Read("src", "PcAgent.App", "WindowsOsLayer.cs");
+    Assert(win.Contains("rx, ry, rw, rh"),
+        "screenshot region dims return");
+});
+
+// ---------- v0.14.0 STOP + devices version ----------
+Test("v0.14.0: STOP patti visible, timer paused, gintee band, saaf halat", () =>
+{
+    var now = new DateTimeOffset(2027, 1, 1, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    // Kaam na ho tab bhi STOP saaf dikhe, button nahi.
+    tracker.SetExternal(stopped: true, offline: false);
+    var snap = tracker.Snapshot();
+    Assert(snap.PillVisible && !snap.TimerRunning &&
+           !snap.ViewWorkButtonVisible &&
+           snap.State == WorkPillState.Stopped &&
+           snap.Label == "STOP hai" &&
+           snap.Reason.Contains("Dobara ON"),
+        "kaam baghair STOP halat saaf");
+    tracker.SetExternal(stopped: false, offline: false);
+    Assert(!tracker.Snapshot().PillVisible,
+        "Dobara ON + kaam na ho to patti chhup jaye");
+
+    var id = tracker.Begin("Video batch", "Export", 3, 10);
+    now = now.AddSeconds(30);
+    tracker.Progress(id, 4, 10, "Export");
+    tracker.SetExternal(stopped: true, offline: false);
+    now = now.AddMinutes(5);
+    // STOP doran progress/step/complete sab band.
+    tracker.Progress(id, 9, 10, "Agla step");
+    tracker.UpdateStep(id, "Agla step", 9, 10);
+    tracker.Complete(id);
+    snap = tracker.Snapshot();
+    Assert(snap.PillVisible && !snap.TimerRunning &&
+           snap.State == WorkPillState.Stopped &&
+           snap.Label == "STOP hai" &&
+           snap.ProgressText == "4/10" &&
+           snap.StepName == "Export" &&
+           snap.ElapsedText == "0:30" &&
+           snap.PausedText == "0:00" &&
+           snap.StoppedText == "5:00",
+        $"STOP freeze: {snap.ProgressText} {snap.ElapsedText} " +
+        $"{snap.PausedText} {snap.StoppedText}");
+    var payload = System.Text.Json.JsonSerializer.Serialize(
+        snap.ToPayload());
+    Assert(payload.Contains("\"timerRunning\":false") &&
+           payload.Contains("\"pillVisible\":true") &&
+           payload.Contains("\"stoppedText\":\"5:00\""),
+        payload);
+    // Dobara ON: timer wahin se jaari, jump nahi, gintee
+    // phir barh sakti hai.
+    tracker.SetExternal(stopped: false, offline: false);
+    now = now.AddSeconds(10);
+    snap = tracker.Snapshot();
+    Assert(snap.TimerRunning && snap.PillVisible &&
+           snap.ElapsedText == "0:40" &&
+           snap.StoppedText == "5:00" &&
+           snap.PauseEvents!.Any(e =>
+               e.Reason.Contains("STOP hai") &&
+               e.DurationText == "5:00"),
+        "Dobara ON par wahin se jaari");
+    tracker.Progress(id, 5, 10, "Export");
+    AssertEq("5/10", tracker.Snapshot().ProgressText);
+    // Source pin: auth par asal version relay ko jaye.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }
+            .Concat(parts).ToArray()));
+    AssertEq("0.14.0", Read("VERSION").Trim());
+    var relayClient = Read("src", "PcAgent.App",
+        "RelayClient.cs");
+    Assert(relayClient.Contains("appVersion = AppVersion.Current") &&
+           relayClient.Contains(
+               "deviceName = _host.Settings.DeviceName"),
+        "auth par appVersion/deviceName jaye");
 });
 
 int passed = 0, failed = 0;
@@ -7992,14 +8916,37 @@ sealed class FakeOs : IOsLayer
         LastScreenshotMaxWidth = mw;
         LastScreenshotOptions = options;
         LastScreenshotRegion = (x, y, w, h);
+        // Asal layer jaisa: region physical dims alag, image
+        // dims resize ke baad walay.
+        int regionW = w ?? 1920, regionH = h ?? 1080;
+        int imageW = Math.Min(mw ?? regionW, regionW);
+        int imageH = Math.Max(1, regionH * imageW / regionW);
         return Done("screenshot", new ScreenshotResult(
-            options?.NormalizedFormat ?? "jpeg", mw ?? 1920, 1080, ScreenshotBase64));
+            options?.NormalizedFormat ?? "jpeg", imageW, imageH,
+            ScreenshotBase64, 1920, 1080, 1.5, x ?? 0, y ?? 0,
+            regionW, regionH));
     }
     public Task MouseMoveAsync(int x, int y, CancellationToken ct) => Done("mouse.move");
-    public Task MouseClickAsync(int? x, int? y, string b, int c, CancellationToken ct) => Done("mouse.click");
+    public (int? X, int? Y, string Button, int Count)?
+        LastMouseClick { get; private set; }
+    public Task MouseClickAsync(int? x, int? y, string b, int c, CancellationToken ct)
+    {
+        LastMouseClick = (x, y, b, c);
+        return Done("mouse.click");
+    }
     public Task MouseDragAsync(int a, int b, int c, int d, int dur, CancellationToken ct) => Done("mouse.drag");
     public Task MouseScrollAsync(int? x, int? y, int dy, int dx, CancellationToken ct) => Done("mouse.scroll");
-    public Task KeyboardTypeAsync(string text, CancellationToken ct) => Done("keyboard.type");
+    public Task KeyboardTypeAsync(string text, CancellationToken ct)
+    {
+        // Asal field jaisa: focused element ki value badhe,
+        // taake readback poll exact par rukay.
+        var focused = UiElements.FirstOrDefault(e => e.Focused);
+        if (focused is not null && !focused.IsPassword &&
+            focused.Value is not null)
+            UiElements[UiElements.IndexOf(focused)] =
+                focused with { Value = focused.Value + text };
+        return Done("keyboard.type");
+    }
     public Task KeyboardKeyAsync(string key, CancellationToken ct) => Done("keyboard.key");
     public Task KeyboardHotkeyAsync(IReadOnlyList<string> keys, CancellationToken ct) => Done("keyboard.hotkey");
     public Task<string> ClipboardGetAsync(CancellationToken ct) => Done("clipboard.get", _clipboard);
@@ -8193,15 +9140,40 @@ sealed class FakeOs : IOsLayer
         return Task.FromResult(
             hits.Where(h => h.Score >= 0).ToList());
     }
+    public List<GpuDevice> GpuDevicesList { get; set; } = new()
+    {
+        GpuCompute.MakeDevice("NVIDIA GeForce RTX 4060",
+            8L << 30, "560.94"),
+    };
+    public string? CapCutExePath { get; set; } =
+        @"C:\CapCut\CapCut.exe";
+    public List<string> PreferenceCalls { get; } = new();
+    public string CapCutPreference { get; set; } = "auto";
     public Task<List<GpuDevice>> GpuDevicesAsync(
         CancellationToken ct)
     {
         Calls.Add("gpu.devices");
-        return Task.FromResult(new List<GpuDevice>
-        {
-            GpuCompute.MakeDevice("NVIDIA GeForce RTX 4060",
-                8L << 30, "560.94"),
-        });
+        return Task.FromResult(GpuDevicesList);
+    }
+    public Task<string?> ResolveAppExeAsync(string target,
+        CancellationToken ct)
+    {
+        Calls.Add("app.resolve:" + target);
+        return Task.FromResult(
+            target == "CapCut" ? CapCutExePath : null);
+    }
+    public Task<string> GetGraphicsPreferenceAsync(
+        string exePath, CancellationToken ct) =>
+        Task.FromResult(CapCutPreference);
+    public Task<(bool Ok, string Detail)>
+        SetGraphicsPreferenceAsync(string exePath, string mode,
+            CancellationToken ct)
+    {
+        Calls.Add("gpu.preference:" + mode);
+        PreferenceCalls.Add(mode);
+        CapCutPreference = GpuCompute.NormalizeMode(mode);
+        return Task.FromResult((true,
+            GpuCompute.PreferenceDetail(mode)));
     }
     public Func<string, HealthRepairActionResult>? RepairHandler { get; set; }
     public List<string> RepairCalls { get; } = new();

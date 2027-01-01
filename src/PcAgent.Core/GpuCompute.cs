@@ -11,8 +11,10 @@ namespace PcAgent.Core;
 /// hote — woh CPU par hi rahenge, Auto yahi sach bolta hai.
 /// GPU asal faida: video encode/decode (NVENC/QuickSync/AMF),
 /// CapCut jaisi editing app ko high-performance GPU, bari
-/// image/video processing. Naap ho to Auto naap se chunta hai,
-/// GPU fail/slow ho to CPU fallback, duplicate kaam nahi.
+/// image/video processing. Sach: bench naap abhi hota hi nahi,
+/// is liye Auto kaam ki qisam dekh kar chunta hai aur speed ka
+/// dawa kabhi nahi karta. GPU fail ho to CPU fallback,
+/// duplicate kaam nahi.
 /// </summary>
 public sealed record GpuDevice(
     string Name,
@@ -77,6 +79,22 @@ public static class GpuCompute
         _ => "Unknown",
     };
 
+    /// <summary>Basic/Remote software adapter asal GPU nahi:
+    /// Microsoft Basic Display/Render, Remote Display Adapter
+    /// waghera kabhi GPU nahi gine jate — VRAM kitna bhi likha
+    /// ho. Remote session mein yahi adapter aksar akela dikhta
+    /// hai aur purana code use GPU gin leta tha.</summary>
+    public static bool IsExcludedAdapter(string? name)
+    {
+        var n = (name ?? "").ToLowerInvariant();
+        return n.Contains("basic display") ||
+            n.Contains("basic render") ||
+            n.Contains("microsoft basic") ||
+            n.Contains("remote display") ||
+            n.Contains("remote desktop display") ||
+            n.Contains("indirect display");
+    }
+
     /// <summary>Dedicated GPU hai? Naam/VRAM se: NVIDIA/AMD
     /// aam tor par dedicated, Intel UHD/Iris integrated, Arc
     /// dedicated bhi ho sakta hai — VRAM 2GB+ ho to dedicated.</summary>
@@ -84,8 +102,7 @@ public static class GpuCompute
         long vramBytes)
     {
         var n = (name ?? "").ToLowerInvariant();
-        if (n.Contains("microsoft basic") ||
-            n.Contains("remote display"))
+        if (IsExcludedAdapter(name))
             return false;
         if (vendor is "NVIDIA" or "AMD") return true;
         if (vendor == "Intel")
@@ -111,8 +128,9 @@ public static class GpuCompute
     /// VRAM. Microsoft Basic/remote adapter GPU nahi gina jata.</summary>
     public static GpuDevice? Best(IReadOnlyList<GpuDevice> devices) =>
         devices
-            .Where(d => d.Vendor != "Unknown" ||
-                        d.VramBytes >= 2L << 30)
+            .Where(d => !IsExcludedAdapter(d.Name) &&
+                        (d.Vendor != "Unknown" ||
+                         d.VramBytes >= 2L << 30))
             .OrderByDescending(d => d.Dedicated)
             .ThenByDescending(d => d.VramBytes)
             .FirstOrDefault();
@@ -144,8 +162,9 @@ public static class GpuCompute
         if (requested == ModeGpu)
             return new(requested, ModeGpu, true, best,
                 $"GPU chuna hai: {best!.Name} ({best.VramText}). " +
-                "Video/editing kaam GPU par, chhote click/type " +
-                "CPU par hi tez rehte hain.");
+                "Video/editing kaam GPU ko milega, chhote " +
+                "click/type CPU par rahenge. Bench naap abhi " +
+                "nahi hota — speed ka dawa nahi.");
         // Auto
         if (cpuMs is > 0 && gpuMs is > 0)
         {
@@ -162,10 +181,13 @@ public static class GpuCompute
         if (kind is "video" or "image" or "editing")
             return new(requested, ModeGpu, true, best,
                 $"Auto: {kind} kaam GPU ({best!.Name}, " +
-                $"{best.Encoder}) par tez hoga.");
+                $"{best.Encoder}) ko milega. Bench naap abhi " +
+                "nahi hota, is liye speed ka dawa nahi — asal " +
+                "speed kaam aur app par hai.");
         return new(requested, ModeCpu, true, best,
-            "Auto: chhota kaam CPU par hi tez hai; video/" +
-            "editing par GPU khud lag jayega.");
+            "Auto: chhota kaam CPU par rahega; video/" +
+            "editing par GPU khud lag jayega. Bench naap " +
+            "abhi nahi hota.");
     }
 
     // ---- Windows Graphics preference (per-app GPU pasand) ----
@@ -191,6 +213,23 @@ public static class GpuCompute
         if (v.Contains("GpuPreference=1")) return ModeCpu;
         return ModeAuto;
     }
+
+    /// <summary>Preference lagne ke baad sach detail — mode ke
+    /// hisaab se. Auto par wapas lane ko "high-performance GPU
+    /// mil gayi" kehna jhoot tha.</summary>
+    public static string PreferenceDetail(string mode) =>
+        NormalizeMode(mode) switch
+        {
+            ModeGpu => "CapCut ko high-performance GPU " +
+                "pasand mil gayi. CapCut band karke dobara " +
+                "kholo, tab GPU lagega.",
+            ModeCpu => "CapCut ko power-saving (CPU) pasand " +
+                "mil gayi. CapCut band karke dobara kholo, " +
+                "tab lagegi.",
+            _ => "CapCut ki GPU pasand wapas Auto (Windows " +
+                "default) ho gayi. CapCut band karke dobara " +
+                "kholo, tab lagegi.",
+        };
 
     /// <summary>CapCut ke andar hardware acceleration ki guide.
     /// Agent CapCut ki andar wali setting andazay se nahi
@@ -220,6 +259,8 @@ public static class GpuCompute
             $"GPU — {best.Name} ({best.VramText})",
             $"{best.Name} ({best.VramText}), driver " +
             $"{best.DriverVersion}, video encoder " +
-            $"{best.Encoder}. Video/editing GPU par tez hoga.");
+            $"{best.Encoder}. Video/editing GPU ko milega, " +
+            "chhote kaam CPU par. Bench naap abhi nahi " +
+            "hota — speed ka dawa nahi.");
     }
 }

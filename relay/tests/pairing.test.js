@@ -186,3 +186,52 @@ test('persisted state round-trips: auth still works after restore', () => {
   assert.equal(ok.deviceName, 'Aamir-PC');
   assert.equal(restored.listDevices()[0].online, true);
 });
+
+test('v0.14.0 devices appVersion: auth par taaza, pairing wali purani nahi', () => {
+  const { core } = makeCore();
+  const { claimed } = pairDevice(core); // claim appVersion 0.1.0
+  assert.equal(core.listDevices()[0].appVersion, '0.1.0');
+
+  // Update ke baad pehla auth asal version + naam lata hai.
+  const authed = core.authDevice(
+    {
+      deviceId: DEVICE_ID, deviceToken: claimed.deviceToken,
+      appVersion: '0.14.0', deviceName: 'Aamir-PC-Naya',
+    },
+    new FakeSocket(),
+  );
+  assert.equal(authed.changed, true);
+  assert.equal(authed.appVersion, '0.14.0');
+  const listed = core.listDevices()[0];
+  assert.equal(listed.appVersion, '0.14.0');
+  assert.equal(listed.deviceName, 'Aamir-PC-Naya');
+
+  // Wahi version dobara: changed nahi (worker persist skip).
+  const again = core.authDevice(
+    {
+      deviceId: DEVICE_ID, deviceToken: claimed.deviceToken,
+      appVersion: '0.14.0', deviceName: 'Aamir-PC-Naya',
+    },
+    new FakeSocket(),
+  );
+  assert.equal(again.changed, false);
+
+  // Purana app version bheje hi nahi / khali bheje to taaza
+  // version purani par wapas nahi jayegi.
+  const oldApp = core.authDevice(
+    { deviceId: DEVICE_ID, deviceToken: claimed.deviceToken },
+    new FakeSocket(),
+  );
+  assert.equal(oldApp.changed, false);
+  assert.equal(core.listDevices()[0].appVersion, '0.14.0');
+  const blank = core.authDevice(
+    {
+      deviceId: DEVICE_ID, deviceToken: claimed.deviceToken,
+      appVersion: '   ', deviceName: '',
+    },
+    new FakeSocket(),
+  );
+  assert.equal(blank.changed, false);
+  assert.equal(core.listDevices()[0].appVersion, '0.14.0');
+  assert.equal(core.listDevices()[0].deviceName, 'Aamir-PC-Naya');
+});

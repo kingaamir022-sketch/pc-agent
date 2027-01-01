@@ -77,7 +77,10 @@ public sealed record WorkStatusSnapshot(
     // v0.10.7: do commands ke darmiyan poora task jaari hai
     // (patti + timer + Samne dekho lagatar), sirf ek command
     // ki second bhar ki jhalak nahi.
-    bool BetweenCommands = false)
+    bool BetweenCommands = false,
+    // v0.14.0 STOP: timer paused rehta hai, STOP ka waqt kul
+    // timer mein nahi ginta — alag note hota hai.
+    TimeSpan StoppedElapsed = default)
 {
     public string ViewWorkButtonText => ShowWorkInFront
         ? WorkStatusTracker.BackgroundButtonText
@@ -86,11 +89,17 @@ public sealed record WorkStatusSnapshot(
         WorkStatusTracker.FormatDuration(ActiveElapsed);
     public string PausedText =>
         WorkStatusTracker.FormatDuration(PausedElapsed);
+    public string StoppedText =>
+        WorkStatusTracker.FormatDuration(StoppedElapsed);
     /// <summary>Mukammal/ruka report: kul time, asal kaam
     /// time, ruka time + wajah — sab saaf.</summary>
     public string TimeReport =>
         $"Kul time {ElapsedText}, asal kaam {ActiveText}, " +
         $"ruka {PausedText}" +
+        (StoppedElapsed > TimeSpan.Zero
+            ? $", STOP par timer paused {StoppedText} " +
+              "(kul mein nahi gina)"
+            : "") +
         ((PauseEvents?.Count ?? 0) > 0
             ? " (" + string.Join("; ", PauseEvents!.Select(e =>
                 $"{e.StartedAfterText} par ruka, " +
@@ -151,6 +160,9 @@ public sealed record WorkStatusSnapshot(
         pausedSeconds = Math.Round(
             PausedElapsed.TotalSeconds, 1),
         pausedText = PausedText,
+        stoppedSeconds = Math.Round(
+            StoppedElapsed.TotalSeconds, 1),
+        stoppedText = StoppedText,
         timeReport = TimeReport,
         pauseEvents = (PauseEvents ??
             Array.Empty<WorkPauseEvent>()).Select(e => new
@@ -316,6 +328,12 @@ public sealed class WorkStatusTracker
         public string GroupKey = "";
         public bool WorkNameExplicit;
         public bool ProgressExplicit;
+        // Is command ke doran progress updates ana expected
+        // hain (gui/ui.batch har step par)? Akeli lambi
+        // command (shell/export/wait) progress nahi bhejti —
+        // usay 15s khamoshi par "ruka hua" kehna jhoot hai,
+        // woh asal mein chal rahi hai.
+        public bool ExpectProgress;
         public string WorkName = "";
         public string StepName = "";
         public int? Completed;
@@ -343,6 +361,10 @@ public sealed class WorkStatusTracker
         public DateTimeOffset? StepPauseStartedAt;
         public TimeSpan PausedAccumulated;
         public DateTimeOffset? PauseStartedAt;
+        // v0.14.0 STOP freeze: STOP ke doran kul timer,
+        // gintee aur ruka waqt sab wahin rukay rehte hain.
+        public TimeSpan StopAccumulated;
+        public DateTimeOffset? StopStartedAt;
         public string PauseKind = "";
         public string PauseReasonOpen = "";
         public List<WorkPauseEvent> PauseEvents = new();
@@ -371,7 +393,8 @@ public sealed class WorkStatusTracker
     public string Begin(string workName, string? stepName = null,
         int? completed = null, int? total = null, string? id = null,
         string? groupKey = null, bool workNameExplicit = false,
-        bool progressExplicit = false)
+        bool progressExplicit = false,
+        bool? expectProgress = null)
     {
         lock (_lock)
         {
@@ -383,15 +406,29 @@ public sealed class WorkStatusTracker
             var top = _stack.Count > 0 ? _stack[^1] : null;
             if (top is { BetweenCommands: true })
             {
-                var sameTask = cleanGroup.Length == 0 ||
-                    top.GroupKey.Length == 0 ||
-                    string.Equals(cleanGroup, top.GroupKey,
-                        StringComparison.OrdinalIgnoreCase);
+                // Wahi task sirf saboot par: groupKey dono
+                // taraf wahi ho, ya chal raha task wazeh naam/
+                // taskId wala ho aur agli command us ke andar
+                // ka step ho (groupKey khali). Dono taraf
+                // groupKey khali = alag kaam ho sakta hai —
+                // purane timer mein join nahi hoga, naya
+                // timer 0 se. Khali groupKey wale purane kaam
+                // par wazeh naya task aye to woh bhi alag hai.
+                var sameTask =
+                    (cleanGroup.Length > 0 &&
+                     string.Equals(cleanGroup, top.GroupKey,
+                         StringComparison.OrdinalIgnoreCase)) ||
+                    (cleanGroup.Length == 0 &&
+                     top.GroupKey.Length > 0);
+                if (sameTask && _stopped)
+                    // STOP par nayi command gintee/step nahi
+                    // badhayegi — wahin ruka rahega.
+                    return top.Id;
                 if (sameTask)
                     return ContinueTaskLocked(top, now,
                         cleanName, stepName, completed, total,
                         id, cleanGroup, workNameExplicit,
-                        progressExplicit);
+                        progressExplicit, expectProgress);
                 // Wazeh doosra task: purana wahin band (report
                 // purani jagah mehfooz), naya timer 0 se.
                 FinalizeBetweenLocked(top, now);
@@ -410,6 +447,7 @@ public sealed class WorkStatusTracker
                 GroupKey = cleanGroup,
                 WorkNameExplicit = workNameExplicit,
                 ProgressExplicit = progressExplicit,
+                ExpectProgress = expectProgress ?? total is > 0,
                 WorkName = cleanName,
                 StepName = Clean(stepName),
                 Completed = ClampCount(completed, total),
@@ -420,6 +458,7 @@ public sealed class WorkStatusTracker
             };
             if (session.StepName.Length == 0)
                 session.StepName = session.WorkName;
+            if (_stopped) session.StopStartedAt = now;
             _stack.Add(session);
             MaybeStart(session, now);
             return session.Id;
@@ -434,9 +473,14 @@ public sealed class WorkStatusTracker
         DateTimeOffset now, string cleanName, string? stepName,
         int? completed, int? total, string? id,
         string cleanGroup, bool workNameExplicit,
-        bool progressExplicit)
+        bool progressExplicit, bool? expectProgress = null)
     {
         EndPause(session, now);
+        // Har command apni progress tawaqqu lati hai: batch
+        // step progress degi, akeli lambi command nahi —
+        // purani command ki tawaqqu agli par nahi lagegi.
+        session.ExpectProgress =
+            expectProgress ?? total is > 0;
         session.BetweenCommands = false;
         session.BetweenSince = null;
         session.Paused = false;
@@ -488,6 +532,8 @@ public sealed class WorkStatusTracker
     {
         lock (_lock)
         {
+            // v0.14.0: STOP par gintee/step barhna band.
+            if (_stopped) return;
             var session = Find(id);
             if (session is null || session.CompletedWork) return;
             var now = Now();
@@ -558,6 +604,8 @@ public sealed class WorkStatusTracker
     {
         lock (_lock)
         {
+            // STOP mein resume nahi — Dobara ON pehle.
+            if (_stopped) return;
             var session = Find(id);
             if (session is null || session.CompletedWork) return;
             var now = Now();
@@ -588,6 +636,7 @@ public sealed class WorkStatusTracker
     {
         lock (_lock)
         {
+            if (_stopped) return; // STOP: halat wahin ruki
             var session = Find(id);
             if (session is null) return;
             var now = Now();
@@ -620,6 +669,7 @@ public sealed class WorkStatusTracker
     {
         lock (_lock)
         {
+            if (_stopped) return; // STOP: halat wahin ruki
             var session = Find(id);
             if (session is null) return;
             var now = Now();
@@ -661,6 +711,7 @@ public sealed class WorkStatusTracker
     {
         lock (_lock)
         {
+            if (_stopped) return; // STOP: halat wahin ruki
             var session = Find(id);
             if (session is null || session.CompletedWork)
                 return;
@@ -688,6 +739,7 @@ public sealed class WorkStatusTracker
     {
         lock (_lock)
         {
+            if (_stopped) return; // STOP: halat wahin ruki
             var session = Find(id);
             if (session is null || session.CompletedWork)
                 return;
@@ -712,6 +764,7 @@ public sealed class WorkStatusTracker
     {
         lock (_lock)
         {
+            if (_stopped) return; // STOP: halat wahin ruki
             var session = Find(id);
             if (session is null || session.CompletedWork)
                 return;
@@ -773,7 +826,8 @@ public sealed class WorkStatusTracker
     /// ka time nahi), report ab dikhegi phir chhup.</summary>
     private void ExpireBetweenLocked(DateTimeOffset now)
     {
-        if (_stack.Count == 0) return;
+        // STOP par grace bhi paused — task khud band nahi hoga.
+        if (_stopped || _stack.Count == 0) return;
         var top = _stack[^1];
         if (top.BetweenCommands &&
             top.BetweenSince is { } since &&
@@ -848,15 +902,22 @@ public sealed class WorkStatusTracker
         }
     }
 
-    /// <summary>STOP / offline: kul timer chalta rahega,
-    /// rukne ka waqfa wajah ke saath note; wapas online/ON
-    /// ho to kaam wahin se jaari.</summary>
+    /// <summary>Offline: kul timer chalta rahega, rukne ka
+    /// waqfa wajah ke saath note; wapas online ho to kaam
+    /// wahin se jaari.
+    /// v0.14.0 STOP is se alag hai (asal PC jaanch): STOP par
+    /// patti visible rehti hai saaf "STOP hai" halat ke saath
+    /// (kaam ho ya na ho), timerRunning paused (kul timer,
+    /// gintee, ruka waqt sab wahin rukay), STOP ka waqt kul
+    /// timer mein nahi ginta, alag note hota hai. Dobara ON
+    /// par timer wahin se jaari jahan ruka tha.</summary>
     public void SetExternal(bool stopped, bool offline,
         string? reason = null)
     {
         lock (_lock)
         {
             var now = Now();
+            var wasStopped = _stopped;
             var wasBlocked = _stopped || _offline;
             _stopped = stopped;
             _offline = offline;
@@ -864,10 +925,94 @@ public sealed class WorkStatusTracker
             var blocked = stopped || offline;
             if (_stack.Count == 0) return;
             var top = _stack[^1];
+
+            if (stopped && !wasStopped)
+            {
+                // STOP shuru: har session freeze, asal-kaam
+                // time band, ruka waqfa STOP wajah se note.
+                foreach (var session in _stack)
+                {
+                    FreezeActive(session, now);
+                    session.StopStartedAt ??= now;
+                }
+                // Offline wala ruka pehle band karke note karo,
+                // phir STOP wala alag — wajahen mix na hon.
+                if (top.PauseKind == "external" &&
+                    top.PauseStartedAt is not null)
+                    EndPause(top, now);
+                StartPause(top, now, "STOP hai", "external");
+                return;
+            }
+            if (!stopped && wasStopped)
+            {
+                // STOP khatam: STOP waqt alag jama, baqi sab
+                // timestamps utna aage taake timer/gintee/
+                // ruka waqt wahin se jaari ho jahan ruka tha,
+                // achanak jump na aye.
+                foreach (var session in _stack)
+                {
+                    if (session.StopStartedAt is not { } stopAt)
+                        continue;
+                    var stopFor = now > stopAt
+                        ? now - stopAt : TimeSpan.Zero;
+                    if (session == top &&
+                        session.PauseKind == "external" &&
+                        session.PauseStartedAt is { } pauseAt &&
+                        pauseAt >= stopAt)
+                    {
+                        // STOP wala ruka waqfa report ke liye
+                        // note, magar ruka waqt mein nahi gina
+                        // (timer paused tha, kul mein bhi nahi).
+                        if (stopFor > TimeSpan.Zero)
+                            session.PauseEvents.Add(
+                                new WorkPauseEvent(
+                                    "STOP hai (timer paused tha)",
+                                    stopAt.ToString("o"),
+                                    stopAt > session.StartedAt
+                                        ? stopAt - session.StartedAt -
+                                          session.StopAccumulated
+                                        : TimeSpan.Zero,
+                                    stopFor, Finished: true));
+                        session.PauseStartedAt = null;
+                        session.PauseKind = "";
+                        session.PauseReasonOpen = "";
+                        session.StepPauseStartedAt = null;
+                    }
+                    else if (session.PauseStartedAt is not null)
+                    {
+                        // STOP se pehle ka ruka (explicit/
+                        // between/offline) wahin se jaari.
+                        session.PauseStartedAt =
+                            session.PauseStartedAt.Value + stopFor;
+                        if (session.StepPauseStartedAt is { } sp)
+                            session.StepPauseStartedAt = sp + stopFor;
+                    }
+                    session.StepStartedAt += stopFor;
+                    session.LastProgressAt += stopFor;
+                    if (session.BetweenSince is { } between)
+                        session.BetweenSince = between + stopFor;
+                    session.StopAccumulated += stopFor;
+                    session.StopStartedAt = null;
+                }
+                if (offline)
+                {
+                    // STOP khatam magar offline jaari: kul
+                    // timer phir chale, ruka wajah offline.
+                    StartPause(top, now, "offline hai",
+                        "external");
+                    return;
+                }
+                if (!top.CompletedWork && !top.Paused)
+                {
+                    top.LastProgressAt = now;
+                    MaybeStart(top, now);
+                }
+                return;
+            }
+            if (stopped) return; // STOP jaari, sab frozen
+
             if (blocked && !wasBlocked)
-                StartPause(top, now,
-                    stopped ? "STOP hai" : "offline hai",
-                    "external");
+                StartPause(top, now, "offline hai", "external");
             else if (!blocked && wasBlocked &&
                      !top.CompletedWork)
             {
@@ -901,7 +1046,13 @@ public sealed class WorkStatusTracker
             // rahega, rukne ka waqfa hadd se note hoga.
             // Commands ke darmiyan wali halat is se alag hai:
             // woh "agla step" hai, ruka hua nahi lagega.
+            // Akeli lambi command progress bhejti hi nahi
+            // (ExpectProgress false) — usay khamoshi par
+            // jhoota "ruka hua" kabhi nahi kahenge, woh asal
+            // mein chal rahi hai; rukna sirf explicit/STOP/
+            // offline/fail par lagega.
             if (session is not null && _stack.Count > 0 &&
+                session.ExpectProgress &&
                 !session.Paused && !session.CompletedWork &&
                 !session.BetweenCommands &&
                 !_stopped && !_offline &&
@@ -981,6 +1132,11 @@ public sealed class WorkStatusTracker
             var timings = session is null
                 ? new List<WorkStepTiming>()
                 : TimingsOf(session, now);
+            var stoppedElapsed = session is null
+                ? TimeSpan.Zero
+                : session.StopAccumulated +
+                  (session.StopStartedAt is { } stopAt &&
+                   now > stopAt ? now - stopAt : TimeSpan.Zero);
             var progress = session?.Total is > 0
                 ? $"{session.Completed ?? 0}/{session.Total}"
                 : "";
@@ -991,16 +1147,18 @@ public sealed class WorkStatusTracker
                 elapsed, FormatDuration(elapsed),
                 session?.Completed, session?.Total,
                 progress, reason,
-                // Kul timer rukay/offline/STOP par bhi chalta
-                // hai; sirf mukammal/ruka-fail ke baad band.
-                _stack.Count > 0,
+                // Kul timer rukay/offline par chalta hai;
+                // v0.14.0 STOP par paused, mukammal/ruka-fail
+                // ke baad band.
+                _stack.Count > 0 && !_stopped,
                 timings, active, pausedElapsed, pauseEvents,
-                // Patti sirf kaam start honay par: poora task
+                // Patti kaam start honay par: poora task
                 // (commands ke darmiyan samet) ho to dikhe,
                 // mukammal/ruka report kuch dair dikha kar
-                // chhup jaye. Kaam na ho to STOP/offline par
-                // bhi chhupi rahe.
-                PillVisible: _stack.Count > 0 ||
+                // chhup jaye. v0.14.0: STOP par hamesha
+                // visible saaf STOP halat ke saath (kaam ho
+                // ya na ho); kaam baghair offline par chhupi.
+                PillVisible: _stopped || _stack.Count > 0 ||
                     ((session?.ReportShownAt ??
                       session?.FinishedAt) is { } shown &&
                      now - shown < FinishedPillGrace),
@@ -1012,7 +1170,8 @@ public sealed class WorkStatusTracker
                 ShowWorkInFront: _stack.Count > 0 &&
                     _showWorkInFront,
                 BetweenCommands: _stack.Count > 0 &&
-                    session is { BetweenCommands: true });
+                    session is { BetweenCommands: true },
+                StoppedElapsed: stoppedElapsed);
         }
     }
 
@@ -1074,9 +1233,15 @@ public sealed class WorkStatusTracker
         {
             // Pehle se ruka hai: explicit wajah bahar wali par
             // jeetay taake online honay par khud na chal pare.
-            if (kind == "explicit")
+            if (kind == "explicit" ||
+                (kind == "external" &&
+                 session.PauseKind == "external"))
             {
-                session.PauseKind = kind;
+                // Explicit wajah jeetay; offline se STOP ho
+                // jaye to wajah STOP saaf dikhe.
+                if (kind == "explicit" ||
+                    session.PauseKind != "explicit")
+                    session.PauseKind = kind;
                 session.PauseReasonOpen = reason;
             }
             return;
@@ -1106,7 +1271,9 @@ public sealed class WorkStatusTracker
                 session.PauseReasonOpen,
                 since.ToString("o"),
                 since > session.StartedAt
-                    ? since - session.StartedAt : TimeSpan.Zero,
+                    ? since - session.StartedAt -
+                      session.StopAccumulated
+                    : TimeSpan.Zero,
                 duration, Finished: true));
         session.PauseStartedAt = null;
         session.PauseKind = "";
@@ -1122,13 +1289,24 @@ public sealed class WorkStatusTracker
     }
 
     /// <summary>Kul time: start se mukammal/ab tak, ruka
-    /// waqt samet. Kabhi freeze nahi hota darmiyan mein.</summary>
+    /// waqt samet. Rukay/offline par freeze nahi hota;
+    /// v0.14.0 sirf STOP par paused (STOP waqt kul mein
+    /// nahi ginta).</summary>
+    private static DateTimeOffset EffectiveNow(
+        Session session, DateTimeOffset now) =>
+        session.StopStartedAt is { } stopAt && stopAt < now
+            ? stopAt : now;
+
     private static TimeSpan ElapsedOf(Session session,
         DateTimeOffset now)
     {
-        var end = session.FinishedAt ?? now;
-        return end > session.StartedAt
+        var end = session.FinishedAt ??
+            EffectiveNow(session, now);
+        var elapsed = end > session.StartedAt
             ? end - session.StartedAt : TimeSpan.Zero;
+        elapsed -= session.StopAccumulated;
+        return elapsed > TimeSpan.Zero
+            ? elapsed : TimeSpan.Zero;
     }
 
     private static TimeSpan ActiveOf(Session session,
@@ -1138,37 +1316,50 @@ public sealed class WorkStatusTracker
             ? now - since : TimeSpan.Zero);
 
     private static TimeSpan PausedOf(Session session,
-        DateTimeOffset now) =>
-        session.PausedAccumulated +
-        (session.PauseStartedAt is { } since && now > since
-            ? now - since : TimeSpan.Zero);
+        DateTimeOffset now)
+    {
+        var effective = EffectiveNow(session, now);
+        return session.PausedAccumulated +
+            (session.PauseStartedAt is { } since &&
+             effective > since
+                ? effective - since : TimeSpan.Zero);
+    }
 
     private static List<WorkPauseEvent> PauseEventsOf(
         Session session, DateTimeOffset now)
     {
         var list = session.PauseEvents.ToList();
+        var effective = EffectiveNow(session, now);
         if (session.PauseStartedAt is { } since)
             list.Add(new WorkPauseEvent(
                 session.PauseReasonOpen, since.ToString("o"),
                 since > session.StartedAt
-                    ? since - session.StartedAt : TimeSpan.Zero,
-                now > since ? now - since : TimeSpan.Zero,
+                    ? since - session.StartedAt -
+                      session.StopAccumulated
+                    : TimeSpan.Zero,
+                effective > since
+                    ? effective - since : TimeSpan.Zero,
                 Finished: false));
         return list;
     }
 
     private static TimeSpan StepPausedOf(Session session,
-        DateTimeOffset now) =>
-        session.StepPausedAccumulated +
-        (session.StepPauseStartedAt is { } since && now > since
-            ? now - since : TimeSpan.Zero);
+        DateTimeOffset now)
+    {
+        var effective = EffectiveNow(session, now);
+        return session.StepPausedAccumulated +
+            (session.StepPauseStartedAt is { } since &&
+             effective > since
+                ? effective - since : TimeSpan.Zero);
+    }
 
     private static void CloseStep(Session session,
         DateTimeOffset now, bool finished)
     {
         if (session.StepName.Length == 0) return;
-        var duration = now > session.StepStartedAt
-            ? now - session.StepStartedAt : TimeSpan.Zero;
+        var effective = EffectiveNow(session, now);
+        var duration = effective > session.StepStartedAt
+            ? effective - session.StepStartedAt : TimeSpan.Zero;
         if (session.Timings.Count > 0 &&
             session.Timings[^1].Step == session.StepName &&
             duration == TimeSpan.Zero)
@@ -1187,8 +1378,10 @@ public sealed class WorkStatusTracker
             (list.Count == 0 ||
              list[^1].Step != session.StepName))
         {
-            var duration = now > session.StepStartedAt
-                ? now - session.StepStartedAt : TimeSpan.Zero;
+            var effective = EffectiveNow(session, now);
+            var duration = effective > session.StepStartedAt
+                ? effective - session.StepStartedAt
+                : TimeSpan.Zero;
             list.Add(new WorkStepTiming(
                 session.StepName, duration, Finished: false,
                 StepPausedOf(session, now)));
