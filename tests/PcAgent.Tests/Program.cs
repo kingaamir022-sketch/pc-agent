@@ -6924,7 +6924,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.11.1", File.ReadAllText(Path.Combine(
+    AssertEq("0.11.2", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6955,7 +6955,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.11.1", Read("VERSION").Trim());
+    AssertEq("0.11.2", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -7062,7 +7062,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.11.1", Read("VERSION").Trim());
+    AssertEq("0.11.2", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7168,7 +7168,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.11.1", Read("VERSION").Trim());
+    AssertEq("0.11.2", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7266,7 +7266,7 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.11.1", Read("VERSION").Trim());
+    AssertEq("0.11.2", Read("VERSION").Trim());
     AssertEq(TimeSpan.FromSeconds(90),
         WorkStatusTracker.BetweenCommandsGrace);
 
@@ -7705,7 +7705,7 @@ Test("offline v0.11.1: probe 2s, replacement, abort 6s, log spam band, watchdog"
     Assert(program.Contains("TryClaimAutoRestart") &&
            program.Contains("--restart-after-crash"),
         "crash par khud restart-after-crash, hadd ke saath");
-    AssertEq("0.11.1", File.ReadAllText(
+    AssertEq("0.11.2", File.ReadAllText(
         Path.Combine(root, "VERSION")).Trim());
 });
 

@@ -198,6 +198,14 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.11.2 — offline jad fix release (v0.11.1 wala hi fix, saaf tag se)
+
+- v0.11.1 ka tag purane commit par lag gaya tha jahan ek test
+  Windows line-ending (CRLF) par fail hua, is liye Setup/Portable
+  assets release par nahi aye. v0.11.2 mein wahi offline fix
+  hai, sirf version bump aur test ki line-ending normalize fix
+  shamil hai taake saaf tag se assets banen.
+
 ### v0.11.1 — offline jad fix: zinda rabta ab kata nahi jata
 
 - **Asal wajah mili:** relay jawab (pong) kabhi kabhi 1.5
