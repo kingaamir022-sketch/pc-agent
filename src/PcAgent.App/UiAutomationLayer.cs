@@ -68,44 +68,63 @@ public sealed partial class WindowsOsLayer
         : p.ProgrammaticName.Replace("PatternIdentifiers.Pattern",
             "").ToLowerInvariant();
 
+    private static T Safe<T>(Func<T> read, T fallback)
+    {
+        try { return read(); } catch { return fallback; }
+    }
+
+    /// <summary>Element info har property alag mehfooz: ek
+    /// property fail ho to poora element/tree gayab nahi
+    /// hoga (elements=0 wali jad: root par ek exception aur
+    /// saara digest khali, windowTitle bhi khali).</summary>
     private static UiElementInfo ToInfo(AutomationElement el,
         int depth, int index)
     {
         var cur = el.Current;
-        var rect = cur.BoundingRectangle;
-        var patterns = el.GetSupportedPatterns()
-            .Select(PatternName).Distinct().ToList();
+        var rect = Safe(() => cur.BoundingRectangle,
+            System.Windows.Rect.Empty);
+        var patterns = Safe(() => el.GetSupportedPatterns()
+            .Select(PatternName).Distinct().ToList(),
+            new List<string>());
         string? value = null;
         bool valueTruncated = false;
-        if (!cur.IsPassword &&
+        if (!Safe(() => cur.IsPassword, false) &&
+            Safe(() => el.TryGetCurrentPattern(
+                ValuePattern.Pattern, out var vpObj) &&
+                vpObj is ValuePattern, false) &&
             el.TryGetCurrentPattern(ValuePattern.Pattern,
-                out var vp) && vp is ValuePattern valuePattern)
+                out var vpObj2) &&
+            vpObj2 is ValuePattern valuePattern)
         {
             try
             {
                 var v = valuePattern.Current.Value ?? "";
-                // Digest ke liye 200 char hadd, magar flag
-                // lazmi: kata value asal value samajh kar
-                // overwrite karna purana text mita deta tha.
                 valueTruncated = v.Length > 200;
                 value = valueTruncated ? v[..200] : v;
             }
             catch { }
         }
         return new UiElementInfo(
-            cur.Name ?? "",
-            cur.AutomationId ?? "",
-            cur.ControlType?.ProgrammaticName
-                .Replace("ControlType.", "") ?? "",
-            cur.ClassName ?? "",
-            double.IsInfinity(rect.X) ? 0 : (int)Math.Round(rect.X),
-            double.IsInfinity(rect.Y) ? 0 : (int)Math.Round(rect.Y),
-            double.IsInfinity(rect.Width)
+            Safe(() => cur.Name, "") ?? "",
+            Safe(() => cur.AutomationId, "") ?? "",
+            Safe(() => cur.ControlType?.ProgrammaticName
+                .Replace("ControlType.", ""), "") ?? "",
+            Safe(() => cur.ClassName, "") ?? "",
+            double.IsInfinity(rect.X) || double.IsNaN(rect.X)
+                ? 0 : (int)Math.Round(rect.X),
+            double.IsInfinity(rect.Y) || double.IsNaN(rect.Y)
+                ? 0 : (int)Math.Round(rect.Y),
+            double.IsInfinity(rect.Width) ||
+                double.IsNaN(rect.Width)
                 ? 0 : (int)Math.Round(rect.Width),
-            double.IsInfinity(rect.Height)
+            double.IsInfinity(rect.Height) ||
+                double.IsNaN(rect.Height)
                 ? 0 : (int)Math.Round(rect.Height),
-            cur.IsEnabled, cur.IsOffscreen, cur.HasKeyboardFocus,
-            cur.IsPassword, patterns, value, depth, index,
+            Safe(() => cur.IsEnabled, false),
+            Safe(() => cur.IsOffscreen, false),
+            Safe(() => cur.HasKeyboardFocus, false),
+            Safe(() => cur.IsPassword, false),
+            patterns, value, depth, index,
             valueTruncated);
     }
 
@@ -186,8 +205,65 @@ public sealed partial class WindowsOsLayer
     private List<Collected> CollectElements(int maxRaw = 2500)
     {
         maxRaw = Math.Clamp(maxRaw, 10, 2500);
-        var result = new List<Collected>();
         var hwnd = GetForegroundWindow();
+        var pillWindows = OwnPillWindows(hwnd);
+        // Patti ke liye jagah mehfooz: foreground tree
+        // hadd bhar de tab bhi Samne button shamil ho.
+        var result = CollectFromWindow(hwnd,
+            pillWindows.Count > 0
+                ? Math.Max(10, maxRaw - 10) : maxRaw);
+        // Patti (PC Agent Status) alag topmost NOACTIVATE
+        // window hai, foreground kabhi nahi banti — us ke
+        // elements (Samne dekho/Background button) digest/
+        // find/click mein lazmi shamil hon warna button
+        // naam se kabhi nahi milta.
+        foreach (var pillHwnd in pillWindows)
+        {
+            if (result.Count >= maxRaw) break;
+            var extra = CollectFromWindow(pillHwnd,
+                Math.Min(50, maxRaw - result.Count));
+            foreach (var item in extra)
+                result.Add(item with
+                {
+                    Info = item.Info with
+                    {
+                        Index = result.Count,
+                    },
+                });
+        }
+        return result;
+    }
+
+    private static List<IntPtr> OwnPillWindows(
+        IntPtr foreground)
+    {
+        var list = new List<IntPtr>();
+        try
+        {
+            var ownPid = (uint)Environment.ProcessId;
+            EnumWindows((hWnd, _) =>
+            {
+                if (hWnd == foreground ||
+                    !IsWindowVisible(hWnd))
+                    return true;
+                GetWindowThreadProcessId(hWnd, out uint pid);
+                if (pid != ownPid) return true;
+                var sb = new System.Text.StringBuilder(256);
+                GetWindowText(hWnd, sb, sb.Capacity);
+                if (sb.ToString() == "PC Agent Status")
+                    list.Add(hWnd);
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+        return list;
+    }
+
+    private List<Collected> CollectFromWindow(IntPtr hwnd,
+        int maxRaw)
+    {
+        var result = new List<Collected>();
+        if (maxRaw <= 0) return result;
 
         var cache = new CacheRequest();
         cache.Add(AutomationElement.NameProperty);
@@ -216,13 +292,17 @@ public sealed partial class WindowsOsLayer
         AutomationElement? root = null;
         try
         {
-            root = (hwnd != IntPtr.Zero
+            root = hwnd != IntPtr.Zero
                 ? AutomationElement.FromHandle(hwnd)
-                : AutomationElement.RootElement)
-                .GetUpdatedCache(cache);
+                : AutomationElement.RootElement;
         }
         catch { }
         if (root is null) return result;
+        // Cache fail ho to baghair cache wala root hi sahi —
+        // pehle GetUpdatedCache ki ek exception par poora
+        // digest elements=0 ho jata tha (apni window par bhi).
+        try { root = root.GetUpdatedCache(cache); }
+        catch { /* asal root barqarar */ }
 
         var walker = TreeWalker.ControlViewWalker;
         var sw = Stopwatch.StartNew();
@@ -233,23 +313,49 @@ public sealed partial class WindowsOsLayer
                sw.ElapsedMilliseconds < 2500)
         {
             var (el, depth) = queue.Dequeue();
-            UiElementInfo info;
-            try { info = ToInfoCached(el, depth, index++); }
-            catch { continue; }
-            result.Add(new Collected(el, info));
+            // Info fail ho tab bhi bachay lazmi dekho: ek
+            // kharab element poora subtree nahi khayega.
+            try
+            {
+                result.Add(new Collected(el,
+                    ToInfoCached(el, depth, index++)));
+            }
+            catch
+            {
+                try
+                {
+                    result.Add(new Collected(el,
+                        ToInfo(el, depth, index++)));
+                }
+                catch { index++; }
+            }
             if (depth >= 14) continue;
-            // Queue hadd: result + queue maxRaw se zyada nahi,
-            // warna baray tree par hazaron element queue mein
-            // phans jate thay jo kabhi istemal hi nahi hote.
             if (result.Count + queue.Count >= maxRaw) continue;
             try
             {
-                var child = walker.GetFirstChild(el, cache);
+                AutomationElement? child;
+                try
+                {
+                    child = walker.GetFirstChild(el, cache);
+                }
+                catch
+                {
+                    child = walker.GetFirstChild(el);
+                }
                 while (child is not null &&
                        result.Count + queue.Count < maxRaw)
                 {
                     queue.Enqueue((child, depth + 1));
-                    child = walker.GetNextSibling(child, cache);
+                    AutomationElement? next;
+                    try
+                    {
+                        next = walker.GetNextSibling(child, cache);
+                    }
+                    catch
+                    {
+                        next = walker.GetNextSibling(child);
+                    }
+                    child = next;
                 }
             }
             catch { /* element gayab ho gaya, agla */ }
@@ -269,7 +375,23 @@ public sealed partial class WindowsOsLayer
             process = Process.GetProcessById((int)pid).ProcessName;
         }
         catch { }
-        return (root?.Name ?? "", process);
+        var title = root?.Name ?? "";
+        if (title.Length == 0 ||
+            title == "PC Agent Status")
+        {
+            // UIA root naam na de to asal window title Win32
+            // se — windowTitle khali kabhi nahi jab window hai.
+            try
+            {
+                var hwnd = GetForegroundWindow();
+                var sb = new System.Text.StringBuilder(512);
+                if (hwnd != IntPtr.Zero)
+                    GetWindowText(hwnd, sb, sb.Capacity);
+                if (sb.Length > 0) title = sb.ToString();
+            }
+            catch { }
+        }
+        return (title, process);
     }
 
     public Task<UiDigest> UiDigestAsync(int maxElements,

@@ -24,9 +24,12 @@ namespace PcAgent.App;
 /// background), click/ON par agent window/Kaam page samne
 /// aur button "Background" (hara), phir click/OFF par
 /// window peeche aur user apne kaam par wapas. Kaam na ho
-/// to button bhi nahi, patti bhi nahi. Button painted hai
-/// (child control nahi) taake click se pehle keyboard
-/// focus kabhi na chhine — user ka apna kaam nahi rukta.
+/// to button bhi nahi, patti bhi nahi. Button asal child
+/// Button control hai taake UIA mein naam "Samne dekho"/
+/// "Background" mile aur ui.click naam se Invoke kar sakay
+/// (painted button UIA mein nazar hi nahi ata tha — asal
+/// PC jaanch mein click fail hua). Form NOACTIVATE hai aur
+/// button TabStop=false, keyboard focus nahi chhinta.
 /// 150% scaling auto-fit: size DeviceDpi se, text kata nahi
 /// (lamba naam chhota karke … ke saath).
 /// </summary>
@@ -49,6 +52,8 @@ internal sealed class StatusPillForm : Form
     private Point _dragStartCursor;
     private Point _dragStartForm;
     private bool _placed;
+    private readonly Button _viewWorkButton = new();
+    private bool _refreshQueued;
 
     public StatusPillForm(AgentHost host, Action openApp,
         Action sendToBackground, Action saveSettings)
@@ -81,6 +86,40 @@ internal sealed class StatusPillForm : Form
             }
         };
         DoubleClick += (_, _) => _openApp();
+        // Asal button: UIA naam + Invoke pattern. Rang/text
+        // snapshot se SyncViewWorkButton mein badalta hai.
+        _viewWorkButton.Text =
+            WorkStatusTracker.ShowInFrontButtonText;
+        _viewWorkButton.AccessibleName =
+            WorkStatusTracker.ShowInFrontButtonText;
+        _viewWorkButton.AccessibleRole =
+            AccessibleRole.PushButton;
+        _viewWorkButton.TabStop = false;
+        _viewWorkButton.FlatStyle = FlatStyle.Flat;
+        _viewWorkButton.FlatAppearance.BorderSize = 0;
+        _viewWorkButton.UseVisualStyleBackColor = false;
+        _viewWorkButton.ForeColor = Color.White;
+        _viewWorkButton.BackColor = Theme.Primary;
+        _viewWorkButton.Font = Theme.Font(10.5f,
+            FontStyle.Bold);
+        _viewWorkButton.Cursor = Cursors.Hand;
+        _viewWorkButton.Visible = false;
+        _viewWorkButton.Click += (_, _) => ToggleViewWork();
+        _viewWorkButton.MouseEnter += (_, _) =>
+        {
+            _viewWorkHover = true;
+            SyncViewWorkButton();
+        };
+        _viewWorkButton.MouseLeave += (_, _) =>
+        {
+            _viewWorkHover = false;
+            SyncViewWorkButton();
+        };
+        Controls.Add(_viewWorkButton);
+        // Pehli command se patti: tracker halat badle to
+        // foran refresh, 500ms poll ka intezar nahi —
+        // screenshot command se pehle patti nazar aye.
+        _host.WorkStatus.Changed += OnWorkStatusChanged;
         DpiChanged += (_, _) =>
         {
             _signature = "";
@@ -89,6 +128,12 @@ internal sealed class StatusPillForm : Form
         _timer.Tick += (_, _) => RefreshPill();
         FormClosed += (_, _) =>
         {
+            try
+            {
+                _host.WorkStatus.Changed -=
+                    OnWorkStatusChanged;
+            }
+            catch { }
             try { _timer.Stop(); _timer.Dispose(); } catch { }
         };
     }
@@ -139,12 +184,103 @@ internal sealed class StatusPillForm : Form
     private int Px(double logical) =>
         (int)Math.Ceiling(logical * ScaleFactor);
 
+    private void OnWorkStatusChanged()
+    {
+        try
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            if (!InvokeRequired)
+            {
+                RefreshPill();
+                return;
+            }
+            if (!Visible)
+            {
+                // Pehli dafa dikhana hai: command aage
+                // barhne se pehle patti screen par ho
+                // (screenshot mein nazar aye). UI thread
+                // await par hota hai, block nahi hota.
+                Invoke(() =>
+                {
+                    RefreshPill(forcePlace: true);
+                    Update();
+                });
+                return;
+            }
+            if (_refreshQueued) return;
+            _refreshQueued = true;
+            BeginInvoke(() =>
+            {
+                _refreshQueued = false;
+                RefreshPill();
+            });
+        }
+        catch { /* patti ki wajah se kaam na rukay */ }
+    }
+
+    /// <summary>Samne dekho/Background asal toggle: ON par
+    /// agent window/Kaam page samne, OFF par window peeche
+    /// aur user apne kaam par wapas.</summary>
+    private void ToggleViewWork()
+    {
+        try
+        {
+            // UIA Invoke click poll se pehle bhi aa sakta
+            // hai: snapshot taza karke phir toggle.
+            RefreshPill();
+            if (_snapshot?.ViewWorkButtonVisible != true)
+                return;
+            var showInFront = _host.WorkStatus
+                .ToggleShowWorkInFront();
+            if (showInFront) _openApp();
+            else _sendToBackground();
+            _signature = "";
+            RefreshPill();
+            Update();
+        }
+        catch { }
+    }
+
+    /// <summary>Button ki jagah/naam/rang snapshot ke hisaab
+    /// se: UIA naam hamesha wahi jo patti par dikhta hai
+    /// ("Samne dekho" OFF, "Background" ON).</summary>
+    private void SyncViewWorkButton()
+    {
+        try
+        {
+            var snapshot = _snapshot;
+            var visible = snapshot?.ViewWorkButtonVisible ==
+                true && Visible;
+            _viewWorkButton.Visible = visible;
+            if (!visible) return;
+            _viewWorkButton.Bounds = _viewWorkButtonRect;
+            var text = snapshot!.ViewWorkButtonText;
+            if (_viewWorkButton.Text != text)
+                _viewWorkButton.Text = text;
+            if (_viewWorkButton.AccessibleName != text)
+                _viewWorkButton.AccessibleName = text;
+            _viewWorkButton.BackColor =
+                snapshot.ShowWorkInFront
+                    ? (_viewWorkHover
+                        ? Color.FromArgb(21, 128, 61)
+                        : Theme.Success)
+                    : (_viewWorkHover
+                        ? Theme.PrimaryDark : Theme.Primary);
+            _viewWorkButton.BringToFront();
+        }
+        catch { }
+    }
+
     /// <summary>Patti sirf kaam ke doran: timer chalta rahe
     /// taake kaam start hotay hi aye; kaam na ho to chhupi,
     /// mukammal report kuch dair dikha kar chhup jaye.</summary>
     public void ShowPill()
     {
         if (IsDisposed) return;
+        // Handle pehle bana lo taake pehli command ka
+        // Changed event foran Invoke kar sakay; warna
+        // patti 500ms poll tak late hoti thi.
+        try { _ = Handle; } catch { }
         _timer.Start();
         RefreshPill(forcePlace: true);
     }
@@ -178,6 +314,7 @@ internal sealed class StatusPillForm : Form
             {
                 _viewWorkButtonRect = Rectangle.Empty;
                 _viewWorkHover = false;
+                _viewWorkButton.Visible = false;
                 if (Visible) Hide();
                 _signature = signature;
                 return;
@@ -193,6 +330,7 @@ internal sealed class StatusPillForm : Form
             }
             if (!Visible) Show();
             if (Visible && !TopMost) TopMost = true;
+            SyncViewWorkButton();
         }
         catch { /* patti ki wajah se app na rukay */ }
     }
@@ -376,18 +514,7 @@ internal sealed class StatusPillForm : Form
                 StatusPillLayout.IsToggleClick(wasButton,
                     _downPoint.X, _downPoint.Y,
                     e.Location.X, e.Location.Y, Px(28)))
-            {
-                try
-                {
-                    var showInFront = _host.WorkStatus
-                        .ToggleShowWorkInFront();
-                    if (showInFront) _openApp();
-                    else _sendToBackground();
-                    _signature = "";
-                    RefreshPill();
-                }
-                catch { }
-            }
+                ToggleViewWork();
             return;
         }
         _dragging = false;
@@ -508,29 +635,9 @@ internal sealed class StatusPillForm : Form
                 : TextFormatFlags.VerticalCenter |
                   TextFormatFlags.EndEllipsis));
 
-        if (!_viewWorkButtonRect.IsEmpty)
-        {
-            using var buttonPath = Theme.Rounded(
-                _viewWorkButtonRect,
-                Math.Max(8, _viewWorkButtonRect.Height / 2));
-            // ON (samne) hara, OFF (background) neela;
-            // hover par gehra rang.
-            var buttonColor = snapshot.ShowWorkInFront
-                ? (_viewWorkHover
-                    ? Color.FromArgb(21, 128, 61)
-                    : Theme.Success)
-                : (_viewWorkHover
-                    ? Theme.PrimaryDark : Theme.Primary);
-            using (var fill = new SolidBrush(buttonColor))
-                g.FillPath(fill, buttonPath);
-            TextRenderer.DrawText(g,
-                snapshot.ViewWorkButtonText,
-                Theme.Font(10.5f, FontStyle.Bold),
-                _viewWorkButtonRect, Color.White,
-                TextFormatFlags.HorizontalCenter |
-                TextFormatFlags.VerticalCenter |
-                TextFormatFlags.EndEllipsis);
-        }
+        // Button asal child control hai (UIA naam ke saath),
+        // yahan paint nahi hota — SyncViewWorkButton us ki
+        // jagah/naam/rang snapshot se rakhta hai.
     }
 
     private static Rectangle ToRectangle(

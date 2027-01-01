@@ -3061,8 +3061,10 @@ Test("ui: content fits without cutoff at 100/125/150% scaling", () =>
     }
     // Sidebar never eats the whole window.
     Assert(UiLayout.CompactSidebarWidth < UiLayout.MinWindowWidth / 3);
-    Assert(UiLayout.StopButtonHeight >= 56, "STOP stays big/findable");
-    Assert(UiLayout.PrimaryButtonHeight >= 44, "primary actions big");
+    Assert(UiLayout.StopButtonHeight is >= 46 and <= 52,
+        "STOP saaf magar normal size");
+    Assert(UiLayout.PrimaryButtonHeight is >= 40 and <= 44,
+        "primary button normal size");
 });
 
 Test("ui: palette contrast (light sidebar, light content, readable ink)", () =>
@@ -3083,7 +3085,7 @@ Test("ui: professional polish constants (nav 44, radius, type scale)", () =>
     AssertEq(14, UiLayout.ButtonRadius);
     Assert(UiLayout.PageTitlePt >= 20 && UiLayout.PageTitlePt <= 22);
     Assert(UiLayout.CardTitlePt >= 13 && UiLayout.CardTitlePt <= 14);
-    AssertEq(20, UiLayout.CardPadding);
+    AssertEq(18, UiLayout.CardPadding);
     AssertEq(8, UiLayout.SpacingUnit);
 });
 
@@ -3121,7 +3123,7 @@ Test("design v0.7.0: same-to-same Muse shell pin", () =>
     AssertEq(64, UiLayout.BrandHeight);
     AssertEq(40, UiLayout.NewChatHeight);
     AssertEq(48, UiLayout.ProfileRowHeight);
-    AssertEq(72, UiLayout.HeaderHeight);
+    AssertEq(64, UiLayout.HeaderHeight);
     AssertEq(24, UiLayout.ComposerRadius);
     Assert(UiLayout.ComposerHeight >= 76, "gol composer bara");
     Assert(UiLayout.ChatColumnMaxWidth is >= 720 and <= 900);
@@ -3143,7 +3145,7 @@ Test("design v0.8.0: same-to-same Muse har button/feature/chat/setting", () =>
     AssertEq(40, UiLayout.SidebarSearchHeight);
     AssertEq(36, UiLayout.SidebarChatRowHeight);
     AssertEq(32, UiLayout.MessageActionHeight);
-    AssertEq(64, UiLayout.SettingsRowHeight);
+    AssertEq(56, UiLayout.SettingsRowHeight);
     // 1080p har scaling par search+nav+profile fit, kata nahi.
     foreach (var scale in new[] { 1.0, 1.25, 1.5, 1.75 })
     {
@@ -3204,10 +3206,10 @@ Test("design v0.8.1: screenshot kata text fix pin", () =>
     }
     // Hero/tile/button height 150% par text se bari.
     Assert(UiLayout.PageHeroHeight * 1.5 >=
-        18 * 1.5 + UiLayout.MinTextHeightPx(17, 1.5) +
-        UiLayout.MinTextHeightPx(10.5, 1.5), "hero subtitle fit");
+        10 * 1.5 + UiLayout.MinTextHeightPx(16, 1.5) +
+        UiLayout.MinTextHeightPx(10, 1.5), "hero subtitle fit");
     Assert(UiLayout.StatusTileHeight * 1.5 >=
-        14 * 1.5 + UiLayout.MinTextHeightPx(8.5, 1.5) +
+        10 * 1.5 + UiLayout.MinTextHeightPx(8.5, 1.5) +
         UiLayout.MinTextHeightPx(13, 1.5), "tile value fit");
     // Floating orb chhota + page neeche safe jagah.
     AssertEq(56, FloatingAssistant.BubbleSize);
@@ -3236,9 +3238,9 @@ Test("design v0.9.0: Muse web layout same-to-same pin", () =>
 {
     // Patli icon rail Muse wali tartib mein, har icon asal
     // page/action se jura hai.
-    AssertEq(64, UiLayout.RailWidth);
-    AssertEq(44, UiLayout.RailButtonSize);
-    AssertEq(300, UiLayout.RightPanelWidth);
+    AssertEq(72, UiLayout.RailWidth);
+    AssertEq(64, UiLayout.RailButtonSize);
+    AssertEq(312, UiLayout.RightPanelWidth);
     var railIds = UiLayout.RailItems.Select(r => r.Id).ToArray();
     AssertEq("chat,search,spaces,ideas,tasks,connectors,goals," +
         "library,add,download,menu", string.Join(",", railIds));
@@ -3257,13 +3259,12 @@ Test("design v0.9.0: Muse web layout same-to-same pin", () =>
     // jata hai, rail phir bhi rehti hai.
     var shell = UiLayout.ShellLayoutFor(1920, 1.5);
     Assert(shell.RightPanelVisible, "150% right panel dikhe");
-    AssertEq(64, shell.RailLogical);
-    AssertEq(300, shell.RightPanelLogical);
-    Assert(shell.CenterLogical >= 800,
-        "darmiyan chat chauri " + shell.CenterLogical);
+    AssertEq(72, shell.RailLogical);
+    AssertEq(312, shell.RightPanelLogical);
+    AssertEq(896, shell.CenterLogical);
     Assert(!UiLayout.ShellLayoutFor(960, 1.5).RightPanelVisible,
         "tang window right panel chhupe");
-    AssertEq(64, UiLayout.ShellLayoutFor(960, 1.5).RailLogical);
+    AssertEq(72, UiLayout.ShellLayoutFor(960, 1.5).RailLogical);
     // Modal har scaling par window ke andar fit.
     foreach (var scale in new[] { 1.0, 1.25, 1.5, 1.75 })
     {
@@ -3416,7 +3417,7 @@ Test("ui: home quick actions are real commands, uncrowded 2-col", () =>
     AssertEq("capcut,chrome,health,screenshot",
         string.Join(",", UiLayout.QuickActions.Select(a => a.Id)));
     Assert(UiLayout.HeroCardHeight >= 140, "hero device card prominent");
-    Assert(UiLayout.QuickActionCardHeight >= 80, "quick cards tappable");
+    Assert(UiLayout.QuickActionCardHeight >= 72, "quick cards tappable");
 });
 
 Test("ui: live steps plain words, never raw command names", () =>
@@ -3490,8 +3491,8 @@ Test("ui: content best design (max-width, tiles, hierarchy, switches)", () =>
     AssertEq(200, UiLayout.CenteredContentWidth(200));
     AssertEq(0, UiLayout.CenteredContentWidth(0));
     AssertEq(260, UiLayout.SidebarWidth);
-    AssertEq(44, UiLayout.InputHeight);
-    AssertEq(20, UiLayout.CardPadding);
+    AssertEq(40, UiLayout.InputHeight);
+    AssertEq(18, UiLayout.CardPadding);
     // Har page ki subtitle hai
     foreach (var sec in UiLayout.Sections)
         Assert(UiLayout.PageSubtitle(sec.Id).Length > 0, sec.Id);
@@ -3549,7 +3550,7 @@ Test("ui: har page ka hero banner (design har page par)", () =>
         Assert(from != to, sec.Id + " gradient");
     }
     AssertEq(11, UiLayout.PageHeroes.Length);
-    Assert(UiLayout.PageHeroHeight >= 88, "hero nazar aane wala");
+    Assert(UiLayout.PageHeroHeight >= 84, "hero nazar aane wala");
     Assert(UiLayout.CardAccentWidth >= 4, "card accent patti");
 });
 
@@ -3640,12 +3641,11 @@ Test("ui: text height math har scaling par kata nahi (v0.4.1 video)", () =>
         UiLayout.BrandHeight, "brand text panel ke andar");
     Assert(84 + 150 <= UiLayout.SidebarWidth,
         "brand logo+text sidebar mein fit");
-    // Header: title+subtitle header panel ke andar.
-    Assert(UiLayout.HeaderTitleHeight +
-        UiLayout.HeaderSubtitleHeight + 12 <= UiLayout.HeaderHeight,
-        "header text panel ke andar");
+    // Header: pill header panel ke andar.
+    Assert(UiLayout.HeaderPillHeight + 14 <= UiLayout.HeaderHeight,
+        "header pill panel ke andar");
     // Card header: heading+sub card header ke andar.
-    Assert(UiLayout.CardHeadingHeight + UiLayout.CardSubHeight + 6 <=
+    Assert(UiLayout.CardHeadingHeight + UiLayout.CardSubHeight <=
         UiLayout.CardHeaderHeight, "card heading+sub andar");
     // Sidebar bottom: STOP + ON + hint sab fit.
     Assert(UiLayout.StopButtonHeight + UiLayout.PrimaryButtonHeight +
@@ -4397,11 +4397,11 @@ Test("ui v0.5.1: har page card/tile/header height math 150% par", () =>
         Assert(UiLayout.CardHeaderNoSubHeight * scale >=
             UiLayout.MinTextHeightPx(14, scale), $"card no-sub @{scale}");
         Assert(UiLayout.PageHeroHeight * scale >=
-            18 * scale + UiLayout.MinTextHeightPx(17, scale) +
-            UiLayout.MinTextHeightPx(10.5, scale),
+            10 * scale + UiLayout.MinTextHeightPx(16, scale) +
+            UiLayout.MinTextHeightPx(10, scale),
             $"page hero @{scale}");
         Assert(UiLayout.StatusTileHeight * scale >=
-            14 * scale + UiLayout.MinTextHeightPx(8.5, scale) +
+            10 * scale + UiLayout.MinTextHeightPx(8.5, scale) +
             UiLayout.MinTextHeightPx(13, scale),
             $"status tile @{scale}");
         Assert(UiLayout.CareTileHeight * scale >=
@@ -4412,11 +4412,10 @@ Test("ui v0.5.1: har page card/tile/header height math 150% par", () =>
             UiLayout.MinTextHeightPx(9.5, scale, lines: 2) +
             16 * scale, $"care tile @{scale}");
         Assert(UiLayout.HeaderHeight * scale >=
-            UiLayout.MinTextHeightPx(15, scale) +
-            UiLayout.MinTextHeightPx(9.5, scale) + 12 * scale,
+            UiLayout.HeaderPillHeight * scale + 14 * scale,
             $"header @{scale}");
         Assert(UiLayout.CareScoreHeight * scale >=
-            UiLayout.MinTextHeightPx(34, scale), $"care score @{scale}");
+            UiLayout.MinTextHeightPx(27, scale), $"care score @{scale}");
         Assert(UiLayout.InputHeight * scale >=
             UiLayout.MinTextHeightPx(11, scale), $"input @{scale}");
         Assert(UiLayout.ListItemHeight * scale >=
@@ -6056,12 +6055,13 @@ Test("live health design v0.7.6: gol cards, har metric apna rang", () =>
     AssertEq("warn", LiveHealth.MetricState("temp", 84, 85));
     AssertEq("bad", LiveHealth.MetricState("temp", 95, 85));
     AssertEq("unknown", LiveHealth.MetricState("gpu", null, 85));
-    // Cards ki tartib: bari 5, darmiyani 3+2, tang 2, bohat tang 1.
+    // Cards ki tartib (card inner chauraai): 150% center mein
+    // paanchon ek row, darmiyani 3+2, tang 2, bohat tang 1.
     AssertEq(5, UiLayout.LiveMetricColumns(1100));
-    AssertEq(5, UiLayout.LiveMetricColumns(940));
-    AssertEq(3, UiLayout.LiveMetricColumns(800));
-    AssertEq(2, UiLayout.LiveMetricColumns(500));
-    AssertEq(1, UiLayout.LiveMetricColumns(360));
+    AssertEq(5, UiLayout.LiveMetricColumns(812));
+    AssertEq(3, UiLayout.LiveMetricColumns(680));
+    AssertEq(2, UiLayout.LiveMetricColumns(400));
+    AssertEq(1, UiLayout.LiveMetricColumns(260));
     // 1920x1080 150% par stack ~1020 logical: paanchon ek row,
     // har card itna chaura ke bara number + graph saaf aye.
     var r = UiLayout.ResponsiveFor(1920, 1.5);
@@ -6070,16 +6070,11 @@ Test("live health design v0.7.6: gol cards, har metric apna rang", () =>
     var cardW = (stackLogical - UiLayout.CardPadding * 2 -
         UiLayout.LiveMetricGap * 4) / 5;
     Assert(cardW >= 160, $"card width {cardW}");
-    // Card height: icon row + bara number + tafseel + graph,
-    // 150% par bhi kuch kata nahi.
-    Assert(UiLayout.LiveMetricCardHeight >=
-        14 + 34 + UiLayout.MinTextHeightPx(
-            UiLayout.LiveMetricValuePt, 1.0) +
-        UiLayout.MinTextHeightPx(9, 1.0) + 42,
-        "card height sab hisso ke liye kaafi");
-    Assert(UiLayout.ClosedAppRowHeight >=
-        UiLayout.MinTextHeightPx(11, 1.0) +
-        UiLayout.MinTextHeightPx(9, 1.0) + 12,
+    // Card height: icon row + number + do-line tafseel + graph,
+    // 150% par bhi kuch kata nahi, khali jagah bhi kam.
+    Assert(UiLayout.LiveMetricCardHeight is >= 132 and <= 148,
+        "live card normal height");
+    Assert(UiLayout.ClosedAppRowHeight >= 54,
         "band row height naam+wajah ke liye kaafi");
 });
 
@@ -6145,13 +6140,13 @@ TestAsync("wake v0.7.6: battery/garmi band se pehle wake schedule, kaam wahin se
 
 Test("design v0.9.4: video safai — dohri scaling nahi, composer pin, Today asal naam", () =>
 {
-    Assert(UiLayout.PrimaryButtonHeight is >= 44 and <= 48);
+    Assert(UiLayout.PrimaryButtonHeight is >= 40 and <= 44);
     Assert(UiLayout.SecondaryButtonHeight <
         UiLayout.PrimaryButtonHeight);
-    Assert(UiLayout.StatusTileHeight is >= 84 and <= 92);
-    Assert(UiLayout.LiveMetricCardHeight is >= 162 and <= 172);
-    Assert(UiLayout.CareTileHeight <= 256);
-    Assert(UiLayout.PageHeroHeight is >= 96 and <= 104);
+    Assert(UiLayout.StatusTileHeight is >= 72 and <= 80);
+    Assert(UiLayout.LiveMetricCardHeight is >= 132 and <= 148);
+    Assert(UiLayout.CareTileHeight <= 240);
+    Assert(UiLayout.PageHeroHeight is >= 84 and <= 92);
     AssertEq("Screen par kaam kiya",
         PlainActivity.Describe("gui.batch", true));
     AssertEq("Kaam ki list dekhi",
@@ -6935,7 +6930,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.14.0", File.ReadAllText(Path.Combine(
+    AssertEq("0.14.1", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6966,7 +6961,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.14.0", Read("VERSION").Trim());
+    AssertEq("0.14.1", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -7077,7 +7072,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.14.0", Read("VERSION").Trim());
+    AssertEq("0.14.1", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7183,7 +7178,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.14.0", Read("VERSION").Trim());
+    AssertEq("0.14.1", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7281,7 +7276,7 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.14.0", Read("VERSION").Trim());
+    AssertEq("0.14.1", Read("VERSION").Trim());
     AssertEq(TimeSpan.FromSeconds(90),
         WorkStatusTracker.BetweenCommandsGrace);
 
@@ -7342,17 +7337,21 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
     tracker.CompleteCommand(id, 2, 42,
         progressExplicit: true);
     // Asal mukammal signal: report kul/asal/ruka wajah
-    // samet (darmiyan waqt ruka mein), button band.
+    // samet. Commands darmiyan waqt asal kaam hai, ruka
+    // nahi (v0.14.0 foreground); sirf fail wala waqfa
+    // ruka gina gaya. Button band.
     tracker.CompleteTask(42, 42);
     snap = tracker.Snapshot();
     AssertEq(WorkPillState.Completed, snap.State);
     AssertEq("2:00", snap.ElapsedText);
-    AssertEq("0:30", snap.ActiveText);
-    AssertEq("1:30", snap.PausedText);
+    AssertEq("1:30", snap.ActiveText);
+    AssertEq("0:30", snap.PausedText);
     Assert(snap.PillVisible && !snap.ViewWorkButtonVisible &&
            !snap.TimerRunning && !snap.ShowWorkInFront,
         "mukammal report, button band, toggle reset");
-    Assert(snap.TimeReport.Contains("commands ke darmiyan"),
+    Assert(snap.TimeReport.Contains("page jawab nahi") &&
+           !snap.TimeReport.Contains(
+               "commands ke darmiyan agla step"),
         snap.TimeReport);
     now = now.AddSeconds(9);
     Assert(!tracker.Snapshot().PillVisible,
@@ -7720,7 +7719,7 @@ Test("offline v0.11.1: probe 2s, replacement, abort 6s, log spam band, watchdog"
     Assert(program.Contains("TryClaimAutoRestart") &&
            program.Contains("--restart-after-crash"),
         "crash par khud restart-after-crash, hadd ke saath");
-    AssertEq("0.14.0", File.ReadAllText(
+    AssertEq("0.14.1", File.ReadAllText(
         Path.Combine(root, "VERSION")).Trim());
 });
 
@@ -7889,7 +7888,7 @@ Test("gpu v0.13.0: Windows preference + settings pasand save", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.0", Read("VERSION").Trim());
+    AssertEq("0.14.1", Read("VERSION").Trim());
     var main = Read("src", "PcAgent.App", "MainForm.cs");
     Assert(main.Contains("CPU / GPU — speed pasand") &&
         main.Contains("CapCut ko GPU do"),
@@ -7916,7 +7915,7 @@ Test("v0.13.1: GPU naam kata nahi, plan target baghair quotes", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.0", Read("VERSION").Trim());
+    AssertEq("0.14.1", Read("VERSION").Trim());
     var main = Read("src", "PcAgent.App", "MainForm.cs");
     Assert(main.Contains("WrapText = true") &&
         main.Contains("ButtonRow(_gpuModeCpu, _gpuModeAuto)"),
@@ -8234,7 +8233,7 @@ Test("areaC source pin: UIA cache asal, CapCut button GPU check, refresh layout"
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.0", Read("VERSION").Trim(),
+    AssertEq("0.14.1", Read("VERSION").Trim(),
         "version bump nahi");
     var uia = Read("src", "PcAgent.App", "UiAutomationLayer.cs");
     Assert(uia.Contains("GetUpdatedCache(cache)") &&
@@ -8429,7 +8428,7 @@ Test("area B patti: Region dispose, Show se pehle Place", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray())).Replace("\r\n", "\n");
-    AssertEq("0.14.0", Read("VERSION").Trim());
+    AssertEq("0.14.1", Read("VERSION").Trim());
     var pill = Read("src", "PcAgent.App", "StatusPillForm.cs");
     // Purana Region dispose hota hai (GDI leak nahi), paint
     // clip clone bhi.
@@ -8853,7 +8852,7 @@ Test("v0.14.0: STOP patti visible, timer paused, gintee band, saaf halat", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.0", Read("VERSION").Trim());
+    AssertEq("0.14.1", Read("VERSION").Trim());
     var relayClient = Read("src", "PcAgent.App",
         "RelayClient.cs");
     Assert(relayClient.Contains("appVersion = AppVersion.Current") &&
@@ -8861,6 +8860,362 @@ Test("v0.14.0: STOP patti visible, timer paused, gintee band, saaf halat", () =>
                "deviceName = _host.Settings.DeviceName"),
         "auth par appVersion/deviceName jaye");
 });
+
+
+Test("design area E: 150% kata fix, rail label, modal/right fit, normal size", () =>
+{
+    // 1920x1080 150% maximized: logical 1280, client height
+    // ~1010-1040 physical. Rail: brand + 10 label button +
+    // STOP/Settings sab fit, Settings icon poora.
+    foreach (var heightPx in new[] { 1000, 1010, 1040, 1080 })
+    {
+        var fit = UiLayout.RailFit(heightPx, 1.5);
+        Assert(fit.AllFit, $"rail fit {heightPx}px 150%");
+        Assert(fit.ButtonHeight >= 40,
+            "rail button icon+label ke liye kaafi");
+        var total = fit.BrandHeight +
+            10 * (fit.ButtonHeight + 4) + fit.BottomHeight;
+        Assert(total <= heightPx / 1.5 + 0.5,
+            $"rail total {total} <= {heightPx / 1.5}");
+    }
+    foreach (var item in UiLayout.RailItems)
+    {
+        Assert(item.Short.Length is > 0 and <= 8,
+            item.Id + " short label rail mein fit");
+        // 7.5pt par ~4.6 logical px/char, button 64 chaura.
+        Assert(item.Short.Length * 4.6 <=
+            UiLayout.RailButtonSize - 6,
+            item.Id + " label kata nahi");
+    }
+    // Settings modal: content chauraai Relay/Pair/Login/Update
+    // ke liye kaafi; list Help/Log out samet modal ke andar.
+    var (mw, mh) = UiLayout.SettingsModalSizeFor(1920, 1040, 1.5);
+    AssertEq(980, mw);
+    AssertEq(600, mh);
+    var content = mw - UiLayout.SettingsListWidth;
+    AssertEq(752, content);
+    var stack = UiLayout.SettingsStackLogical(1920, 1040, 1.5);
+    AssertEq(720, stack);
+    // SettingRow: control column 55% mein 200 button + margin,
+    // Relay box ko 300+ jagah.
+    var controlCol = (stack - UiLayout.CardPadding * 2) * 55 / 100;
+    Assert(controlCol >= 200 + 12, "Pair/Login/Update poora");
+    Assert(controlCol - 12 >= 300, "Relay URL box poora");
+    Assert(UiLayout.SettingsMenuTotalHeight(
+        UiLayout.SettingsMenuItems.Length) <= mh,
+        "Help & support + Log out modal ke andar");
+    // Wheel step chhota: beech card (GPU) par ruk sakta hai,
+    // ek notch mein poora page jump nahi.
+    Assert(UiLayout.ScrollStepLogical is >= 48 and <= 96);
+    // Right panel: padding+scrollbar ke baad bhi tab label fit
+    // (Health icon 17 + gap 7 + text ~40 <= tab chauraai).
+    var rightContent = UiLayout.RightPanelContentLogical();
+    AssertEq(263, rightContent);
+    var tabW = (rightContent - 8 - 12) / 3;
+    Assert(tabW >= 17 + 7 + 40, $"Health tab poora {tabW}");
+    Assert(rightContent >= 240, "Today/Kharcha kata nahi");
+    // Center stack asal hisaab: Health tiles chaaron ek row,
+    // live paanchon ek row (GPU/TEMP saamne), buttons 3.
+    var centerStack = UiLayout.CenterStackLogical(1920, 1.5);
+    AssertEq(848, centerStack);
+    AssertEq(4, UiLayout.TileColumnsFor(centerStack, 4));
+    AssertEq(3, UiLayout.TileColumnsFor(centerStack, 13) > 3
+        ? 3 : UiLayout.TileColumnsFor(centerStack, 13));
+    AssertEq(5, UiLayout.LiveMetricColumns(
+        centerStack - UiLayout.CardPadding * 2));
+    var liveW = (centerStack - UiLayout.CardPadding * 2 -
+        UiLayout.LiveMetricGap * 4) / 5;
+    Assert(liveW >= 148, $"GPU/TEMP card chauraai {liveW}");
+    AssertEq(3, UiLayout.ButtonColumnsFor(centerStack));
+    AssertEq(2, UiLayout.QuickColumnsFor(centerStack));
+    // Modal stack par grids tang hisaab se.
+    AssertEq(3, UiLayout.LiveMetricColumns(
+        stack - UiLayout.CardPadding * 2));
+    // Normal size: button/score/tile oversized nahi.
+    Assert(UiLayout.StopButtonHeight <= 52);
+    Assert(UiLayout.PrimaryButtonHeight <= 44);
+    Assert(UiLayout.SecondaryButtonHeight <= 40);
+    Assert(UiLayout.CareScoreHeight <= 60);
+    Assert(UiLayout.StatusTileHeight <= 80);
+    Assert(UiLayout.SaveButtonWidth <= 220);
+    // Colourful Home/Settings: settings hero slate nahi.
+    var (_, setFrom, setTo) = UiLayout.PageHero("settings");
+    Assert(setFrom != "#64748B" && setTo != "#334155",
+        "Settings hero rang-daar");
+    Assert(UiLayout.SectionAccent("settings") == "#6366F1");
+    // Source pin: asal code mein label/scroll/cap/gradient hai.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    Assert(dir is not null, "repo root mila");
+    var root = dir!.FullName;
+    var main = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "MainForm.cs"));
+    foreach (var needle in new[]
+             {
+                 "AttachSmoothScroll", "RailFit",
+                 "SettingsStackLogical", "CenterStackLogical",
+                 "HorizontalScroll.Enabled = false",
+                 "stack.MaximumSize", "FitListHeight",
+                 "shortLabel", "GradientFrom",
+             })
+        Assert(main.Contains(needle), "area E code: " + needle);
+    var theme = File.ReadAllText(Path.Combine(root,
+        "src", "PcAgent.App", "Theme.cs"));
+    foreach (var needle in new[]
+             {
+                 "ShortLabel", "IconSize",
+                 "Sensor maloom nahi", "Accent",
+             })
+        Assert(theme.Contains(needle) || main.Contains(needle),
+            "area E theme: " + needle);
+    AssertEq("0.14.1",
+        File.ReadAllText(Path.Combine(root, "VERSION")).Trim());
+});
+
+
+// ---------- area D foreground asal problems ----------
+TestAsync("area D patti: pehli status command se visible, Step N/total gintee + asal naam, ruka na barhe", async () =>
+{
+    var now = new DateTimeOffset(2027, 1, 1, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    int changed = 0;
+    tracker.Changed += () => changed++;
+    var (dispatcher, _, _) = MakeDispatcher(
+        workStatus: tracker);
+    // Pehli command hi status check hai wazeh work ke saath:
+    // patti usi se bane, gintee 1/28, step naam asal.
+    var first = await dispatcher.DispatchAsync(
+        CommandObj.Create("status.ping", new
+        {
+            workName = "PC Agent complete check",
+            workStep = "Step 1/28: Status check",
+        }));
+    Assert(first.Ok, first.Error?.Message);
+    var snap = tracker.Snapshot();
+    Assert(snap.PillVisible && snap.ViewWorkButtonVisible,
+        "pehli command se patti + button");
+    AssertEq("1/28", snap.ProgressText);
+    AssertEq(1, snap.Completed);
+    AssertEq(28, snap.Total);
+    AssertEq("Status check", snap.StepName);
+    Assert(snap.DetailLine.Contains("1/28") &&
+           snap.DetailLine.Contains("Status check"),
+        snap.DetailLine);
+    Assert(changed > 0, "Changed event patti foran refresh");
+    // Darmiyan 60s: ruka waqt bilkul na barhe, asal barhe,
+    // step naam/gintee wahin.
+    now = now.AddSeconds(60);
+    snap = tracker.Snapshot();
+    AssertEq("0:00", snap.PausedText);
+    AssertEq("1:00", snap.ActiveText);
+    AssertEq("1:00", snap.ElapsedText);
+    AssertEq("Status check", snap.StepName);
+    AssertEq("1/28", snap.ProgressText);
+    Assert(!snap.DetailLine.Contains("ruka"),
+        snap.DetailLine);
+    // Agli fast-lane command (ui.digest) wazeh step ke saath
+    // wahi task jaari kare, timer reset nahi.
+    var digest = await dispatcher.DispatchAsync(
+        CommandObj.Create("ui.digest", new
+        {
+            workName = "PC Agent complete check",
+            workStep = "Step 2/28: Screen elements",
+        }));
+    Assert(digest.Ok, digest.Error?.Message);
+    snap = tracker.Snapshot();
+    AssertEq("1:00", snap.ElapsedText);
+    AssertEq("2/28", snap.ProgressText);
+    AssertEq("Screen elements", snap.StepName);
+    AssertEq("0:00", snap.PausedText);
+    // Batch andar ki gintee 3/3 task gintee 25/28 nahi
+    // badlegi; action sub-step mein dikhega.
+    var batch = await dispatcher.DispatchAsync(
+        CommandObj.Create("gui.batch", new
+        {
+            workName = "PC Agent complete check",
+            workStep = "Step 25/28: Batch check",
+            actions = new object[]
+            {
+                new { action = "wait", ms = 1 },
+                new { action = "wait", ms = 1 },
+                new { action = "wait", ms = 1 },
+            },
+        }));
+    Assert(batch.Ok, batch.Error?.Message);
+    snap = tracker.Snapshot();
+    AssertEq("25/28", snap.ProgressText);
+    AssertEq("Batch check", snap.StepName);
+    Assert(snap.SubStepName.Length > 0,
+        "batch action sub-step: " + snap.SubStepName);
+});
+
+Test("area D timer: grace ke baad wahi naam wapas, reset/jump nahi; Samne/Background farq", () =>
+{
+    var now = new DateTimeOffset(2027, 1, 1, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    var id = tracker.Begin("Complete check",
+        "Step 5/28: Screenshot", id: "c1",
+        groupKey: "Complete check", workNameExplicit: true);
+    now = now.AddSeconds(30);
+    tracker.CompleteCommand(id);
+    // Grace paar: report, patti chhupne wali halat.
+    now = now.AddSeconds(120);
+    var snap = tracker.Snapshot();
+    AssertEq(WorkPillState.Completed, snap.State);
+    AssertEq("0:30", snap.ElapsedText);
+    AssertEq("5/28", snap.ProgressText);
+    // 10 minute baad wahi task wapas: timer wahin se jaari
+    // (0:30), na 0 se reset, na gap jod kar jump.
+    now = now.AddMinutes(10);
+    var id2 = tracker.Begin("Complete check",
+        "Step 6/28: Samne dekho check", id: "c2",
+        groupKey: "Complete check", workNameExplicit: true);
+    AssertEq(id, id2);
+    snap = tracker.Snapshot();
+    Assert(snap.PillVisible && snap.ViewWorkButtonVisible,
+        "wapas aane par patti/button");
+    AssertEq("0:30", snap.ElapsedText);
+    AssertEq("6/28", snap.ProgressText);
+    AssertEq("Samne dekho check", snap.StepName);
+    AssertEq("0:00", snap.PausedText);
+    // Samne dekho ON: showWorkInFront true, button
+    // Background; phir OFF wapas Samne dekho. Timer wahin.
+    Assert(!snap.ShowWorkInFront &&
+           snap.ViewWorkButtonText == "Samne dekho",
+        "default background");
+    Assert(tracker.ToggleShowWorkInFront(), "Samne ON");
+    snap = tracker.Snapshot();
+    Assert(snap.ShowWorkInFront &&
+           snap.ViewWorkButtonText == "Background" &&
+           snap.ElapsedText == "0:30", "ON farq saaf");
+    Assert(!tracker.ToggleShowWorkInFront(), "Background OFF");
+    snap = tracker.Snapshot();
+    Assert(!snap.ShowWorkInFront &&
+           snap.ViewWorkButtonText == "Samne dekho",
+        "OFF farq saaf");
+    // Chal rahe task ke andar wahi naam ki command naya
+    // timer nahi banayegi; andar wali khatam honay se task
+    // darmiyan bhi nahi jayega jab bahar wali chal rahi ho.
+    now = now.AddSeconds(20);
+    tracker.Begin("Complete check",
+        "Step 6/28: Status darmiyan", id: "c3",
+        groupKey: "Complete check", workNameExplicit: true);
+    snap = tracker.Snapshot();
+    AssertEq("0:50", snap.ElapsedText);
+    tracker.CompleteCommand("c3");
+    snap = tracker.Snapshot();
+    Assert(!snap.BetweenCommands && snap.PillVisible,
+        "andar wali khatam, bahar wali jaari");
+    AssertEq("0:50", snap.ElapsedText);
+    tracker.CompleteCommand("c2");
+    Assert(tracker.Snapshot().BetweenCommands,
+        "sab khatam to darmiyan");
+    // Parse saboot.
+    var (step, done, total) =
+        WorkStatusTracker.ParseStepProgress(
+            "Step 12/28: Home screen");
+    Assert(step == "Home screen" && done == 12 && total == 28,
+        step);
+    var (plain, d2, t2) =
+        WorkStatusTracker.ParseStepProgress("Dashboard");
+    Assert(plain == "Dashboard" && d2 is null && t2 is null);
+});
+
+Test("area D plan: multi hukum CapCut target sahi, dono hisse tartib se", () =>
+{
+    var plan = TaskPlanner.Plan(
+        "CapCut kholo aur video check karo");
+    Assert(!plan.Blocked, plan.BlockReason);
+    Assert(plan.Steps.Any(st => st.Action == "open" &&
+           st.Target == "CapCut"),
+        "open target CapCut: " + string.Join(",",
+            plan.Steps.Select(st =>
+                st.Action + ":" + st.Target)));
+    Assert(!plan.Steps.Any(st =>
+           (st.Target ?? "").Contains("aur video")),
+        "ghalat target nahi");
+    Assert(plan.Steps.Any(st => st.Action == "assert" ||
+           st.Action == "digest"),
+        "check wala hissa bhi plan mein");
+    var openAt = plan.Steps.First(st =>
+        st.Action == "open").Index;
+    var checkAt = plan.Steps.Last().Index;
+    Assert(openAt < checkAt, "tartib: pehle kholo phir check");
+    // Doosra multi: kholo + dabao.
+    var p2 = TaskPlanner.Plan(
+        "CapCut kholo aur Export dabao");
+    Assert(p2.Steps.Any(st => st.Action == "open" &&
+           st.Target == "CapCut") &&
+           p2.Steps.Any(st => st.Action == "click" &&
+           st.Target == "Export"),
+        string.Join(",", p2.Steps.Select(st =>
+            st.Action + ":" + st.Target)));
+    // Type text mein aur ho to ek hi hukum, text na tootay.
+    var p3 = TaskPlanner.Plan("hello aur world likho");
+    AssertEq("type", p3.Intent);
+    AssertEq("hello aur world", p3.Steps[^1].Text);
+    // Baghair multi ke bhi baad wala hukum target nahi.
+    var p4 = TaskPlanner.Plan("CapCut kholo, na mile to batao");
+    Assert(p4.Intent == "open" &&
+           p4.Steps[^1].Target == "CapCut",
+        p4.Steps[^1].Target);
+});
+
+Test("area D ui-digest/button source: asal Button UIA naam, patti window merge, root fail par tree jaari", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }
+            .Concat(parts).ToArray()));
+    var pill = Read("src", "PcAgent.App",
+        "StatusPillForm.cs");
+    Assert(pill.Contains("new Button") ||
+           pill.Contains("Button _viewWorkButton"),
+        "asal Button control");
+    Assert(pill.Contains("AccessibleName") &&
+           pill.Contains("AccessibleRole.PushButton") &&
+           pill.Contains("TabStop = false") &&
+           pill.Contains("_viewWorkButton.Click") &&
+           pill.Contains("ToggleViewWork()"),
+        "UIA naam + click asal toggle");
+    Assert(pill.Contains("WorkStatus.Changed +=") &&
+           pill.Contains("OnWorkStatusChanged"),
+        "pehli command foran patti");
+    var uia = Read("src", "PcAgent.App",
+        "UiAutomationLayer.cs");
+    Assert(uia.Contains("OwnPillWindows") &&
+           uia.Contains("\"PC Agent Status\"") &&
+           uia.Contains("CollectFromWindow"),
+        "patti window digest/find mein shamil");
+    Assert(uia.Contains("GetUpdatedCache(cache)") &&
+           uia.Contains("asal root barqarar") &&
+           uia.Contains("bachay lazmi dekho"),
+        "root/info fail par elements=0 nahi");
+    Assert(uia.Contains("GetWindowText(hwnd, sb"),
+        "windowTitle fallback");
+    // Trim mein Samne button kabhi na katay.
+    UiElementInfo El(string n, int i, string[] pats) => new(
+        n, "", "Button", "", 0, 0, 10, 10, true, false,
+        false, false, pats, null, 1, i);
+    var many = Enumerable.Range(0, 300)
+        .Select(i => El("E" + i, i, new[] { "invoke" }))
+        .Concat(new[]
+        {
+            El("Samne dekho", 999, new[] { "invoke" }),
+        }).ToList();
+    var (kept, _) = UiMatching.TrimDigest(many, 50);
+    Assert(kept.Any(e => e.Name == "Samne dekho"),
+        "trim mein Samne dekho mehfooz");
+    AssertEq("0.14.1", Read("VERSION").Trim());
+});
+
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)

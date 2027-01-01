@@ -196,21 +196,21 @@ test('v0.14.0 devices appVersion: auth par taaza, pairing wali purani nahi', () 
   const authed = core.authDevice(
     {
       deviceId: DEVICE_ID, deviceToken: claimed.deviceToken,
-      appVersion: '0.14.0', deviceName: 'Aamir-PC-Naya',
+      appVersion: '0.14.1', deviceName: 'Aamir-PC-Naya',
     },
     new FakeSocket(),
   );
   assert.equal(authed.changed, true);
-  assert.equal(authed.appVersion, '0.14.0');
+  assert.equal(authed.appVersion, '0.14.1');
   const listed = core.listDevices()[0];
-  assert.equal(listed.appVersion, '0.14.0');
+  assert.equal(listed.appVersion, '0.14.1');
   assert.equal(listed.deviceName, 'Aamir-PC-Naya');
 
   // Wahi version dobara: changed nahi (worker persist skip).
   const again = core.authDevice(
     {
       deviceId: DEVICE_ID, deviceToken: claimed.deviceToken,
-      appVersion: '0.14.0', deviceName: 'Aamir-PC-Naya',
+      appVersion: '0.14.1', deviceName: 'Aamir-PC-Naya',
     },
     new FakeSocket(),
   );
@@ -223,7 +223,7 @@ test('v0.14.0 devices appVersion: auth par taaza, pairing wali purani nahi', () 
     new FakeSocket(),
   );
   assert.equal(oldApp.changed, false);
-  assert.equal(core.listDevices()[0].appVersion, '0.14.0');
+  assert.equal(core.listDevices()[0].appVersion, '0.14.1');
   const blank = core.authDevice(
     {
       deviceId: DEVICE_ID, deviceToken: claimed.deviceToken,
@@ -232,6 +232,6 @@ test('v0.14.0 devices appVersion: auth par taaza, pairing wali purani nahi', () 
     new FakeSocket(),
   );
   assert.equal(blank.changed, false);
-  assert.equal(core.listDevices()[0].appVersion, '0.14.0');
+  assert.equal(core.listDevices()[0].appVersion, '0.14.1');
   assert.equal(core.listDevices()[0].deviceName, 'Aamir-PC-Naya');
 });

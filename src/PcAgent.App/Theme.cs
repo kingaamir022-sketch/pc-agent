@@ -278,6 +278,9 @@ internal sealed class RoundedButton : Button
     public Color FillHover { get; set; } = Theme.PrimaryDark;
     public int Radius { get; set; } = UiLayout.ButtonRadius;
     public string? IconKind { get; set; }
+    /// <summary>Icon ka logical size (tab mein 18, aam 20) —
+    /// bara icon + label tang button mein kata tha (Health).</summary>
+    public int IconSize { get; set; } = 20;
     /// <summary>v0.13.1: lamba text (GPU naam) kata nahi —
     /// wrap hokar poora dikhe, ellipsis kabhi nahi.</summary>
     public bool WrapText { get; set; }
@@ -332,9 +335,12 @@ internal sealed class RoundedButton : Button
             height = Math.Max(height,
                 measured.Height + Theme.Px(this, 16));
         }
-        return new Size(
-            proposedSize.Width > 0 ? proposedSize.Width : Width,
-            height);
+        // Proposed width na mile to purani (center wali) chauraai
+        // wapas na do — wahi Settings modal mein card ko dayein
+        // se kata karti thi. Hadd 360 logical.
+        var prefW = proposedSize.Width > 0 ? proposedSize.Width
+            : Math.Min(Width, Theme.Px(this, 360));
+        return new Size(prefW, height);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -420,18 +426,22 @@ internal sealed class RoundedButton : Button
             // Icon + text ek group ban kar darmiyan mein (v0.9.4
             // video: icon bayein, text dayein dhakela hua tha).
             var sc = Theme.Scale(this);
-            var iconSize = (float)(22 * sc);
+            var iconSize = (float)(IconSize * sc);
             var tw = Text.Length == 0 ? 0
                 : TextRenderer.MeasureText(Text, Font).Width;
-            var gap = tw > 0 ? Theme.Px(this, 8) : 0;
+            var gap = tw > 0 ? Theme.Px(this, 7) : 0;
             var groupW = (int)iconSize + gap + tw;
-            var ix = Math.Max(Theme.Px(this, 8),
+            var ix = Math.Max(Theme.Px(this, 6),
                 (Width - groupW) / 2);
             Icons.Draw(g, IconKind,
                 new RectangleF(ix, (Height - iconSize) / 2f,
                     iconSize, iconSize), ink, (float)(2 * sc));
-            textRect = new Rectangle(ix + (int)iconSize + gap, 0,
-                Math.Max(10, tw + Theme.Px(this, 4)), Height);
+            // Text rect button ke andar hi rahe — group chaura ho
+            // to ellipsis, dayein se kata kabhi nahi.
+            var textX = ix + (int)iconSize + gap;
+            textRect = new Rectangle(textX, 0,
+                Math.Max(10, Math.Min(tw + Theme.Px(this, 4),
+                    Width - textX - Theme.Px(this, 6))), Height);
         }
         TextRenderer.DrawText(g, Text, Font, textRect, ink,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
@@ -461,7 +471,8 @@ internal sealed class PageHero : Panel
     }
 
     public override Size GetPreferredSize(Size proposedSize) =>
-        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+        new(proposedSize.Width > 0 ? proposedSize.Width
+                : Math.Min(Width, Theme.Px(this, 640)),
             Math.Max(Height, Theme.Px(this, UiLayout.PageHeroHeight)));
 
     protected override void OnPaint(PaintEventArgs e)
@@ -482,28 +493,28 @@ internal sealed class PageHero : Panel
             g.FillPath(brush, path);
         var scale = DeviceDpi / 96f;
         var tileSize = (int)(UiLayout.PageHeroIconTile * scale);
-        var tile = new Rectangle((int)(24 * scale),
+        var tile = new Rectangle((int)(20 * scale),
             (Height - tileSize) / 2, tileSize, tileSize);
-        using (var tp = Theme.Rounded(tile, 16))
+        using (var tp = Theme.Rounded(tile, 14))
         using (var tb = new SolidBrush(Color.FromArgb(64, 255, 255, 255)))
             g.FillPath(tb, tp);
         Icons.Draw(g, _icon,
-            new RectangleF(tile.X + 13 * scale, tile.Y + 13 * scale,
-                30 * scale, 30 * scale),
+            new RectangleF(tile.X + 11 * scale, tile.Y + 11 * scale,
+                26 * scale, 26 * scale),
             Color.White, 2.1f * scale);
-        var titleFont = Theme.Font(17f, FontStyle.Bold);
-        var subFont = Theme.Font(10.5f);
+        var titleFont = Theme.Font(16f, FontStyle.Bold);
+        var subFont = Theme.Font(10f);
         TextRenderer.DrawText(g, _title, titleFont,
-            new Rectangle((int)(98 * scale), (int)(18 * scale),
-                Width - (int)(130 * scale),
-                UiLayout.MinTextHeightPx(17, scale)), Color.White,
+            new Rectangle((int)(82 * scale), (int)(10 * scale),
+                Math.Max(40, Width - (int)(102 * scale)),
+                UiLayout.MinTextHeightPx(16, scale)), Color.White,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, _subtitle, subFont,
-            new Rectangle((int)(98 * scale),
-                (int)(18 * scale) + UiLayout.MinTextHeightPx(17, scale),
-                Width - (int)(130 * scale),
-                UiLayout.MinTextHeightPx(10.5, scale)),
+            new Rectangle((int)(82 * scale),
+                (int)(10 * scale) + UiLayout.MinTextHeightPx(16, scale),
+                Math.Max(40, Width - (int)(102 * scale)),
+                UiLayout.MinTextHeightPx(10, scale)),
             Color.FromArgb(230, 255, 255, 255),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
@@ -530,7 +541,8 @@ internal sealed class CardPanel : Panel
     {
         var pad = Math.Max(Padding.Left,
             Theme.Px(this, UiLayout.CardPadding));
-        var width = proposedSize.Width > 0 ? proposedSize.Width : Width;
+        var width = proposedSize.Width > 0 ? proposedSize.Width
+            : Math.Min(Width, Theme.Px(this, 640));
         if (Controls.Count == 0) return new Size(width, pad * 2);
         var inner = Controls[0].GetPreferredSize(
             new Size(Math.Max(40, width - pad * 2), 0));
@@ -551,8 +563,15 @@ internal sealed class CardPanel : Panel
         using (var brush = new SolidBrush(Theme.CardBg)) g.FillPath(brush, path);
         using var pen = new Pen(Theme.CardBorder, 1f);
         g.DrawPath(pen, path);
-        // v0.6.9: rang-daar accent patti khatam — saaf cream card,
-        // sirf naram border + saaya (Muse-jaisi saaf satah).
+        // area E colourful: bayein kinare rang-daar accent patti
+        // (har card ka apna rang), Home/Settings pheeke nahi.
+        var sc = Theme.Scale(this);
+        var bar = new Rectangle(Theme.Px(this, 2),
+            Theme.Px(this, 16),
+            Math.Max(3, Theme.Px(this, UiLayout.CardAccentWidth)),
+            Math.Max(10, Height - Theme.Px(this, 36)));
+        using (var bp = Theme.Rounded(bar, bar.Width / 2))
+        using (var bb = new SolidBrush(Accent)) g.FillPath(bb, bp);
         base.OnPaint(e);
     }
 }
@@ -657,7 +676,8 @@ internal sealed class NavButton : Button
     protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
 
     public override Size GetPreferredSize(Size proposedSize) =>
-        new(proposedSize.Width > 0 ? proposedSize.Width : Width, Height);
+        new(proposedSize.Width > 0 ? proposedSize.Width
+            : Math.Min(Width, Theme.Px(this, 260)), Height);
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -718,12 +738,20 @@ internal sealed class RailButton : Button
     public string IconKind { get; set; }
     public bool Selected { get; set; }
     public Color? IconColor { get; set; }
+    /// <summary>Icon ke neeche chhota label (Chats/Home/Settings)
+    /// — sirf tooltip par bharosa nahi (area E saboot).</summary>
+    public string ShortLabel { get; set; } = "";
+    /// <summary>Sirf rail par gradient erase; header/modal ke
+    /// back/close button saada satah par rehte hain.</summary>
+    public bool GradientBackground { get; set; }
     private bool _hover;
 
-    public RailButton(string railId, string iconKind, string label)
+    public RailButton(string railId, string iconKind, string label,
+        string shortLabel = "")
     {
         RailId = railId;
         IconKind = iconKind;
+        ShortLabel = shortLabel;
         AccessibleName = label;
         Text = "";
         FlatStyle = FlatStyle.Flat;
@@ -748,25 +776,59 @@ internal sealed class RailButton : Button
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Theme.Erase(g, this);
+        if (GradientBackground)
+        {
+            // Rail ka halka indigo->pink gradient, button apne
+            // hisse se erase kare taake patch na bane.
+            var offsetY = Top + (Parent?.Top ?? 0);
+            var railH = Math.Max(Height,
+                Parent?.Parent?.ClientSize.Height ?? Height);
+            using var grad = new LinearGradientBrush(
+                new Rectangle(0, -offsetY, Math.Max(1, Width),
+                    railH),
+                Theme.SidebarTop, Theme.SidebarBottom,
+                LinearGradientMode.Vertical);
+            g.FillRectangle(grad, ClientRectangle);
+        }
+        else
+            Theme.Erase(g, this);
+        var sc = Theme.Scale(this);
         if (Selected || _hover)
         {
             var rect = new Rectangle(1, 1, Width - 3, Height - 3);
             using var path = Theme.Rounded(rect,
-                Math.Min(Width, Height) / 2);
+                Theme.Px(this, 14));
             using var brush = new SolidBrush(Selected
-                ? Theme.SlateBg
-                : Color.FromArgb(90, 203, 213, 245));
+                ? Theme.CardBg
+                : Color.FromArgb(120, 255, 255, 255));
             g.FillPath(brush, path);
+            if (Selected)
+                using (var pen = new Pen(Theme.Primary,
+                           (float)(1.4 * sc)))
+                    g.DrawPath(pen, path);
         }
-        var sc = Theme.Scale(this);
+        var ink = IconColor ?? (Selected ? Theme.Primary
+            : Color.FromArgb(62, 74, 99));
         var icon = (float)(UiLayout.RailIconSize * sc);
+        var hasLabel = ShortLabel.Length > 0 &&
+            Height >= Theme.Px(this, 40);
+        var iconY = hasLabel
+            ? Theme.Px(this, 5)
+            : (Height - icon) / 2f;
         Icons.Draw(g, IconKind,
-            new RectangleF((Width - icon) / 2f,
-                (Height - icon) / 2f, icon, icon),
-            IconColor ?? (Selected ? Theme.Ink
-                : Color.FromArgb(62, 74, 99)),
-            (float)(1.9 * sc));
+            new RectangleF((Width - icon) / 2f, iconY, icon, icon),
+            ink, (float)(1.9 * sc));
+        if (hasLabel)
+            TextRenderer.DrawText(g, ShortLabel,
+                Theme.Font((float)UiLayout.RailLabelPt,
+                    Selected ? FontStyle.Bold : FontStyle.Regular),
+                new Rectangle(0, Theme.Px(this, 5) + (int)icon,
+                    Width, Height - Theme.Px(this, 5) - (int)icon),
+                Selected ? Theme.Ink
+                    : Color.FromArgb(62, 74, 99),
+                TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis);
     }
 }
 
@@ -818,13 +880,13 @@ internal sealed class SettingsMenuButton : Button
             using var path = Theme.Rounded(rect,
                 (int)(12 * sc));
             using var brush = new SolidBrush(Selected
-                ? Theme.CardBg
+                ? Theme.PrimaryBg
                 : Color.FromArgb(90, 203, 213, 245));
             g.FillPath(brush, path);
             if (Selected)
                 using (var pen = new Pen(
                            Color.FromArgb(79, 70, 229),
-                           (float)(1.8 * sc)))
+                           (float)(1.4 * sc)))
                     g.DrawPath(pen, path);
         }
         var icon = (float)(20 * sc);
@@ -979,8 +1041,12 @@ internal sealed class WrapLabel : Label
 
     public override Size GetPreferredSize(Size proposedSize)
     {
+        // Proposed na mile to purani chauri (center wali) width
+        // wapas na do — Settings modal mein wahi card ko dayein
+        // se kata karti thi. Hadd 520 logical.
         var width = proposedSize.Width > 40 ? proposedSize.Width
-            : Width > 40 ? Width : 320;
+            : Width > 40
+                ? Math.Min(Width, Theme.Px(this, 520)) : 320;
         var measured = Measure(width);
         return new Size(width,
             Theme.LogicalFromMeasured(this,
@@ -1038,7 +1104,8 @@ internal sealed class ActionCardButton : Button
     protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
 
     public override Size GetPreferredSize(Size proposedSize) =>
-        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+        new(proposedSize.Width > 0 ? proposedSize.Width
+                : Math.Min(Width, Theme.Px(this, 420)),
             Math.Max(Height, Theme.Px(this,
                 UiLayout.QuickActionCardHeight)));
 
@@ -1058,7 +1125,7 @@ internal sealed class ActionCardButton : Button
             g.DrawPath(pen, path);
         // Icon in a soft blue disc, title + subtitle to its right.
         var sc = DeviceDpi / 96f;
-        var discSize = (int)(48 * sc);
+        var discSize = (int)(44 * sc);
         var disc = new Rectangle((int)(16 * sc),
             (Height - discSize) / 2, discSize, discSize);
         using (var b = new SolidBrush(Theme.PrimaryBg))
@@ -1102,7 +1169,8 @@ internal sealed class StepRow : Panel
     }
 
     public override Size GetPreferredSize(Size proposedSize) =>
-        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+        new(proposedSize.Width > 0 ? proposedSize.Width
+                : Math.Min(Width, Theme.Px(this, 640)),
             Math.Max(Height, Theme.Px(this, UiLayout.StepRowHeight)));
 
     protected override void OnPaint(PaintEventArgs e)
@@ -1258,7 +1326,8 @@ internal sealed class StatusTile : Panel
         var logical = Detail.Length > 0 || UserAction.Length > 0
             ? UiLayout.CareTileHeight : UiLayout.StatusTileHeight;
         return new Size(
-            proposedSize.Width > 0 ? proposedSize.Width : Width,
+            proposedSize.Width > 0 ? proposedSize.Width
+                : Math.Min(Width, Theme.Px(this, 320)),
             Math.Max(Height, Theme.Px(this, logical)));
     }
 
@@ -1281,16 +1350,21 @@ internal sealed class StatusTile : Panel
         using (var brush = new SolidBrush(Theme.CardBg)) g.FillPath(brush, path);
         using (var pen = new Pen(Theme.CardBorder)) g.DrawPath(pen, path);
         var sc = DeviceDpi / 96f;
-        var tile = new Rectangle((int)(14 * sc), (int)(14 * sc),
-            (int)(40 * sc), (int)(40 * sc));
+        // Upar halat-rang ki patti: tile pheeka/khali nahi lagta.
+        using (var ab = new SolidBrush(ink))
+            g.FillRectangle(ab, (int)(14 * sc), 0,
+                Math.Max(10, Width - (int)(30 * sc)),
+                Math.Max(2, (int)(4 * sc)));
+        var tile = new Rectangle((int)(12 * sc), (int)(12 * sc),
+            (int)(36 * sc), (int)(36 * sc));
         using (var tp = Theme.Rounded(tile, 11))
         using (var tb = new SolidBrush(tileBg)) g.FillPath(tb, tp);
-        Icons.Draw(g, IconKind, new RectangleF(23 * sc, 23 * sc,
+        Icons.Draw(g, IconKind, new RectangleF(19 * sc, 19 * sc,
             22 * sc, 22 * sc), ink, 1.9f * sc);
         TextRenderer.DrawText(g, TileLabel.ToUpperInvariant(),
             Theme.Font(8.5f, FontStyle.Bold),
-            new Rectangle((int)(66 * sc), (int)(14 * sc),
-                Width - (int)(78 * sc),
+            new Rectangle((int)(58 * sc), (int)(10 * sc),
+                Math.Max(30, Width - (int)(70 * sc)),
                 UiLayout.MinTextHeightPx(8.5, sc)), Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
@@ -1298,13 +1372,17 @@ internal sealed class StatusTile : Panel
         if (Detail.Length == 0 && UserAction.Length == 0)
         {
             TextRenderer.DrawText(g, Value, Theme.Font(13f, FontStyle.Bold),
-                new Rectangle((int)(66 * sc),
-                    (int)(14 * sc) + UiLayout.MinTextHeightPx(8.5, sc),
-                    Width - (int)(78 * sc),
+                new Rectangle((int)(58 * sc),
+                    (int)(10 * sc) + UiLayout.MinTextHeightPx(8.5, sc),
+                    Math.Max(30, Width - (int)(84 * sc)),
                     UiLayout.MinTextHeightPx(13, sc)), Theme.Ink,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.WordBreak |
                 TextFormatFlags.EndEllipsis);
-            g.FillEllipse(dot, 18 * sc, Height - 22 * sc, 8 * sc, 8 * sc);
+            // Halat dot value ke saath dayein — neeche khali
+            // jagah mein akela dot nahi (Health saboot).
+            g.FillEllipse(dot, Width - 24 * sc, 16 * sc,
+                9 * sc, 9 * sc);
             return;
         }
         // Khyal wali bari tile: dot upar dayein, value poori chauraai
@@ -1379,7 +1457,8 @@ internal sealed class LiveMetricCard : Panel
     }
 
     public override Size GetPreferredSize(Size proposedSize) =>
-        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+        new(proposedSize.Width > 0 ? proposedSize.Width
+                : Math.Min(Width, Theme.Px(this, 320)),
             Math.Max(Height,
                 Theme.Px(this, UiLayout.LiveMetricCardHeight)));
 
@@ -1415,50 +1494,53 @@ internal sealed class LiveMetricCard : Panel
             using var pen = new Pen(Theme.CardBorder);
             g.DrawPath(pen, path);
         }
-        var pad = Px(16);
-        // Upar: icon tile + naam + halat dot.
-        var tile = new Rectangle(pad, Px(14), Px(34), Px(34));
-        using (var tp = Theme.Rounded(tile, Px(10)))
+        var pad = Px(14);
+        // Upar halat-rang patti + icon tile + naam + dot.
+        using (var ab = new SolidBrush(ink))
+            g.FillRectangle(ab, pad, 0,
+                Math.Max(10, Width - pad * 2), Px(4));
+        var tile = new Rectangle(pad, Px(12), Px(30), Px(30));
+        using (var tp = Theme.Rounded(tile, Px(9)))
         using (var tb = new SolidBrush(tileBg)) g.FillPath(tb, tp);
         Icons.Draw(g, IconKind,
-            new RectangleF(pad + Px(7), Px(21), Px(20), Px(20)),
+            new RectangleF(pad + Px(6), Px(18), Px(18), Px(18)),
             ink, 1.8f * sc);
         TextRenderer.DrawText(g,
             MetricLabel.ToUpperInvariant(),
             Theme.Font(8.5f, FontStyle.Bold),
-            new Rectangle(pad + Px(42), Px(14),
-                Math.Max(Px(30), Width - pad - Px(58)), Px(34)),
+            new Rectangle(pad + Px(38), Px(12),
+                Math.Max(Px(30), Width - pad - Px(54)), Px(30)),
             Theme.Muted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         using (var dot = new SolidBrush(ink))
-            g.FillEllipse(dot, Width - pad - Px(10), Px(26),
+            g.FillEllipse(dot, Width - pad - Px(10), Px(22),
                 Px(9), Px(9));
-        // Bara number (ink — rang sirf dot/graph par).
+        // Bara number (ink — rang dot/patti/graph par).
+        var valueY = Px(42);
+        var valueH = UiLayout.MinTextHeightPx(
+            UiLayout.LiveMetricValuePt, sc);
         TextRenderer.DrawText(g, Value,
             Theme.Font(UiLayout.LiveMetricValuePt, FontStyle.Bold),
-            new Rectangle(pad, Px(52),
-                Math.Max(Px(40), Width - pad * 2),
-                UiLayout.MinTextHeightPx(
-                    UiLayout.LiveMetricValuePt, sc)),
+            new Rectangle(pad, valueY,
+                Math.Max(Px(40), Width - pad * 2), valueH),
             Theme.Ink,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
-        // Tafseel ek line, muted.
+        // Tafseel do line tak wrap — "Sensor maloom nahi" GPU/
+        // TEMP par kata nahi (area E saboot).
         if (Detail.Length > 0)
             TextRenderer.DrawText(g, Detail, Theme.Font(9f),
-                new Rectangle(pad, Px(52) +
-                    UiLayout.MinTextHeightPx(
-                        UiLayout.LiveMetricValuePt, sc),
+                new Rectangle(pad, valueY + valueH,
                     Math.Max(Px(40), Width - pad * 2),
-                    UiLayout.MinTextHeightPx(9, sc)),
+                    UiLayout.MinTextHeightPx(9, sc, lines: 2)),
                 Theme.Muted,
-                TextFormatFlags.Left |
-                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.Left | TextFormatFlags.Top |
+                TextFormatFlags.WordBreak |
                 TextFormatFlags.EndEllipsis);
         // Neeche apna chhota graph: naram bhara + saaf line.
-        var graph = new Rectangle(pad, Height - Px(42),
-            Math.Max(Px(30), Width - pad * 2), Px(28));
+        var graph = new Rectangle(pad, Height - Px(26),
+            Math.Max(Px(30), Width - pad * 2), Px(16));
         if (_points.Count >= 2)
         {
             var pts = _points.Select((v, i) => new PointF(
@@ -1520,7 +1602,8 @@ internal sealed class ClosedAppRow : Panel
     }
 
     public override Size GetPreferredSize(Size proposedSize) =>
-        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+        new(proposedSize.Width > 0 ? proposedSize.Width
+                : Math.Min(Width, Theme.Px(this, 640)),
             Math.Max(Height,
                 Theme.Px(this, UiLayout.ClosedAppRowHeight)));
 
@@ -1596,7 +1679,8 @@ internal sealed class ToggleSwitch : CheckBox
     }
 
     public override Size GetPreferredSize(Size proposedSize) =>
-        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+        new(proposedSize.Width > 0 ? proposedSize.Width
+                : Math.Min(Width, Theme.Px(this, 480)),
             Math.Max(Height, Theme.Px(this, UiLayout.ToggleHeight)));
 
     protected override void OnPaint(PaintEventArgs e)
@@ -1675,7 +1759,8 @@ internal sealed class TaskCard : Panel
     protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
 
     public override Size GetPreferredSize(Size proposedSize) =>
-        new(proposedSize.Width > 0 ? proposedSize.Width : Width,
+        new(proposedSize.Width > 0 ? proposedSize.Width
+                : Math.Min(Width, Theme.Px(this, 640)),
             Math.Max(Height, Theme.Px(this, UiLayout.TaskCardHeight)));
 
     protected override void OnPaint(PaintEventArgs e)

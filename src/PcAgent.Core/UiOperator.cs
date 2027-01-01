@@ -221,6 +221,12 @@ public static class UiMatching
         if (useful.Count <= max) return (useful, false);
         var ranked = useful
             .OrderByDescending(el => el.Focused)
+            // Patti ka Samne dekho/Background button digest
+            // trim mein kabhi na katay — naam se click ka
+            // yahi rasta hai.
+            .ThenByDescending(el => el.Name is
+                "Samne dekho" or "Background")
+            .ThenBy(el => el.Depth)
             .ThenByDescending(el => el.Patterns.Count > 0)
             .ThenByDescending(el => el.Enabled && !el.Offscreen)
             .ThenBy(el => el.Index)

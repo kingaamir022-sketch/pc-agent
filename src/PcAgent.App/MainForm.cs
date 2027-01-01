@@ -287,6 +287,11 @@ public sealed class MainForm : Form
     private readonly Label _settingsTitle = new();
     private readonly Dictionary<string, SettingsMenuButton>
         _settingsMenu = new();
+    private SettingsMenuButton? _settingsLogout;
+    private RoundedButton? _deletePausedButton;
+    // Smooth wheel scroll ke liye hook kiye gaye controls
+    // (dohra hook na lage).
+    private readonly HashSet<Control> _wheelHooked = new();
     private string _settingsItem = "general";
     private string? _modalSection;
     private readonly List<string> _navHistory = new();
@@ -389,6 +394,41 @@ public sealed class MainForm : Form
         // Resize / maximize / restore / doosri screen (DPI badle) —
         // har dafa layout screen ke mutabik khud set ho jata hai.
         Resize += (_, _) => ApplyResponsive();
+        // Settings modal mein PageDown/PageUp se beech walay
+        // card (GPU) tak scroll, top-bottom jump nahi.
+        KeyPreview = true;
+        KeyDown += (_, e) =>
+        {
+            if (!_settingsOverlay.Visible) return;
+            if (ActiveControl is ComboBox or NumericUpDown or
+                ListBox or TextBox { Multiline: true }) return;
+            var host = _settingsContent.Controls
+                .OfType<ScrollableControl>().FirstOrDefault();
+            if (host is null) return;
+            var pageStep = Math.Max(Theme.Px(this, 200),
+                host.ClientSize.Height * 3 / 5);
+            var maxY = Math.Max(0,
+                host.DisplayRectangle.Height -
+                host.ClientSize.Height);
+            var y = -host.AutoScrollPosition.Y;
+            var next = e.KeyCode switch
+            {
+                Keys.PageDown => y + pageStep,
+                Keys.PageUp => y - pageStep,
+                Keys.Home => 0,
+                Keys.End => maxY,
+                Keys.Down => y + Theme.Px(this,
+                    UiLayout.ScrollStepLogical),
+                Keys.Up => y - Theme.Px(this,
+                    UiLayout.ScrollStepLogical),
+                _ => -1,
+            };
+            if (next < 0) return;
+            host.AutoScrollPosition =
+                new Point(0, Math.Clamp(next, 0, maxY));
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        };
         DpiChanged += (_, e) =>
         {
             // Doosri screen / scaling badle: tree naye scale ke
@@ -787,6 +827,15 @@ public sealed class MainForm : Form
         _sidebar = rail;
         rail.Paint += (_, e) =>
         {
+            // Halka indigo->pink gradient (colourful rail).
+            using (var grad = new System.Drawing.Drawing2D.
+                       LinearGradientBrush(
+                       new Rectangle(0, 0, Math.Max(1, rail.Width),
+                           Math.Max(1, rail.Height)),
+                       Theme.SidebarTop, Theme.SidebarBottom,
+                       System.Drawing.Drawing2D.
+                           LinearGradientMode.Vertical))
+                e.Graphics.FillRectangle(grad, rail.ClientRectangle);
             using var pen = new Pen(Theme.CardBorder);
             e.Graphics.DrawLine(pen, rail.Width - 1, 0,
                 rail.Width - 1, rail.Height);
@@ -795,16 +844,16 @@ public sealed class MainForm : Form
         var brand = new BufferedPanel
         {
             Dock = DockStyle.Top,
-            Height = UiLayout.RailWidth,
-            BackColor = Theme.ContentBg,
+            Height = UiLayout.RailBrandHeight,
+            BackColor = Color.Transparent,
         };
         var logo = new PictureBox
         {
             Image = Logo.CreateBitmapSafe(128),
             SizeMode = PictureBoxSizeMode.Zoom,
-            Size = new Size(36, 36),
+            Size = new Size(34, 34),
             Location = new Point(
-                (UiLayout.RailWidth - 36) / 2, 14),
+                (UiLayout.RailWidth - 34) / 2, 9),
             BackColor = Color.Transparent,
             Cursor = Cursors.Hand,
         };
@@ -821,17 +870,34 @@ public sealed class MainForm : Form
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             AutoScroll = false,
-            BackColor = Theme.ContentBg,
-            Padding = new Padding(10, 8, 10, 0),
+            BackColor = Color.Transparent,
+            Padding = new Padding(4, 4, 4, 0),
         };
-        foreach (var (id, icon, label, section) in
+        // Har rail icon ka apna rang (colourful, pehchan asaan).
+        var railColors = new Dictionary<string, Color>
+        {
+            ["chat"] = Color.FromArgb(59, 130, 246),
+            ["search"] = Color.FromArgb(14, 165, 233),
+            ["spaces"] = Color.FromArgb(99, 102, 241),
+            ["ideas"] = Color.FromArgb(245, 158, 11),
+            ["tasks"] = Color.FromArgb(6, 182, 212),
+            ["connectors"] = Color.FromArgb(139, 92, 246),
+            ["goals"] = Color.FromArgb(236, 72, 153),
+            ["library"] = Color.FromArgb(20, 184, 166),
+            ["add"] = Color.FromArgb(16, 185, 129),
+            ["download"] = Color.FromArgb(249, 115, 22),
+            ["menu"] = Color.FromArgb(79, 70, 229),
+        };
+        foreach (var (id, icon, label, section, shortLabel) in
                  UiLayout.RailItems)
         {
             if (id == "menu") continue; // neeche fixed hai
-            var btn = new RailButton(id, icon, label)
+            var btn = new RailButton(id, icon, label, shortLabel)
             {
                 Width = UiLayout.RailButtonSize,
-                Height = UiLayout.RailButtonSize,
+                Height = UiLayout.RailButtonHeight,
+                IconColor = railColors.GetValueOrDefault(id),
+                GradientBackground = true,
             };
             _toolTip.SetToolTip(btn, label);
             var railId = id;
@@ -847,16 +913,17 @@ public sealed class MainForm : Form
         var bottom = new BufferedPanel
         {
             Dock = DockStyle.Bottom,
-            Height = 118,
-            BackColor = Theme.ContentBg,
-            Padding = new Padding(10, 4, 10, 12),
+            Height = UiLayout.RailBottomHeight,
+            BackColor = Color.Transparent,
+            Padding = new Padding(4, 4, 4, 8),
         };
         _railStopButton = new RailButton("stop", "stop",
-            "STOP — sab band karo")
+            "STOP — sab band karo", "STOP")
         {
             Width = UiLayout.RailButtonSize,
-            Height = UiLayout.RailButtonSize,
+            Height = UiLayout.RailButtonHeight,
             IconColor = Theme.Danger,
+            GradientBackground = true,
             Dock = DockStyle.Top,
         };
         _toolTip.SetToolTip(_railStopButton,
@@ -870,10 +937,13 @@ public sealed class MainForm : Form
             }
             else EmergencyStop();
         };
-        var menu = new RailButton("menu", "menu", "Settings")
+        var menu = new RailButton("menu", "menu", "Settings",
+            "Settings")
         {
             Width = UiLayout.RailButtonSize,
-            Height = UiLayout.RailButtonSize,
+            Height = UiLayout.RailButtonHeight,
+            IconColor = Color.FromArgb(79, 70, 229),
+            GradientBackground = true,
             Dock = DockStyle.Top,
         };
         _toolTip.SetToolTip(menu, "Settings");
@@ -937,6 +1007,25 @@ public sealed class MainForm : Form
             using var pen = new Pen(Theme.CardBorder);
             e.Graphics.DrawLine(pen, 0, 0, 0, panel.Height);
         };
+        // Upar indigo->violet patti (colourful pehchan).
+        var topStrip = new BufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 6,
+            BackColor = Theme.GradientFrom,
+        };
+        topStrip.Paint += (_, e) =>
+        {
+            using var grad = new System.Drawing.Drawing2D.
+                LinearGradientBrush(
+                new Rectangle(0, 0,
+                    Math.Max(1, topStrip.Width), 6),
+                Theme.GradientFrom, Theme.GradientTo,
+                System.Drawing.Drawing2D.
+                    LinearGradientMode.Horizontal);
+            e.Graphics.FillRectangle(grad, 0, 0,
+                topStrip.Width, 6);
+        };
         _rightPanel = panel;
 
         var scroll = new BufferedPanel
@@ -944,7 +1033,8 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             AutoScroll = true,
             BackColor = Theme.ContentBg,
-            Padding = new Padding(20, 18, 20, 12),
+            Padding = new Padding(UiLayout.RightPanelPadding, 14,
+                UiLayout.RightPanelPadding, 10),
         };
         var stack = new TableLayoutPanel
         {
@@ -965,7 +1055,7 @@ public sealed class MainForm : Form
             Size = new Size(UiLayout.RightAvatarSize,
                 UiLayout.RightAvatarSize),
             Anchor = AnchorStyles.Top,
-            Margin = new Padding(0, 4, 0, 8),
+            Margin = new Padding(0, 2, 0, 6),
             BackColor = Color.Transparent,
             Cursor = Cursors.Hand,
         };
@@ -985,10 +1075,10 @@ public sealed class MainForm : Form
         var name = new Label
         {
             Text = "PC Agent",
-            Font = Theme.Font(17f, FontStyle.Bold),
+            Font = Theme.Font(15f, FontStyle.Bold),
             ForeColor = Theme.Ink,
             AutoSize = false,
-            Height = 34,
+            Height = 28,
             Dock = DockStyle.Top,
             TextAlign = ContentAlignment.MiddleCenter,
             BackColor = Theme.ContentBg,
@@ -998,11 +1088,11 @@ public sealed class MainForm : Form
         _rightStatus.Font = Theme.Font(10f);
         _rightStatus.ForeColor = Theme.Muted;
         _rightStatus.AutoSize = false;
-        _rightStatus.Height = 26;
+        _rightStatus.Height = 22;
         _rightStatus.Dock = DockStyle.Top;
         _rightStatus.TextAlign = ContentAlignment.MiddleCenter;
         _rightStatus.BackColor = Theme.ContentBg;
-        _rightStatus.Margin = new Padding(0, 0, 0, 10);
+        _rightStatus.Margin = new Padding(0, 0, 0, 8);
         stack.Controls.Add(_rightStatus);
 
         // Tabs: Kaam | Health | Log — asal pages kholte hain.
@@ -1012,7 +1102,7 @@ public sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Theme.SlateBg,
             Padding = new Padding(4),
-            Margin = new Padding(0, 0, 0, 16),
+            Margin = new Padding(0, 0, 0, 12),
         };
         for (var i = 0; i < 3; i++)
             tabs.ColumnStyles.Add(
@@ -1028,12 +1118,13 @@ public sealed class MainForm : Form
             {
                 Text = label,
                 IconKind = icon,
+                IconSize = 17,
                 Variant = "ghost",
-                Radius = 16,
-                Height = 38,
+                Radius = 14,
+                Height = 36,
                 Dock = DockStyle.Fill,
                 Margin = new Padding(2),
-                Font = Theme.Font(10f, FontStyle.Bold),
+                Font = Theme.Font(9.5f, FontStyle.Bold),
             };
             var target = id;
             tab.Click += (_, _) => ShowSection(target);
@@ -1045,13 +1136,13 @@ public sealed class MainForm : Form
         var today = new Label
         {
             Text = "Today",
-            Font = Theme.Font(13f, FontStyle.Bold),
+            Font = Theme.Font(12.5f, FontStyle.Bold),
             ForeColor = Theme.Ink,
             AutoSize = false,
-            Height = 30,
+            Height = 26,
             Dock = DockStyle.Top,
             BackColor = Theme.ContentBg,
-            Margin = new Padding(0, 0, 0, 6),
+            Margin = new Padding(0, 0, 0, 4),
         };
         stack.Controls.Add(today);
         _todayHost.FlowDirection = FlowDirection.TopDown;
@@ -1066,13 +1157,13 @@ public sealed class MainForm : Form
         var chatsHeading = new Label
         {
             Text = "Chats",
-            Font = Theme.Font(13f, FontStyle.Bold),
+            Font = Theme.Font(12.5f, FontStyle.Bold),
             ForeColor = Theme.Ink,
             AutoSize = false,
-            Height = 30,
+            Height = 26,
             Dock = DockStyle.Top,
             BackColor = Theme.ContentBg,
-            Margin = new Padding(0, 14, 0, 6),
+            Margin = new Padding(0, 10, 0, 4),
         };
         stack.Controls.Add(chatsHeading);
         // Chats search + list dayein panel mein (Muse sidebar
@@ -1122,22 +1213,26 @@ public sealed class MainForm : Form
         stack.Controls.Add(_chatsHost);
 
         scroll.Scroll += (_, _) => scroll.Invalidate(true);
+        scroll.HorizontalScroll.Enabled = false;
+        scroll.HorizontalScroll.Visible = false;
         scroll.Controls.Add(stack);
+        AttachSmoothScroll(scroll);
 
         // Neeche profile + bara STOP/Dobara ON hamesha saaf.
         var bottom = new BufferedPanel
         {
             Dock = DockStyle.Bottom,
-            // Profile + STOP + Dobara ON + hint sab poora fit
-            // (v0.9.4 video: Dobara ON neeche kata tha).
-            Height = 206,
+            // Profile + STOP + Dobara ON + hint sab poora fit,
+            // normal size button (area E: oversized nahi).
+            Height = 178,
             BackColor = Theme.ContentBg,
-            Padding = new Padding(20, 8, 20, 16),
+            Padding = new Padding(UiLayout.RightPanelPadding, 6,
+                UiLayout.RightPanelPadding, 10),
         };
         _rightProfile.Font = Theme.Font(10.5f, FontStyle.Bold);
         _rightProfile.ForeColor = Theme.Ink;
         _rightProfile.AutoSize = false;
-        _rightProfile.Height = 26;
+        _rightProfile.Height = 24;
         _rightProfile.Dock = DockStyle.Top;
         _rightProfile.TextAlign = ContentAlignment.MiddleCenter;
         _rightProfile.BackColor = Theme.ContentBg;
@@ -1149,9 +1244,9 @@ public sealed class MainForm : Form
         _stopButton.Fill = Theme.Danger;
         _stopButton.FillHover = Color.FromArgb(185, 28, 28);
         _stopButton.Height = UiLayout.StopButtonHeight;
-        _stopButton.Font = Theme.Font(16f, FontStyle.Bold);
+        _stopButton.Font = Theme.Font(14f, FontStyle.Bold);
         _stopButton.Dock = DockStyle.Top;
-        _stopButton.Margin = new Padding(0, 8, 0, 6);
+        _stopButton.Margin = new Padding(0, 6, 0, 6);
         _stopButton.Click += (_, _) => EmergencyStop();
         _reenableButton.Text = "Dobara ON Karo";
         _reenableButton.Fill = Theme.Success;
@@ -1166,12 +1261,14 @@ public sealed class MainForm : Form
         };
         var hint = new Label
         {
-            Text = $"Ctrl+Alt+Shift+S · v{AppVersion.Current} · " +
-                   "Kharcha: 0",
-            Font = Theme.Font(9f),
+            // Chhoti line: Kharcha dayein se kata nahi, floating
+            // gol button ke neeche bhi nahi chhupta.
+            Text = $"v{AppVersion.Current} · Kharcha: 0 · " +
+                   "Ctrl+Alt+Shift+S",
+            Font = Theme.Font(8.5f),
             ForeColor = Theme.Muted,
             Dock = DockStyle.Top,
-            Height = UiLayout.SidebarHintHeight,
+            Height = 22,
             TextAlign = ContentAlignment.MiddleCenter,
             BackColor = Theme.ContentBg,
             Margin = new Padding(0, 6, 0, 0),
@@ -1184,6 +1281,7 @@ public sealed class MainForm : Form
 
         panel.Controls.Add(scroll);
         panel.Controls.Add(bottom);
+        panel.Controls.Add(topStrip);
         return panel;
     }
 
@@ -1273,14 +1371,18 @@ public sealed class MainForm : Form
             _todayHost.SuspendLayout();
             ClearDispose(_todayHost);
             var scale = DeviceDpi / 96.0;
+            // Padding + scrollbar dono ghatao: Today row dayein
+            // se kati nahi (area E saboot).
             var width = Math.Max(160, _rightPanel.Width -
-                (int)Math.Round(40 * scale));
+                (int)Math.Round(
+                    UiLayout.RightPanelPadding * 2 * scale) -
+                SystemInformation.VerticalScrollBarWidth);
             foreach (var (title, detail, section) in rows)
             {
                 var row = new BufferedPanel
                 {
                     Width = width,
-                    Height = (int)Math.Round(52 * scale),
+                    Height = (int)Math.Round(46 * scale),
                     BackColor = Theme.ContentBg,
                     Margin = new Padding(0, 0, 0, 4),
                     Cursor = Cursors.Hand,
@@ -1292,7 +1394,7 @@ public sealed class MainForm : Form
                     ForeColor = Theme.Ink,
                     AutoSize = false,
                     Dock = DockStyle.Top,
-                    Height = (int)Math.Round(28 * scale),
+                    Height = (int)Math.Round(26 * scale),
                     BackColor = Theme.ContentBg,
                 };
                 t.AutoEllipsis = true;
@@ -1303,7 +1405,7 @@ public sealed class MainForm : Form
                     ForeColor = Theme.Muted,
                     AutoSize = false,
                     Dock = DockStyle.Top,
-                    Height = (int)Math.Round(24 * scale),
+                    Height = (int)Math.Round(20 * scale),
                     BackColor = Theme.ContentBg,
                 };
                 d.AutoEllipsis = true;
@@ -1350,19 +1452,20 @@ public sealed class MainForm : Form
         var left = new BufferedPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Theme.CardBg,
-            Padding = new Padding(16, 18, 12, 16),
+            // Halki indigo satah: Settings pheeka safed nahi.
+            BackColor = Theme.SlateBg,
+            Padding = new Padding(12, 14, 10, 12),
         };
         var heading = new Label
         {
             Text = "Settings",
-            Font = Theme.Font(16f, FontStyle.Bold),
+            Font = Theme.Font(15f, FontStyle.Bold),
             ForeColor = Theme.Ink,
             AutoSize = false,
-            Height = 36,
+            Height = 32,
             Dock = DockStyle.Top,
-            BackColor = Theme.CardBg,
-            Margin = new Padding(4, 0, 0, 10),
+            BackColor = Theme.SlateBg,
+            Margin = new Padding(4, 0, 0, 8),
         };
         var menuHost = new BufferedFlowLayoutPanel
         {
@@ -1370,16 +1473,19 @@ public sealed class MainForm : Form
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             AutoScroll = true,
-            BackColor = Theme.CardBg,
-            Padding = new Padding(0, 4, 0, 0),
+            BackColor = Theme.SlateBg,
+            Padding = new Padding(0, 2, 0, 0),
         };
+        menuHost.HorizontalScroll.Enabled = false;
+        menuHost.HorizontalScroll.Visible = false;
         foreach (var (id, label, icon, _) in
                  UiLayout.SettingsMenuItems)
         {
             var btn = new SettingsMenuButton(id, icon, label)
             {
-                Width = UiLayout.SettingsListWidth - 28,
+                Width = UiLayout.SettingsListWidth - 40,
                 Height = UiLayout.SettingsMenuRowHeight,
+                BackColor = Theme.SlateBg,
             };
             var itemId = id;
             btn.Click += (_, _) => SelectSettingsItem(itemId);
@@ -1389,10 +1495,12 @@ public sealed class MainForm : Form
         var logout = new SettingsMenuButton("logout", "logout",
             "Log out")
         {
-            Width = UiLayout.SettingsListWidth - 28,
+            Width = UiLayout.SettingsListWidth - 40,
             Height = UiLayout.SettingsMenuRowHeight,
+            BackColor = Theme.SlateBg,
             Dock = DockStyle.Bottom,
         };
+        _settingsLogout = logout;
         logout.Click += (_, _) =>
         {
             CloseSettingsModal();
@@ -1401,6 +1509,7 @@ public sealed class MainForm : Form
             ShowSection("login");
             RefreshUi();
         };
+        AttachSmoothScroll(menuHost);
         left.Controls.Add(menuHost);
         left.Controls.Add(logout);
         left.Controls.Add(heading);
@@ -1413,9 +1522,9 @@ public sealed class MainForm : Form
         var rightHeader = new BufferedPanel
         {
             Dock = DockStyle.Top,
-            Height = 64,
+            Height = 52,
             BackColor = Theme.CardBg,
-            Padding = new Padding(24, 16, 16, 0),
+            Padding = new Padding(20, 8, 12, 0),
         };
         _settingsTitle.Font = Theme.Font(15f, FontStyle.Bold);
         _settingsTitle.ForeColor = Theme.Ink;
@@ -1425,8 +1534,8 @@ public sealed class MainForm : Form
         var close = new RailButton("close", "close",
             "Settings band karo")
         {
-            Width = UiLayout.RailButtonSize,
-            Height = UiLayout.RailButtonSize,
+            Width = 40,
+            Height = 40,
             Dock = DockStyle.Right,
         };
         _toolTip.SetToolTip(close, "Band karo");
@@ -1465,8 +1574,15 @@ public sealed class MainForm : Form
         foreach (var btn in _settingsMenu.Values)
         {
             btn.Width = (int)Math.Round(
-                (UiLayout.SettingsListWidth - 28) * scale);
+                (UiLayout.SettingsListWidth - 40) * scale);
             btn.Height = (int)Math.Round(
+                UiLayout.SettingsMenuRowHeight * scale);
+        }
+        if (_settingsLogout is not null)
+        {
+            _settingsLogout.Width = (int)Math.Round(
+                (UiLayout.SettingsListWidth - 40) * scale);
+            _settingsLogout.Height = (int)Math.Round(
                 UiLayout.SettingsMenuRowHeight * scale);
         }
     }
@@ -1506,6 +1622,8 @@ public sealed class MainForm : Form
         }
         _modalSection = null;
         _settingsOverlay.Visible = false;
+        // Page wapas center mein: grids center chauraai par.
+        ApplyResponsive(force: true);
         RefreshUi();
     }
 
@@ -1544,6 +1662,13 @@ public sealed class MainForm : Form
             page.Visible = true;
             _settingsContent.Controls.Add(page);
             _modalSection = item.Section;
+            // Grids modal ki asal chauraai par bichhao, center
+            // wali par nahi — wahi dayein kata karti thi.
+            _settingsOverlay.PerformLayout();
+            page.PerformLayout();
+            ApplyResponsive(force: true,
+                UiLayout.SettingsStackLogical(ClientSize.Width,
+                    ClientSize.Height, DeviceDpi / 96.0));
             RefreshUi(item.Section);
             return;
         }
@@ -1556,8 +1681,19 @@ public sealed class MainForm : Form
             special = BuildSettingsSpecialPanel(item.Id);
         if (_treeScaled)
             ScaleControl(special, _appliedScale);
+        special.HorizontalScroll.Enabled = false;
+        special.HorizontalScroll.Visible = false;
         _settingsContent.Controls.Add(special);
         special.PerformLayout();
+        if (special.Controls.Count > 0)
+        {
+            var avail = special.ClientSize.Width -
+                Theme.Px(this, 40);
+            if (avail > 200)
+                special.Controls[0].MaximumSize =
+                    new Size(avail, 0);
+        }
+        AttachSmoothScroll(special);
         special.Invalidate(true);
     }
 
@@ -1663,6 +1799,39 @@ public sealed class MainForm : Form
     }
 
 
+    /// <summary>Smooth wheel scroll: ek notch = 72 logical px,
+    /// beech walay card (Settings GPU) par rukna asaan. Pehle
+    /// halka scroll bhi top se seedha bottom jump karta tha.
+    /// Multiline textbox/list apna scroll rakhti hai; combo/
+    /// number par wheel page scroll kare, value na badle.</summary>
+    private void AttachSmoothScroll(ScrollableControl host)
+    {
+        void Hook(Control c)
+        {
+            if (!_wheelHooked.Add(c)) return;
+            c.MouseWheel += (_, e) =>
+            {
+                if (c is ListBox ||
+                    c is TextBox { Multiline: true }) return;
+                var steps = e.Delta / 120f;
+                if (Math.Abs(steps) < 0.01f) return;
+                var stepPx = Theme.Px(this,
+                    UiLayout.ScrollStepLogical);
+                var maxY = Math.Max(0,
+                    host.DisplayRectangle.Height -
+                    host.ClientSize.Height);
+                var y = Math.Clamp(
+                    -host.AutoScrollPosition.Y -
+                    (int)Math.Round(steps * stepPx), 0, maxY);
+                host.AutoScrollPosition = new Point(0, y);
+                if (e is HandledMouseEventArgs handled)
+                    handled.Handled = true;
+            };
+            foreach (Control child in c.Controls) Hook(child);
+        }
+        Hook(host);
+    }
+
     private Panel BuildContent()
     {
         var content = new BufferedPanel { Dock = DockStyle.Fill, BackColor = Theme.ContentBg };
@@ -1673,8 +1842,7 @@ public sealed class MainForm : Form
             Height = UiLayout.HeaderHeight,
             BackColor = Theme.ContentBg,
             ColumnCount = 2,
-            Padding = new Padding(UiLayout.ContentPadding, 6,
-                UiLayout.ContentPadding, 10),
+            Padding = new Padding(20, 6, 20, 8),
         };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -1696,8 +1864,8 @@ public sealed class MainForm : Form
         };
         var back = new RailButton("back", "back", "Wapas")
         {
-            Width = UiLayout.RailButtonSize,
-            Height = UiLayout.RailButtonSize,
+            Width = 40,
+            Height = 40,
             Margin = new Padding(0, 0, 8, 0),
         };
         _toolTip.SetToolTip(back, "Wapas");
@@ -1714,7 +1882,7 @@ public sealed class MainForm : Form
         var pill = new BufferedPanel
         {
             Height = UiLayout.HeaderPillHeight,
-            Width = 340,
+            Width = 300,
             BackColor = Theme.ContentBg,
             Margin = new Padding(0, 2, 0, 0),
             Padding = new Padding(44, 0, 16, 0),
@@ -1789,12 +1957,12 @@ public sealed class MainForm : Form
         {
             Text = "Abhi Update Karo (one-tap)",
             Dock = DockStyle.Right,
-            Width = 280,
+            Width = 240,
         };
         _updateNowButton = updateNow;
         _updateBanner.Resize += (_, _) => updateNow.Width =
             Math.Clamp(_updateBanner.ClientSize.Width * 2 / 5,
-                Theme.Px(this, 170), Theme.Px(this, 280));
+                Theme.Px(this, 170), Theme.Px(this, 240));
         updateNow.Click += async (_, _) => await UpdateNowAsync();
         _updateBanner.Controls.Add(updateNow);
         _updateBanner.Controls.Add(_updateLabel);
@@ -2160,12 +2328,17 @@ public sealed class MainForm : Form
 
     /// <summary>Dynamic host saaf karo purane controls dispose
     /// karke (GDI leak na ho, audit P1).</summary>
-    private static void ClearDispose(Control host)
+    private void ClearDispose(Control host)
     {
         var old = host.Controls.Cast<Control>().ToArray();
         host.Controls.Clear();
         foreach (var control in old)
+        {
+            foreach (var inner in AllControls(control))
+                _wheelHooked.Remove(inner);
+            _wheelHooked.Remove(control);
             try { control.Dispose(); } catch { }
+        }
     }
 
     private void ScrollPageToTop(string id)
@@ -2200,7 +2373,8 @@ public sealed class MainForm : Form
         catch { /* screen maloom na ho to default size rehne do */ }
     }
 
-    private void ApplyResponsive(bool force = false)
+    private void ApplyResponsive(bool force = false,
+        int? stackLogicalOverride = null)
     {
         if (_applyingResponsive || ClientSize.Width <= 0 ||
             _sidebar.Width == 0) return;
@@ -2221,18 +2395,23 @@ public sealed class MainForm : Form
             var shell = UiLayout.ShellLayoutFor(
                 ClientSize.Width, scale);
             _sidebar.Width = Px(shell.RailLogical);
-            _brand.Height = Px(UiLayout.RailWidth);
-            _brandLogo.Size = new Size(Px(36), Px(36));
+            // Rail fit: brand + 10 label walay button + STOP/
+            // Settings sab height ke andar, Settings icon
+            // poora nazar aye (area E saboot).
+            var railFit = UiLayout.RailFit(ClientSize.Height,
+                scale);
+            _brand.Height = Px(railFit.BrandHeight);
+            _brandLogo.Size = new Size(Px(34), Px(34));
             _brandLogo.Location = new Point(
-                Math.Max(0, (Px(shell.RailLogical) - Px(36)) / 2),
-                Px(14));
-            _navHost.Padding = new Padding(Px(10), Px(8),
-                Px(10), 0);
+                Math.Max(0, (Px(shell.RailLogical) - Px(34)) / 2),
+                Px(9));
+            _navHost.Padding = new Padding(Px(4), Px(4),
+                Px(4), 0);
             foreach (var btn in _rail.Values)
             {
                 btn.Width = Px(UiLayout.RailButtonSize);
-                btn.Height = Px(UiLayout.RailButtonSize);
-                btn.Margin = new Padding(0, Px(3), 0, Px(3));
+                btn.Height = Px(railFit.ButtonHeight);
+                btn.Margin = new Padding(0, Px(2), 0, Px(2));
                 btn.Invalidate();
             }
             if (_railStopButton is not null)
@@ -2240,11 +2419,13 @@ public sealed class MainForm : Form
                 _railStopButton.Width =
                     Px(UiLayout.RailButtonSize);
                 _railStopButton.Height =
-                    Px(UiLayout.RailButtonSize);
+                    Px(railFit.ButtonHeight);
+                _railStopButton.Margin =
+                    new Padding(0, Px(2), 0, Px(2));
             }
-            _sidebarBottom.Height = Px(118);
-            _sidebarBottom.Padding = new Padding(Px(10), Px(4),
-                Px(10), Px(12));
+            _sidebarBottom.Height = Px(railFit.BottomHeight);
+            _sidebarBottom.Padding = new Padding(Px(4), Px(4),
+                Px(4), Px(8));
             _rightPanel.Visible = shell.RightPanelVisible;
             if (shell.RightPanelVisible)
                 _rightPanel.Width = Px(shell.RightPanelLogical);
@@ -2254,7 +2435,9 @@ public sealed class MainForm : Form
                          .OfType<SidebarChatRow>())
             {
                 row.Width = Math.Max(Px(160),
-                    _rightPanel.Width - Px(40));
+                    _rightPanel.Width -
+                    Px(UiLayout.RightPanelPadding * 2) -
+                    SystemInformation.VerticalScrollBarWidth);
                 row.Height = Px(UiLayout.SidebarChatRowHeight);
             }
             _stopButton.Height = Px(UiLayout.StopButtonHeight);
@@ -2262,31 +2445,39 @@ public sealed class MainForm : Form
                 Px(UiLayout.PrimaryButtonHeight);
             _headerChips.Visible = r.HeaderChipsVisible &&
                 shell.CenterLogical >= 760;
+            // Subtitle sirf bohat chauri jagah par — warna pill
+            // + chips ke saath overlap/kata hota tha.
             _sectionSubtitle.Visible =
-                shell.CenterLogical >= 820;
+                shell.CenterLogical >= 1080;
             _header.Height = Px(UiLayout.HeaderHeight);
             LayoutSettingsModal();
             _todaySignature = "";
             foreach (var list in AllControls(this).OfType<ListBox>())
                 if (list.ItemHeight != Px(UiLayout.ListItemHeight))
                     list.ItemHeight = Px(UiLayout.ListItemHeight);
+            // Grids asal stack chauraai par (center ya Settings
+            // modal), puranay 260-sidebar farz par nahi.
+            var stackLogical = stackLogicalOverride ??
+                UiLayout.CenterStackLogical(ClientSize.Width,
+                    scale);
             foreach (var (grid, items, maxCols, kind) in _responsiveGrids)
             {
                 var cols = kind switch
                 {
-                    "tiles" => UiLayout.ColumnsFor(items.Length,
-                        r.TileColumns),
-                    "quick" => UiLayout.ColumnsFor(items.Length,
-                        r.QuickColumns),
+                    "tiles" => UiLayout.TileColumnsFor(
+                        stackLogical, items.Length),
+                    "quick" => UiLayout.QuickColumnsFor(
+                        stackLogical),
                     "live" => UiLayout.LiveMetricColumns(
-                        (int)Math.Round(r.StackPx / scale)),
-                    _ => UiLayout.ColumnsFor(items.Length,
-                        r.ButtonColumns),
+                        stackLogical -
+                        UiLayout.CardPadding * 2),
+                    _ => UiLayout.ButtonColumnsFor(stackLogical),
                 };
                 ReflowGrid(grid, items, Math.Min(cols, maxCols));
             }
             foreach (var (row, label, controls) in _formRows)
-                ReflowFormRow(row, label, controls, r.FormStacked);
+                ReflowFormRow(row, label, controls,
+                    stackLogical < 560);
             _appliedMode = r.Mode;
             // Dynamic rows/bubbles/cards naye scale ki height ke
             // saath dobara banein (signature saaf, refresh timer
@@ -2402,7 +2593,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             AutoScroll = true,
             BackColor = Theme.ContentBg,
-            Padding = new Padding(UiLayout.ContentPadding, 24, UiLayout.ContentPadding, 24),
+            Padding = new Padding(24, 18, 24, 18),
             // v0.6.0: page host mein tab hi jata hai jab woh
             // maujooda page bane; baaki waqt cache mein host se
             // bahar rehta hai (layout/paint use chhoota hi nahi).
@@ -2421,6 +2612,10 @@ public sealed class MainForm : Form
             Margin = new Padding(0),
         };
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        // Dayein kata kabhi nahi: horizontal scroll band, stack
+        // hamesha page ki asal chauraai ke andar (modal mein bhi).
+        page.HorizontalScroll.Enabled = false;
+        page.HorizontalScroll.Visible = false;
         page.Controls.Add(stack);
         // Har page ke upar rang-daar hero banner (Home par device hero
         // card pehle se hai) — design har page par nazar aaye.
@@ -2446,12 +2641,16 @@ public sealed class MainForm : Form
             // padding barha kar); aam width par poori jagah istemal.
             var scale = DeviceDpi / 96.0;
             var capPx = (int)Math.Round(UiLayout.ContentMaxWidth * scale);
-            var resp = UiLayout.ResponsiveFor(ClientSize.Width, scale);
-            var padPx = (int)Math.Round(
-                resp.ContentPaddingLogical * scale);
+            // Padding page ki apni chauraai se (modal mein page
+            // tang hota hai, center wali padding wahan kata
+            // karti thi).
+            var pageLogical = page.ClientSize.Width / scale;
+            var padLogical = pageLogical >= 860 ? 24
+                : pageLogical >= 640 ? 16 : 12;
+            var padPx = (int)Math.Round(padLogical * scale);
             var side = Math.Max(padPx,
                 (page.ClientSize.Width - capPx) / 2);
-            var top = (int)Math.Round(24 * scale);
+            var top = (int)Math.Round(18 * scale);
             // Floating gol button neeche-dayein konay mein hota
             // hai: page ke neeche safe jagah taake aakhri card/
             // button us ke neeche na dhake (v0.8.1 screenshot).
@@ -2463,6 +2662,19 @@ public sealed class MainForm : Form
                 page.Padding.Bottom != bottomPad)
                 page.Padding = new Padding(side, top, side,
                     bottomPad);
+            // Stack ki chauraai page ke andar band rakho aur
+            // wheel scroll chhota rakho (beech card par ruke).
+            var availW = Math.Max(200,
+                page.ClientSize.Width - side * 2 -
+                SystemInformation.VerticalScrollBarWidth);
+            if (stack.MaximumSize.Width != availW)
+                stack.MaximumSize = new Size(availW, 0);
+            page.VerticalScroll.SmallChange =
+                (int)Math.Round(36 * scale);
+            page.VerticalScroll.LargeChange = Math.Max(
+                (int)Math.Round(200 * scale),
+                page.ClientSize.Height * 3 / 5);
+            AttachSmoothScroll(page);
             var cardW = stack.Width -
                 (int)Math.Round(UiLayout.CardPadding * 2 * scale);
             if (cardW > 200)
@@ -2524,18 +2736,38 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Theme.CardBg,
-            Margin = new Padding(0, 0, 0, 10),
+            Margin = new Padding(0, 0, 0, 8),
             MinimumSize = new Size(0, subtitle is null
                 ? UiLayout.CardHeaderNoSubHeight
                 : UiLayout.CardHeaderHeight),
         };
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 54f));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 50f));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        var tileColor = tile ?? Theme.PrimaryBg;
-        var ink = tile is null ? Theme.Primary
+        // Har card ka apna rang (tartib se rotate) — Home/
+        // Settings pheeke safed/slate nahi (area E saboot).
+        var palette = new[]
+        {
+            (Theme.PrimaryBg, Theme.Primary),
+            (Color.FromArgb(204, 251, 241),
+                Color.FromArgb(13, 148, 136)),
+            (Theme.AmberBg, Theme.Amber),
+            (Color.FromArgb(252, 231, 243),
+                Color.FromArgb(219, 39, 119)),
+            (Theme.SuccessBg, Theme.Success),
+            (Color.FromArgb(224, 242, 254),
+                Color.FromArgb(2, 132, 199)),
+            (Color.FromArgb(237, 233, 254),
+                Color.FromArgb(124, 58, 237)),
+            (Color.FromArgb(255, 237, 213),
+                Color.FromArgb(234, 88, 12)),
+        };
+        var (palBg, palInk) =
+            palette[stack.Controls.Count % palette.Length];
+        var tileColor = tile ?? palBg;
+        var ink = tile is null ? palInk
             : tile == Theme.SuccessBg ? Theme.Success
             : tile == Theme.DangerBg ? Theme.Danger
-            : tile == Theme.AmberBg ? Theme.Amber : Theme.Primary;
+            : tile == Theme.AmberBg ? Theme.Amber : palInk;
         card.Accent = ink;
         var iconHost = new BufferedPanel
         {
@@ -2669,7 +2901,7 @@ public sealed class MainForm : Form
         control.Dock = controlWidth > 0
             ? DockStyle.Right : DockStyle.Fill;
         if (controlWidth > 0) control.Width = controlWidth;
-        control.Margin = new Padding(16, 4, 0, 4);
+        control.Margin = new Padding(12, 4, 0, 4);
         row.Controls.Add(texts, 0, 0);
         row.Controls.Add(control, 1, 0);
         // _formRows mein NAHI: label texts ke andar hai, reflow
@@ -2741,17 +2973,23 @@ public sealed class MainForm : Form
     /// <summary>Save/primary button dayein taraf, sahi width.</summary>
     private static Panel RightButton(RoundedButton button)
     {
-        var host = new Panel
+        // Table host: preferred chauraai button jitni hi, purani
+        // chauri jagah card ko modal se bahar nahi dhakelti.
+        var host = new TableLayoutPanel
         {
-            Height = button.Height + 8,
+            ColumnCount = 1,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Theme.CardBg,
             Margin = new Padding(0, 6, 0, 0),
         };
+        host.ColumnStyles.Add(
+            new ColumnStyle(SizeType.Percent, 100f));
         button.Width = UiLayout.SaveButtonWidth;
-        button.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        host.Resize += (_, _) => button.Location =
-            new Point(Math.Max(0, host.Width - button.Width), 4);
-        host.Controls.Add(button);
+        button.Dock = DockStyle.Right;
+        button.Margin = new Padding(0, 2, 0, 2);
+        host.Controls.Add(button, 0, 0);
         return host;
     }
 
@@ -2809,7 +3047,10 @@ public sealed class MainForm : Form
             b.FillHover = ControlPaint.Dark(fill.Value, 0.08f);
         }
         if (variant is "secondary" or "danger" or "ghost")
+        {
             b.Height = UiLayout.SecondaryButtonHeight;
+            b.Font = Theme.Font(10.5f, FontStyle.Bold);
+        }
         return b;
     }
 
@@ -2935,22 +3176,27 @@ public sealed class MainForm : Form
         int rowStart)
     {
         var scale = DeviceDpi / 96.0;
-        var r = UiLayout.ResponsiveFor(ClientSize.Width, scale);
+        var stackLogical = UiLayout.CenterStackLogical(
+            ClientSize.Width, scale);
         for (var i = gridStart; i < _responsiveGrids.Count; i++)
         {
             var (grid, items, maxCols, kind) = _responsiveGrids[i];
             var cols = kind switch
             {
-                "tiles" => UiLayout.ColumnsFor(items.Length, r.TileColumns),
-                "quick" => UiLayout.ColumnsFor(items.Length, r.QuickColumns),
-                _ => UiLayout.ColumnsFor(items.Length, r.ButtonColumns),
+                "tiles" => UiLayout.TileColumnsFor(
+                    stackLogical, items.Length),
+                "quick" => UiLayout.QuickColumnsFor(stackLogical),
+                "live" => UiLayout.LiveMetricColumns(
+                    stackLogical - UiLayout.CardPadding * 2),
+                _ => UiLayout.ButtonColumnsFor(stackLogical),
             };
             ReflowGrid(grid, items, Math.Min(cols, maxCols));
         }
         for (var i = rowStart; i < _formRows.Count; i++)
         {
             var (row, label, controls) = _formRows[i];
-            ReflowFormRow(row, label, controls, r.FormStacked);
+            ReflowFormRow(row, label, controls,
+                stackLogical < 560);
         }
         foreach (var list in AllControls(page).OfType<ListBox>())
             list.ItemHeight = (int)Math.Round(
@@ -2969,7 +3215,8 @@ public sealed class MainForm : Form
             Height = UiLayout.HeroCardHeight,
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 0, 16),
-            BackColor = Theme.ContentBg,
+            // Chip ke konay gradient ke bayein rang se milein.
+            BackColor = Theme.GradientFrom,
         };
         hero.Paint += (_, e) =>
         {
@@ -2982,43 +3229,46 @@ public sealed class MainForm : Form
                 g.FillPath(sb, sp);
             var rect = new Rectangle(0, 0, hero.Width - 2, hero.Height - 4);
             using var path = Theme.Rounded(rect, UiLayout.CardRadius);
-            using (var brush = new SolidBrush(Theme.CardBg))
+            // Colourful indigo->violet hero (Home pheeka nahi).
+            using (var brush = new System.Drawing.Drawing2D.
+                       LinearGradientBrush(rect, Theme.GradientFrom,
+                           Theme.GradientTo,
+                           System.Drawing.Drawing2D.
+                               LinearGradientMode.Horizontal))
                 g.FillPath(brush, path);
-            using var pen = new Pen(Theme.CardBorder, 1f);
-            g.DrawPath(pen, path);
         };
         var heroLogo = new PictureBox
         {
             Image = Logo.CreateBitmapSafe(192),
             SizeMode = PictureBoxSizeMode.Zoom,
-            Size = new Size(84, 84),
-            Location = new Point(24, 24),
+            Size = new Size(72, 72),
+            Location = new Point(22, 20),
             BackColor = Color.Transparent,
         };
-        _heroDevice.Font = Theme.Font(22f, FontStyle.Bold);
-        _heroDevice.ForeColor = Theme.Ink;
+        _heroDevice.Font = Theme.Font(20f, FontStyle.Bold);
+        _heroDevice.ForeColor = Color.White;
         _heroDevice.AutoSize = true;
         _heroDevice.MinimumSize = new Size(0, UiLayout.HeroDeviceHeight);
         _heroDevice.Anchor = AnchorStyles.Top | AnchorStyles.Left |
             AnchorStyles.Right;
-        _heroDevice.Location = new Point(128, 22);
+        _heroDevice.Location = new Point(112, 18);
         _heroDevice.BackColor = Color.Transparent;
-        _heroOnline.Font = Theme.Font(11.5f, FontStyle.Bold);
+        _heroOnline.Font = Theme.Font(11f, FontStyle.Bold);
         _heroOnline.ForeColor = Theme.Success;
         _heroOnline.AutoSize = true;
         _heroOnline.MinimumSize = new Size(0, UiLayout.HeroOnlineHeight);
         _heroOnline.Anchor = AnchorStyles.Top | AnchorStyles.Left |
             AnchorStyles.Right;
-        _heroOnline.Location = new Point(128, 22 + UiLayout.HeroDeviceHeight);
+        _heroOnline.Location = new Point(112, 18 + UiLayout.HeroDeviceHeight);
         _heroOnline.BackColor = Color.Transparent;
         _heroMeta.Font = Theme.Font(10f);
-        _heroMeta.ForeColor = Theme.Muted; // cream par parhna asaan (v0.9.4 video: halka neela ghayab tha)
+        _heroMeta.ForeColor = Color.FromArgb(224, 231, 255);
         _heroMeta.AutoSize = true;
         _heroMeta.MinimumSize = new Size(0, UiLayout.HeroMetaHeight);
         _heroMeta.Anchor = AnchorStyles.Top | AnchorStyles.Left |
             AnchorStyles.Right;
-        _heroMeta.Location = new Point(128,
-            22 + UiLayout.HeroDeviceHeight + UiLayout.HeroOnlineHeight);
+        _heroMeta.Location = new Point(112,
+            18 + UiLayout.HeroDeviceHeight + UiLayout.HeroOnlineHeight);
         _heroMeta.BackColor = Color.Transparent;
         var heroChips = new BufferedFlowLayoutPanel
         {
@@ -3026,8 +3276,8 @@ public sealed class MainForm : Form
             WrapContents = true,
             AutoSize = true,
             BackColor = Color.Transparent,
-            Location = new Point(124,
-                30 + UiLayout.HeroDeviceHeight +
+            Location = new Point(110,
+                24 + UiLayout.HeroDeviceHeight +
                 UiLayout.HeroOnlineHeight + UiLayout.HeroMetaHeight),
         };
         heroChips.Controls.Add(_heroChipPair);
@@ -3042,8 +3292,8 @@ public sealed class MainForm : Form
         {
             heroChips.MaximumSize = new Size(
                 Math.Max(Theme.Px(hero, 160),
-                    hero.Width - Theme.Px(hero, 148)), 0);
-            hero.Height = heroChips.Bottom + Theme.Px(hero, 18);
+                    hero.Width - Theme.Px(hero, 132)), 0);
+            hero.Height = heroChips.Bottom + Theme.Px(hero, 14);
         };
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         stack.Controls.Add(hero);
@@ -3798,8 +4048,9 @@ public sealed class MainForm : Form
             "Har cheez ka score. Jo data na mile woh score mein " +
             "shamil nahi hota, tile par saaf \"maloom nahi\" likha aata hai",
             "khyal", Theme.SuccessBg);
-        _careScoreValue.Font = Theme.Font(34f, FontStyle.Bold);
-        _careScoreValue.ForeColor = Theme.Ink;
+        // Normal size score: 64/100 oversized/kata nahi.
+        _careScoreValue.Font = Theme.Font(27f, FontStyle.Bold);
+        _careScoreValue.ForeColor = Theme.Primary;
         _careScoreValue.AutoSize = true;
         _careScoreValue.MinimumSize = new Size(0, UiLayout.CareScoreHeight);
         _careScoreValue.Text = "Maloom nahi";
@@ -5337,7 +5588,7 @@ public sealed class MainForm : Form
         _taskCardsHost.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         _taskCardsHost.BackColor = Theme.CardBg;
         Row(paused, _taskCardsHost);
-        Theme.StyleList(_pausedTasksList, 96);
+        Theme.StyleList(_pausedTasksList, 64);
         Row(paused, _pausedTasksList);
         var deletePaused = Primary("Chuna hua ruka kaam hatao",
             variant: "danger", icon: "trash");
@@ -5356,11 +5607,12 @@ public sealed class MainForm : Form
                 }
             }
         };
+        _deletePausedButton = deletePaused;
         Row(paused, deletePaused);
 
         var ws = Card(stack, "Workspaces",
             "Har project ki alag jagah — kuch mix nahi hota", "folder");
-        Theme.StyleList(_workspacesList, 130);
+        Theme.StyleList(_workspacesList, 96);
         Row(ws, _workspacesList);
         Theme.StyleTextBox(_workspaceNameBox);
         _workspaceNameBox.PlaceholderText = "Naya workspace naam, misal: YouTube Channel 1";
@@ -5403,7 +5655,7 @@ public sealed class MainForm : Form
         var conn = Card(stack, "Connectors (juri hui platforms)",
             "Password/API key kabhi yahan nahi. Credits se pehle approval lazmi",
             "plug", Theme.SuccessBg);
-        Theme.StyleList(_connectorsList, 130);
+        Theme.StyleList(_connectorsList, 96);
         Row(conn, _connectorsList);
     }
 
@@ -5626,12 +5878,12 @@ public sealed class MainForm : Form
             variant: "secondary", icon: "pairing");
         goPairing.Click += (_, _) => ShowSection("pairing");
         Row(conn, SettingRow("Pairing",
-            "Sirf aap ka Muse is PC se jurega", goPairing, 220));
+            "Sirf aap ka Muse is PC se jurega", goPairing, 200));
         var goLogin = Primary("Login Kholo",
             variant: "secondary", icon: "login");
         goLogin.Click += (_, _) => ShowSection("login");
         Row(conn, SettingRow("Gmail Login",
-            "Kaam login ke baad shuru hota hai", goLogin, 220));
+            "Kaam login ke baad shuru hota hai", goLogin, 200));
 
         var perm = Card(stack, "Permission",
             "Sensitive kaam par hamesha pehle approval hoga",
@@ -5652,12 +5904,12 @@ public sealed class MainForm : Form
         goIjazat.Click += (_, _) => ShowSection("ijazat");
         Row(perm, SettingRow("Kaam ki ijazat",
             "Kaun sa kaam agent kar sakti hai — aap ki marzi",
-            goIjazat, 220));
+            goIjazat, 200));
         var goConnectors = Primary("Connectors Kholo",
             variant: "secondary", icon: "plug");
         goConnectors.Click += (_, _) => ShowSection("connectors");
         Row(perm, SettingRow("Connectors",
-            "Har channel ke apne connectors alag", goConnectors, 220));
+            "Har channel ke apne connectors alag", goConnectors, 200));
 
         var general = Card(stack, "General",
             "Rozana istemal ki settings", "settings");
@@ -5682,7 +5934,7 @@ public sealed class MainForm : Form
             variant: "secondary", icon: "khyal");
         goKhyal.Click += (_, _) => ShowSection("khyal");
         Row(general, SettingRow("PC ka khyal",
-            "Halat, backup aur rozana report", goKhyal, 220));
+            "Halat, backup aur rozana report", goKhyal, 200));
 
         // v0.13.0 CPU/GPU/Auto (Aamir: GPU ho to option mile,
         // GPU par working fast, warna CPU normal).
@@ -5708,7 +5960,7 @@ public sealed class MainForm : Form
         // mein wrap text ke saath, CPU/Auto ek row mein.
         _gpuModeGpu.WrapText = true;
         _gpuModeGpu.Font = Theme.Font(10f, FontStyle.Bold);
-        _gpuModeGpu.Height = 58;
+        _gpuModeGpu.Height = 52;
         Row(compute, ButtonRow(_gpuModeCpu, _gpuModeAuto));
         Row(compute, _gpuModeGpu);
         Row(compute, _gpuNoteLabel);
@@ -5718,6 +5970,8 @@ public sealed class MainForm : Form
         // GPU check honay tak band — bina GPU ke preference
         // lagana bekaar/jhoota dawa tha.
         _capcutGpuBtn.Enabled = false;
+        _capcutGpuBtn.WrapText = true;
+        _capcutGpuBtn.Height = 52;
         _capcutGpuBtn.Click += async (_, _) =>
         {
             var devices = await _host.Os.GpuDevicesAsync(
@@ -5746,7 +6000,7 @@ public sealed class MainForm : Form
         Row(compute, SettingRow("CapCut editing GPU par",
             "Windows ko kaho CapCut GPU par chalaye; CapCut " +
             "dobara kholne par lagega. GPU na ho to button " +
-            "band rahega", _capcutGpuBtn, 300));
+            "band rahega", _capcutGpuBtn, 240));
         _ = RefreshGpuCardAsync();
 
         var editing = Card(stack, "Editing Mode",
@@ -5766,7 +6020,7 @@ public sealed class MainForm : Form
             _host.Settings.EditingModeThresholdPercent, 50, 98);
         Row(editing, SettingRow("Load ki hadd %",
             "Is se zyada load ho to band karna shuru hoga",
-            _editingThreshold, 140));
+            _editingThreshold, 120));
         Theme.StyleTextBox(_editingSafeApps);
         _editingSafeApps.Multiline = true;
         _editingSafeApps.Height = 110;
@@ -5786,10 +6040,9 @@ public sealed class MainForm : Form
         Row(about, SettingRow(
             $"PC Agent v{AppVersion.Current}",
             "Kharcha: 0 — koi token ya subscription nahi",
-            checkUpdate, 220));
+            checkUpdate, 200));
 
         var save = Primary("Settings Save Karo", icon: "save");
-        save.Height = 54;
         save.Click += (_, _) => SaveSettings();
         var saveCard = Card(stack, "Save karein",
             "Saari settings ek saath save hongi", "save", Theme.SuccessBg);
@@ -6311,13 +6564,22 @@ public sealed class MainForm : Form
     /// andaza, taake rows pehli nazar mein sahi chauraai par hon.</summary>
     private int DynamicWidth(Control host)
     {
-        var width = host.ClientSize.Width;
-        if (width > Theme.Px(this, 320)) return width;
         var scale = DeviceDpi / 96.0;
-        var fromHost = _sectionHost.ClientSize.Width -
-            (int)Math.Round((UiLayout.ContentPadding * 2 +
-                UiLayout.CardPadding * 2) * scale);
-        return Math.Max(Theme.Px(this, 320), fromHost);
+        var width = host.ClientSize.Width;
+        var result = width > Theme.Px(this, 320) ? width
+            : Math.Max(Theme.Px(this, 320),
+                _sectionHost.ClientSize.Width -
+                (int)Math.Round((48 +
+                    UiLayout.CardPadding * 2) * scale));
+        // Settings modal khula ho to rows modal chauraai ke
+        // andar hi rahein, center wali chauraai kata karti thi.
+        if (_settingsOverlay.Visible &&
+            _settingsContent.ClientSize.Width > 0)
+            result = Math.Min(result,
+                _settingsContent.ClientSize.Width -
+                Theme.Px(this, 32 +
+                    UiLayout.CardPadding * 2));
+        return Math.Max(Theme.Px(this, 240), result);
     }
 
     private void RefreshUi(string? forSection = null)
@@ -6503,10 +6765,18 @@ public sealed class MainForm : Form
         else if (page == "kaam")
         {
             RefreshTaskCards();
-            FillList(_pausedTasksList, _host.Tasks.Paused().Select(t =>
+            var pausedTasks = _host.Tasks.Paused();
+            FillList(_pausedTasksList, pausedTasks.Select(t =>
                 $"{t.TaskId} | {t.Title} — step {t.CurrentStepIndex + 1}/{t.Steps.Count}" +
                 $" ({t.PausedReason})").DefaultIfEmpty(
                 "Koi ruka hua kaam nahi hai."));
+            // Ruka kaam na ho to khali list + delete button
+            // chhupao: card mein bara khali dabba nahi.
+            _pausedTasksList.Visible = pausedTasks.Count > 0;
+            if (_deletePausedButton is not null)
+                _deletePausedButton.Visible =
+                    pausedTasks.Count > 0;
+            FitListHeight(_pausedTasksList);
             FillList(_workspacesList,
                 _host.Workspaces.List(includeArchived: true).Select(w =>
                     $"{w.WorkspaceId} | {w.Name}" +
@@ -6519,6 +6789,8 @@ public sealed class MainForm : Form
                 $"{c.Platform} | {c.Label} | {c.AccountLabelMasked} | " +
                 $"{c.LoginRoute} | kharcha: {c.CostTier}").DefaultIfEmpty(
                 "Abhi koi connector register nahi hai."));
+            FitListHeight(_workspacesList);
+            FitListHeight(_connectorsList);
         }
         else if (page == "chats")
         {
@@ -6563,6 +6835,15 @@ public sealed class MainForm : Form
 
     /// <summary>List sirf tab dobara bharo jab items badle hon;
     /// selection aur scroll jagah barqarar rahe.</summary>
+    /// <summary>List ki height item count ke hisaab se (1 item
+    /// par bara khali dabba nahi, zyada par scroll).</summary>
+    private void FitListHeight(ListBox list, int maxRows = 4)
+    {
+        var rows = Math.Clamp(list.Items.Count, 1, maxRows);
+        var h = Theme.Px(this, rows * UiLayout.ListItemHeight + 6);
+        if (list.Height != h) list.Height = h;
+    }
+
     private static void FillList(ListBox list, IEnumerable<string> items)
     {
         var next = items.ToList();

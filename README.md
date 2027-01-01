@@ -1,5 +1,14 @@
 # PC Agent
 
+> **v0.14.1:** Area D+E fix (C#259 tests): foreground patti pehli
+> status command se visible, Step N/total gintee + asal naam,
+> ruka waqt na barhe, timer grace ke baad wahin se (reset/jump
+> nahi), Samne/Background farq, multi hukum plan CapCut target
+> sahi tartib se, ui-digest asal Button UIA naam + patti window
+> merge + root fail par tree jaari. Design area E: 150% scaling
+> par kata fix, rail label, modal/right fit, normal size button,
+> colourful Settings.
+>
 > **v0.14.0:** Teen area fix (C#253/relay71/controller pass
 > ke upar): devices list appVersion ab har auth/reconnect par
 > asal version se taaza hoti hai (pairing wali 0.1.0 par atki

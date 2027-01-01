@@ -80,8 +80,69 @@ public static class TaskPlanner
 
     /// <summary>Roman Urdu/English hukum se chhota plan.
     /// Pehla step hamesha saboot wala (digest/search) hota hai
-    /// taake action se pehle screen ki asal halat maloom ho.</summary>
+    /// taake action se pehle screen ki asal halat maloom ho.
+    /// Multi hukum ("CapCut kholo aur video check karo") ke
+    /// har hisse ka apna plan banta hai tartib se — pehle
+    /// hisse ka target doosre hisse ke alfaaz kabhi nahi
+    /// banta (purana bug: target "aur video check").</summary>
     public static TaskPlan Plan(string instruction)
+    {
+        var whole = (instruction ?? "").Trim();
+        var clauses = SplitClauses(whole);
+        if (clauses.Count > 1)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var merged = new List<PlanStep>();
+            foreach (var clause in clauses)
+            {
+                var sub = PlanSingle(clause);
+                if (sub.Blocked)
+                    return new TaskPlan(whole, sub.Intent,
+                        true, sub.BlockReason,
+                        Array.Empty<PlanStep>(),
+                        sw.ElapsedMilliseconds);
+                foreach (var step in sub.Steps)
+                    merged.Add(step with
+                    {
+                        Index = merged.Count + 1,
+                    });
+            }
+            return new TaskPlan(whole, "multi", false, null,
+                merged, sw.ElapsedMilliseconds);
+        }
+        return PlanSingle(instruction);
+    }
+
+    private static readonly string[] ClauseVerbs =
+    {
+        "kholo", "khol do", "open", "chalao", "start",
+        "band karo", "close", "dabao", "dabana", "click",
+        "press", "likho", "likh do", "type", "search",
+        "dhoondo", "dhundo", "talash", "scroll", "save karo",
+        "check", "dekho", "batao", "screenshot", "tasveer lo",
+    };
+
+    /// <summary>"aur/phir/and" par hisse sirf tab jab har
+    /// hisse mein apna hukum verb ho aur quotes na hon —
+    /// "hello aur world likho" ek hi hukum rahega, type
+    /// wala text nahi tootega.</summary>
+    private static List<string> SplitClauses(string s)
+    {
+        if (s.Length == 0 || Quoted(s) is not null)
+            return new List<string> { s };
+        var parts = Regex.Split(s,
+                @"\s+(?:aur|phir|and)\s+",
+                RegexOptions.IgnoreCase)
+            .Select(x => x.Trim(' ', ',', ';'))
+            .Where(x => x.Length > 0).ToList();
+        if (parts.Count < 2) return new List<string> { s };
+        bool HasVerb(string clause) => ClauseVerbs.Any(v =>
+            VerbIndex(clause.ToLowerInvariant(), v) >= 0);
+        return parts.All(HasVerb)
+            ? parts : new List<string> { s };
+    }
+
+    private static TaskPlan PlanSingle(string? instruction)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var s = (instruction ?? "").Trim();
@@ -240,6 +301,7 @@ public static class TaskPlanner
         "button", "wala", "wali", "walay", "ko", "par", "pe",
         "mein", "main", "ka", "ki", "ke", "karo", "kar", "do",
         "please", "zara", "the", "a", "an", "on", "in", "hai",
+        "aur", "phir", "and",
     };
 
     /// <summary>Filler lafz hata kar asal target rakho:
@@ -281,10 +343,18 @@ public static class TaskPlanner
         {
             int i = VerbIndex(s, v);
             if (i < 0) continue;
-            var after = CleanTarget(s[(i + v.Length)..]);
-            if (after is not null) return after;
+            var afterRaw = s[(i + v.Length)..];
+            var after = CleanTarget(afterRaw);
+            // Baad wala hissa khud doosra hukum hai ("kholo
+            // aur video check karo") to woh target nahi —
+            // verb se pehle wala asal target hai (CapCut).
+            var afterIsClause = ClauseVerbs.Any(cv =>
+                VerbIndex(afterRaw.ToLowerInvariant(), cv) >= 0);
+            if (after is not null && !afterIsClause)
+                return after;
             var before = CleanTarget(s[..i]);
             if (before is not null) return before;
+            if (after is not null) return after;
         }
         return null;
     }

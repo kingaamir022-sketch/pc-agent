@@ -22,7 +22,7 @@ public static class UiLayout
     public const int ContentPadding = 28;
     public const int CompactContentPadding = 16;
     public const int NarrowContentPadding = 12;
-    public const int CardPadding = 20;
+    public const int CardPadding = 18;
     public const int CompactCardPadding = 16;
     // Aadhi screen snap (1366/2=683, 1920/2=960) bhi chalni chahiye,
     // is liye minimum chhota hai; content scroll hota hai, kata nahi.
@@ -30,7 +30,7 @@ public static class UiLayout
     public const int MinWindowHeight = 520;
     public const int DefaultWindowWidth = 1280;
     public const int DefaultWindowHeight = 820;
-    public const int HeaderHeight = 72; // v0.7.0 Muse halka header
+    public const int HeaderHeight = 64; // v0.7.0 Muse halka header
     public const int NavItemHeight = 40;
     public const int NavIconSize = 20;
     public const int ButtonRadius = 14;
@@ -42,16 +42,16 @@ public static class UiLayout
     public const double BodyPt = 10.5;
     public const double CompactPageTitlePt = 17;
     public const double MinBodyPt = 10; // parhna asaan, is se chhota nahi
-    public const int PrimaryButtonHeight = 46;
-    public const int StopButtonHeight = 56;
+    public const int PrimaryButtonHeight = 42;
+    public const int StopButtonHeight = 48;
     // World-reference patterns (2026-12-24, patterns only — no copied
     // art/branding): TeamViewer/RustDesk-style device identity hero card
     // first on Home, one clear primary action, uncrowded; ChatGPT/Claude
     // desktop-agent style clean chat thread + live step list in plain
     // words with stop at every checkpoint; Windows 11 Settings/Linear
     // left nav + cards + 8px grid (already above).
-    public const int HeroCardHeight = 184;
-    public const int QuickActionCardHeight = 88;
+    public const int HeroCardHeight = 172;
+    public const int QuickActionCardHeight = 76;
     public const int QuickActionColumns = 2;
     public const int StepRowHeight = 46;
     public const int MaxLiveSteps = 8;
@@ -65,7 +65,7 @@ public static class UiLayout
     public const int SidebarChatRowHeight = 36;
     public const int SidebarChatsHeadingHeight = 28;
     public const int MessageActionHeight = 32;
-    public const int SettingsRowHeight = 64;
+    public const int SettingsRowHeight = 56;
     public const int SettingsRowRadius = 12;
     public const int ChatColumnMaxWidth = 820;
     public const int BubbleMaxWidthPercent = 72;
@@ -74,52 +74,68 @@ public static class UiLayout
     // column capped + centered so cards never stretch absurdly wide,
     // icon-tile card headers, status tiles, button hierarchy, switches.
     public const int ContentMaxWidth = 1280;
-    public const int InputHeight = 44;
+    public const int InputHeight = 40;
     public const int CardHeaderIconTile = 40;
-    public const int StatusTileHeight = 88;
+    public const int StatusTileHeight = 76;
     // v0.7.6 live health best design: har cheez (CPU/RAM/Disk/GPU/
     // Temperature) ka apna gol card — bara number, chhota graph,
     // naram rang sirf halat par. Ek laal line + uljha graph khatam.
-    public const int LiveMetricCardHeight = 168;
+    public const int LiveMetricCardHeight = 140;
     public const int LiveMetricCardRadius = 16;
-    public const int LiveMetricGap = 12;
-    public const int LiveMetricValuePt = 24;
-    public const int ClosedAppRowHeight = 64;
+    public const int LiveMetricGap = 10;
+    public const int LiveMetricValuePt = 21;
+    public const int ClosedAppRowHeight = 56;
 
     // v0.9.0 Muse web layout same-to-same (user screenshots):
     // bayein patli icon rail, upar back + chat naam wala gol pill,
     // darmiyan bari chat, dayein avatar/status/Today panel, aur
     // Settings darmiyan modal mein (bayein list, dayein content).
-    public const int RailWidth = 64;
-    public const int RailButtonSize = 44;
-    public const int RailIconSize = 22;
-    public const int RightPanelWidth = 300;
+    // area E (v0.13.2 saboot, 1920x1080 150% = 1280 logical):
+    // rail par icon ke neeche chhota label bhi hai, is liye rail
+    // 72 chauri; right panel 312 taake Kaam/Health/Log tab aur
+    // Today/Kharcha scrollbar ke saath bhi kata na ho; Settings
+    // modal 980x600, list 228 — content ko 752 milte hain, Relay
+    // URL/Pair/Login/Update poora dikhta hai aur modal ka neeche
+    // wala hissa status patti ke peeche nahi chhupta.
+    public const int RailWidth = 72;
+    public const int RailButtonSize = 64;
+    public const int RailButtonHeight = 50;
+    public const int RailIconSize = 20;
+    public const double RailLabelPt = 7.5;
+    public const int RailBrandHeight = 52;
+    public const int RailBottomHeight = 112;
+    public const int RightPanelWidth = 312;
     public const int RightPanelMinLogicalWidth = 1150;
-    public const int RightAvatarSize = 96;
-    public const int HeaderPillHeight = 40;
-    public const int SettingsModalWidth = 920;
-    public const int SettingsModalHeight = 640;
-    public const int SettingsListWidth = 240;
-    public const int SettingsMenuRowHeight = 44;
+    public const int RightPanelPadding = 16;
+    public const int RightAvatarSize = 72;
+    public const int HeaderPillHeight = 38;
+    public const int SettingsModalWidth = 980;
+    public const int SettingsModalHeight = 600;
+    public const int SettingsListWidth = 228;
+    public const int SettingsMenuRowHeight = 38;
+    /// <summary>Ek wheel notch par page kitna logical px chale:
+    /// beech walay card (GPU) par rukna asaan, top-se-bottom jump
+    /// nahi (area E Settings scroll saboot).</summary>
+    public const int ScrollStepLogical = 72;
 
     /// <summary>Rail ke icon Muse web wali tartib mein:
     /// (id, icon, label, section). Har icon asal page kholta hai;
     /// search/add/download/menu ke apne asal kaam hain (section
     /// khali = khaas action).</summary>
     public static readonly (string Id, string Icon, string Label,
-        string Section)[] RailItems =
+        string Section, string Short)[] RailItems =
     {
-        ("chat", "chats", "Chats", "chats"),
-        ("search", "search", "Chats search karo", "chats"),
-        ("spaces", "book", "Home / Spaces", "home"),
-        ("ideas", "bulb", "Khyal / Ideas", "khyal"),
-        ("tasks", "tasks", "Kaam / Tasks", "kaam"),
-        ("connectors", "grid", "Connectors", "connectors"),
-        ("goals", "target", "Goals", "chats"),
-        ("library", "log", "Activity Log / Library", "log"),
-        ("add", "plus", "New chat", ""),
-        ("download", "download", "Update check karo", ""),
-        ("menu", "menu", "Settings", ""),
+        ("chat", "chats", "Chats", "chats", "Chats"),
+        ("search", "search", "Chats search karo", "chats", "Search"),
+        ("spaces", "book", "Home / Spaces", "home", "Home"),
+        ("ideas", "bulb", "Khyal / Ideas", "khyal", "Khyal"),
+        ("tasks", "tasks", "Kaam / Tasks", "kaam", "Kaam"),
+        ("connectors", "grid", "Connectors", "connectors", "Connect"),
+        ("goals", "target", "Goals", "chats", "Goals"),
+        ("library", "log", "Activity Log / Library", "log", "Log"),
+        ("add", "plus", "New chat", "", "New"),
+        ("download", "download", "Update check karo", "", "Update"),
+        ("menu", "menu", "Settings", "", "Settings"),
     };
 
     /// <summary>Settings modal ki bayein list Muse web wali
@@ -174,27 +190,106 @@ public static class UiLayout
                 Math.Min(SettingsModalHeight, logicalH - 48)));
     }
 
-    /// <summary>Live metric cards kitne column mein: bari screen
-    /// par paanchon ek row, darmiyani par 3+2, tang par 2, bohat
-    /// tang par 1 — kata/overlap kabhi nahi.</summary>
-    public static int LiveMetricColumns(int stackLogical) =>
-        stackLogical >= 940 ? 5
-        : stackLogical >= 640 ? 3
-        : stackLogical >= 420 ? 2 : 1;
+    /// <summary>Rail fit (logical): brand + nav buttons (icon +
+    /// label) + neeche STOP/Settings sab window height ke andar,
+    /// 150% par bhi Settings icon kata nahi. Tang height par
+    /// button chhota hota hai, 40 se kam nahi.</summary>
+    public readonly record struct RailFitLayout(
+        int BrandHeight, int ButtonHeight, int ButtonMargin,
+        int BottomHeight, bool AllFit);
+
+    public static RailFitLayout RailFit(int clientHeightPx,
+        double dpiScale, int navCount = 10)
+    {
+        var scale = Math.Clamp(dpiScale, 0.75, 3.0);
+        var budget = clientHeightPx / scale;
+        var avail = budget - RailBrandHeight - RailBottomHeight;
+        var per = navCount > 0 ? avail / navCount : RailButtonHeight;
+        var button = (int)Math.Clamp(Math.Floor(per) - 4, 40,
+            RailButtonHeight);
+        var allFit = navCount * (button + 4) <= avail + 0.5;
+        return new RailFitLayout(RailBrandHeight, button, 2,
+            RailBottomHeight, allFit);
+    }
+
+    /// <summary>Center column ka asal stack (logical): shell
+    /// center minus page padding. Purana hisaab 260 sidebar farz
+    /// karta tha, is liye grids asal jagah se zyada chaure bante
+    /// thay (Health 2x2 khali, live cards 3+2 kata).</summary>
+    public static int CenterStackLogical(int clientWidthPx,
+        double dpiScale)
+    {
+        var shell = ShellLayoutFor(clientWidthPx, dpiScale);
+        var pad = shell.CenterLogical >= 860 ? 24
+            : shell.CenterLogical >= 640 ? 16 : 12;
+        return Math.Max(0, shell.CenterLogical - pad * 2);
+    }
+
+    /// <summary>Settings modal ke andar page stack (logical):
+    /// modal minus list minus page padding — grids isi chauraai
+    /// par bichhte hain, center wali chauraai par nahi.</summary>
+    public static int SettingsStackLogical(int clientWidthPx,
+        int clientHeightPx, double dpiScale)
+    {
+        var (mw, _) = SettingsModalSizeFor(clientWidthPx,
+            clientHeightPx, dpiScale);
+        var content = Math.Max(0, mw - SettingsListWidth);
+        var pad = content >= 860 ? 24 : content >= 640 ? 16 : 12;
+        return Math.Max(0, content - pad * 2);
+    }
+
+    /// <summary>Settings bayein list ki kul height (logical):
+    /// heading + saari rows + Log out + padding modal height ke
+    /// andar — Help &amp; support / Log out kata nahi.</summary>
+    public static int SettingsMenuTotalHeight(int itemCount) =>
+        42 + itemCount * (SettingsMenuRowHeight + 4) +
+        SettingsMenuRowHeight + 28;
+
+    /// <summary>Right panel content chauraai (logical):
+    /// padding aur scrollbar dono gina hua — Today row aur
+    /// Kharcha wali line dayein se kati nahi.</summary>
+    public static int RightPanelContentLogical(
+        int scrollbarLogical = 17) =>
+        RightPanelWidth - RightPanelPadding * 2 -
+        Math.Max(0, scrollbarLogical);
+
+    /// <summary>Status tiles kitne column mein (asal stack par):
+    /// Health ke chaaron ek row mein jab jagah ho, khali aadhe
+    /// card nahi; tang par 2/1, kata kabhi nahi.</summary>
+    public static int TileColumnsFor(int stackLogical,
+        int tileCount) =>
+        Math.Clamp(stackLogical / 190, 1,
+            Math.Max(1, Math.Min(4, tileCount)));
+
+    public static int QuickColumnsFor(int stackLogical) =>
+        stackLogical >= 460 ? 2 : 1;
+
+    public static int ButtonColumnsFor(int stackLogical) =>
+        stackLogical >= 700 ? 3
+        : stackLogical >= 460 ? 2 : 1;
+
+    /// <summary>Live metric cards kitne column mein (card inner
+    /// chauraai par): 150% center mein paanchon ek row — GPU/
+    /// TEMP bhi saamne, detail wrap hoti hai kata nahi; tang
+    /// par 3+2 / 2 / 1.</summary>
+    public static int LiveMetricColumns(int cardInnerLogical) =>
+        cardInnerLogical >= 740 ? 5
+        : cardInnerLogical >= 440 ? 3
+        : cardInnerLogical >= 290 ? 2 : 1;
     public const int StatusTileColumns = 4;
     public const int NumberInputWidth = 140;
-    public const int SaveButtonWidth = 260;
-    public const int SecondaryButtonHeight = 42;
-    public const int DangerButtonHeight = 42;
-    public const int ToggleSwitchWidth = 46;
+    public const int SaveButtonWidth = 220;
+    public const int SecondaryButtonHeight = 38;
+    public const int DangerButtonHeight = 38;
+    public const int ToggleSwitchWidth = 44;
     public const int ToggleSwitchHeight = 26;
-    public const int TaskCardHeight = 84;
+    public const int TaskCardHeight = 76;
     public const int ProgressBarHeight = 8;
     // Har page ka rang-daar hero banner (2026-12-24, user: "koi degine
     // nhi dya hy un mein" — har page par design nazar aana chahiye, sirf
     // Home par nahi). Sidebar unchanged.
-    public const int PageHeroHeight = 100;
-    public const int PageHeroIconTile = 56;
+    public const int PageHeroHeight = 88;
+    public const int PageHeroIconTile = 48;
     public const int CardAccentWidth = 5;
 
     // v0.4.1 paint/clipping fix (user video, 150% scaling): font pt
@@ -236,17 +331,17 @@ public static class UiLayout
     // card/button orb ke neeche na dhake.
     public const int ContentBottomSafePadding = 92;
     public const int SidebarBottomCompactHeight = 140;
-    public const int CardHeaderHeight = 76;
-    public const int CardHeaderNoSubHeight = 56;
+    public const int CardHeaderHeight = 72;
+    public const int CardHeaderNoSubHeight = 52;
     public const int CardHeadingHeight = 38;      // 14pt
     public const int CardSubHeight = 30;          // 9.5pt
-    public const int HeroDeviceHeight = 50;       // 22pt
-    public const int HeroOnlineHeight = 30;       // 11.5pt
+    public const int HeroDeviceHeight = 44;       // 22pt
+    public const int HeroOnlineHeight = 28;       // 11.5pt
     public const int HeroMetaHeight = 28;         // 10pt
     public const int ChipHeight = 32;             // 9.5pt
-    public const int CareTileHeight = 252;
+    public const int CareTileHeight = 236;
     public const int FilterChipHeight = 38;       // 10pt
-    public const int ToggleHeight = 44;           // 11pt
+    public const int ToggleHeight = 40;           // 11pt
     public const int ListItemHeight = 36;         // 10.5pt
     public const int StepHeaderHeight = 60;
     public const int StepTitleHeight = 30;        // 12.5pt
@@ -257,7 +352,7 @@ public static class UiLayout
     public const int TileValueHeight = 34;        // 13pt
     public const int QuickTitleHeight = 30;       // 12pt
     public const int QuickSubHeight = 26;         // 10pt
-    public const int CareScoreHeight = 72;        // 34pt
+    public const int CareScoreHeight = 58;        // 34pt
     public const int DirectCodeHeight = 56;       // 24pt Consolas
 
     /// <summary>(naam, font pt, logical height, lines) — height-math
@@ -274,8 +369,8 @@ public static class UiLayout
         ("chip", 9.5, ChipHeight, 1),
         ("card heading", 14, CardHeadingHeight, 1),
         ("card sub", 9.5, CardSubHeight, 1),
-        ("hero device", 22, HeroDeviceHeight, 1),
-        ("hero online", 11.5, HeroOnlineHeight, 1),
+        ("hero device", 20, HeroDeviceHeight, 1),
+        ("hero online", 11, HeroOnlineHeight, 1),
         ("hero meta", 10, HeroMetaHeight, 1),
         ("page hero title", 17, PageHeroTitleHeight, 1),
         ("page hero sub", 10.5, PageHeroSubHeight, 1),
@@ -285,7 +380,7 @@ public static class UiLayout
         ("quick sub", 10, QuickSubHeight, 1),
         ("primary button", 11, PrimaryButtonHeight, 1),
         ("secondary button", 11, SecondaryButtonHeight, 1),
-        ("stop button", 16, StopButtonHeight, 1),
+        ("stop button", 14, StopButtonHeight, 1),
         ("input", 11, InputHeight, 1),
         ("step row", 11, StepRowHeight, 1),
         ("task card title", 11.5, TaskCardHeight, 2),
@@ -294,7 +389,7 @@ public static class UiLayout
         ("list item", 10.5, ListItemHeight, 1),
         ("step title", 12.5, StepTitleHeight, 1),
         ("step sub", 9.5, StepSubHeight, 1),
-        ("care score", 34, CareScoreHeight, 1),
+        ("care score", 27, CareScoreHeight, 1),
         ("direct code", 24, DirectCodeHeight, 1),
         ("composer", 11, ComposerHeight, 2),
         ("new chat", 10.5, NewChatHeight, 1),
@@ -307,8 +402,8 @@ public static class UiLayout
 
     // v0.5.1 video fix: tile ke andar text ki jagah font line-height
     // se banti hai; value khali/"—" ho to saaf "Maloom nahi".
-    public const int TileTextTop = 58;
-    public const int TileDetailLines = 4;
+    public const int TileTextTop = 50;
+    public const int TileDetailLines = 3;
     public static string TileValueOrUnknown(string? value) =>
         string.IsNullOrWhiteSpace(value) || value.Trim() == "—"
             ? "Maloom nahi" : value.Trim();
@@ -416,7 +511,7 @@ public static class UiLayout
         ("security", "security", "#EF4444", "#DC2626"),
         ("kaam", "kaam", "#06B6D4", "#0891B2"),
         ("chats", "chats", "#3B82F6", "#6366F1"),
-        ("settings", "settings", "#64748B", "#334155"),
+        ("settings", "settings", "#6366F1", "#A855F7"),
         ("log", "log", "#14B8A6", "#0F766E"),
     };
 
@@ -739,7 +834,7 @@ public static class UiLayout
         ("khyal", "#F59E0B"), ("ijazat", "#EC4899"),
         ("connectors", "#8B5CF6"), ("security", "#EF4444"),
         ("kaam", "#06B6D4"), ("chats", "#3B82F6"),
-        ("settings", "#64748B"), ("log", "#14B8A6"),
+        ("settings", "#6366F1"), ("log", "#14B8A6"),
     };
     public static string SectionAccent(string id) =>
         SectionAccents.FirstOrDefault(s => s.Id == id).Accent

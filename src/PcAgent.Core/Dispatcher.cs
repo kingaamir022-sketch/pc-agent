@@ -336,14 +336,22 @@ public sealed partial class CommandDispatcher
     {
         try
         {
-            if (command is null || type.Length == 0 ||
-                IsStatusCheckOnly(type) ||
-                RelayReconnect.IsFastLane(type))
-                // Fast-lane parhne walay command (ui.digest/
-                // ui.find/pc.search/status) patti session
-                // kabhi nahi banayenge: woh chal rahe kaam ke
-                // timer/step ko bhi nahi chheedenge aur akelay
-                // hon to patti jhalak bhi nahi maregi.
+            if (command is null || type.Length == 0)
+                return null;
+            // Fast-lane/status command aam tor par patti
+            // session nahi banata (chal rahe kaam ke timer/
+            // step ko nahi chhedega, akela ho to jhalak bhi
+            // nahi). Magar wazeh workName/workStep ke saath
+            // woh poore task ka asal step hai — pehli command
+            // status check ho to bhi patti usi se nazar aye,
+            // gintee/step naam wahi lage, darmiyan grace bhi
+            // taza ho (timer reset ki jad yahi thi).
+            var hasExplicitWork =
+                SafeOptString(command.Params, "workName") is not null ||
+                SafeOptString(command.Params, "workStep") is not null;
+            if (!hasExplicitWork &&
+                (IsStatusCheckOnly(type) ||
+                 RelayReconnect.IsFastLane(type)))
                 return null;
             // App ke andar ka local action chal rahe agent
             // task mein nahi ghusega aur usay band bhi nahi
@@ -368,6 +376,20 @@ public sealed partial class CommandDispatcher
             int? total = SafeOptInt(p, "workTotal");
             var progressExplicit = completed is not null ||
                 total is not null;
+            // "Step N/total: asal naam" — gintee label se,
+            // step naam asal (patti + status dono par).
+            var (parsedStep, parsedDone, parsedTotal) =
+                WorkStatusTracker.ParseStepProgress(stepName);
+            if (parsedTotal is not null)
+            {
+                stepName = parsedStep;
+                if (!progressExplicit)
+                {
+                    completed = parsedDone;
+                    total = parsedTotal;
+                    progressExplicit = true;
+                }
+            }
             if (SafeOptString(p, "taskId") is { } tid &&
                 _opt.Tasks.Get(tid) is { } task)
             {
@@ -444,6 +466,19 @@ public sealed partial class CommandDispatcher
                 command?.Params ?? default, "workCompleted");
             total ??= SafeOptInt(
                 command?.Params ?? default, "workTotal");
+            // Step label wali task gintee (Step 25/28) batch
+            // ke andar ki gintee (3/3) par jeetay gi.
+            var (_, labelDone, labelTotal) =
+                WorkStatusTracker.ParseStepProgress(
+                    SafeOptString(command?.Params ?? default,
+                        "workStep"));
+            if (labelTotal is not null &&
+                SafeOptInt(command?.Params ?? default,
+                    "workTotal") is null)
+            {
+                completed = labelDone;
+                total = labelTotal;
+            }
             // v0.10.7: ek command khatam honay se poora task
             // khatam nahi. Task band sirf wazeh signal par:
             // params workFinal:true, task.complete,
@@ -455,7 +490,8 @@ public sealed partial class CommandDispatcher
             var progressExplicit =
                 SafeOptInt(p, "workCompleted") is not null ||
                 SafeOptInt(p, "workTotal") is not null ||
-                SafeOptString(p, "taskId") is not null;
+                SafeOptString(p, "taskId") is not null ||
+                labelTotal is not null;
             // App ke andar ka ek-dafa local action (CapCut
             // kholo button) agent task nahi: wahin mukammal,
             // patti 3 minute jaari nahi latkegi.
