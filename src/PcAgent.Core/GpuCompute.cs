@@ -218,7 +218,8 @@ public static class GpuCompute
                 "GPU lag jaye to yah button khud on ho jayega.");
         return (true,
             $"GPU — {best.Name} ({best.VramText})",
-            $"Driver {best.DriverVersion}, video encoder " +
+            $"{best.Name} ({best.VramText}), driver " +
+            $"{best.DriverVersion}, video encoder " +
             $"{best.Encoder}. Video/editing GPU par tez hoga.");
     }
 }

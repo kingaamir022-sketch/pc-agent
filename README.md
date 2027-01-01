@@ -1,5 +1,7 @@
 # PC Agent
 
+> **v0.13.2:** GPU note mein poora naam (v0.13.1 push mein GpuCompute reh gaya tha, jad fix).
+>
 > **v0.13.1:** GPU naam button mein wrap hokar poora dikhta hai (kata nahi), plan target baghair quotes bhi nikalta hai.
 >
 > **v0.13.0:** CPU/GPU/Auto speed pasand Settings mein. Asal GPU
