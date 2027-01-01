@@ -7665,9 +7665,13 @@ Test("offline v0.11.1: probe 2s, replacement, abort 6s, log spam band, watchdog"
            !File.Exists(Path.Combine(dir.FullName, "VERSION")))
         dir = dir.Parent;
     var root = dir!.FullName;
+    // Windows checkout CRLF kar deta hai, Linux LF rakhta hai.
+    // Source pins ka maqsad code ki tartib hai, line ending nahi:
+    // dono ko LF par normalize karke check karo.
     string Read(params string[] parts) =>
         File.ReadAllText(Path.Combine(
-            new[] { root }.Concat(parts).ToArray()));
+            new[] { root }.Concat(parts).ToArray()))
+            .Replace("\r\n", "\n");
     var relay = Read("src", "PcAgent.App", "RelayClient.cs");
     Assert(relay.Contains("new { type = \"ping\", seq }") &&
            relay.Contains("RttStatsText") &&
