@@ -170,3 +170,30 @@ test('origin: local/invalid envelope origin rejected, chat/voice pass', () => {
   const chat = { ...commandEnvelope('c4'), origin: 'chat' };
   assert.equal(core.postCommand(DEVICE_ID, chat).commandId, 'c4');
 });
+
+test('v0.11.1 login_status changed sirf material change par', () => {
+  const { core, clock } = makeCore();
+  pairDevice(core);
+  const expiresAt = new Date(clock.value() + 30 * 60 * 1000).toISOString();
+  const fields = {
+    loggedIn: true, fresh: true,
+    maskedEmail: 'aa***@example.com', expiresAt,
+  };
+  // Pehli dafa material hai (persist hoga).
+  assert.equal(sendLogin(core, fields).changed, true);
+  // Wahi snapshot har reconnect/swap par: changed=false,
+  // worker DO storage nahi likhega.
+  assert.equal(sendLogin(core, fields).changed, false);
+  assert.equal(sendLogin(core, { ...fields }).changed, false);
+  // Fresh badla to material.
+  assert.equal(sendLogin(core, { ...fields, fresh: false }).changed, true);
+  // Expiry badli to material.
+  assert.equal(sendLogin(core, {
+    ...fields, fresh: false,
+    expiresAt: new Date(clock.value() + 60 * 60 * 1000).toISOString(),
+  }).changed, true);
+  // Logout material.
+  assert.equal(sendLogin(core, {
+    loggedIn: false, fresh: false, maskedEmail: '', expiresAt: null,
+  }).changed, true);
+});

@@ -198,6 +198,35 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.11.1 — offline jad fix: zinda rabta ab kata nahi jata
+
+- **Asal wajah mili:** relay jawab (pong) kabhi kabhi 1.5
+  second se dair se ata tha aur app khud zinda socket kaat
+  deti thi — phir reconnect, phir wahi kaat, bar bar offline.
+  Network theek tha, hadd bohat sakht thi.
+- **Make-before-break:** ping ke saath number (seq) jata hai,
+  pong par jawab ka waqt (RTT last/ausat/sab se zyada) naapa
+  jata hai. 2 second jawab na aye to offline nahi hota —
+  urgent probe ping aur **parallel naya rabta** shuru hota
+  hai, purana socket zinda rehta hai. Naya rabta jur jaye to
+  purane ki jagah le leta hai (swap, offline hue baghair);
+  purana jawab pehle aa jaye to naya band ho jata hai.
+  Sirf 6 second musalsal khamoshi aur naya rabta bhi na jure
+  to asal offline mana jata hai.
+- **Sach hisaab:** sust rabte par swap zyada se zyada 5
+  second mein, is doran online dikhna barqarar rehta hai.
+  Asal network band ho to takreeban 6.5 second mein offline
+  saaf nazar ayega — jhoota dawa nahi.
+- **Log saaf:** offline ki line sirf asal online se offline
+  honay par banti hai; sust rabte ki halki khabar waqfay se
+  ati hai, har flap par security record nahi banta.
+- **Relay tez:** ping ka pong sab se pehle wapas jata hai,
+  har reconnect par bekaar save nahi hota.
+- **Watchdog:** relay loop ya heartbeat ruk jaye to khud
+  dobara shuru; app crash ho jaye (window nazar anay ke baad)
+  to khud safe mode mein dobara khul jati hai, hadd ke saath
+  taake crash loop na bane. PC ki sleep setting nahi badli.
+
 ### v0.11.0 — advanced operator: element naam se, andaza bilkul nahi, foran kaam
 
 - **Andaza bilkul mana.** Agent ab screen ko samajhta hai:

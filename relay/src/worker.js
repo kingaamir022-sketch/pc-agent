@@ -308,7 +308,11 @@ export class RelayDO {
             authenticated = true;
             clearTimeout(authTimer);
             server.send(JSON.stringify({ type: 'auth_ok', deviceId: authed.deviceId }));
-            await this.persist(); // lastSeenAt refresh
+            // v0.11.1: auth par persist SKIP. Sirf lastSeenAt
+            // badla tha, aur login_status is ke foran baad ata
+            // hai — material change ho to woh persist karega.
+            // Har reconnect/swap par DO storage likhna pong/
+            // auth ko sust karta tha (flap ki ek wajah).
           } else {
             throw new RelayError(400, 'auth_required', 'First message must be {type:"auth"} or {type:"claim"}.');
           }
@@ -321,7 +325,12 @@ export class RelayDO {
           // (result pohanch gaya, app dobara na bheje).
           try { server.send(JSON.stringify(outcome.reply)); } catch { /* gone */ }
         }
-        if (outcome.type === 'hello' || outcome.type === 'login_status') {
+        // Persist sirf material change par: hello hamesha,
+        // login_status sirf jab snapshot asal mein badla ho.
+        // Ping fast-path yahan kabhi persist nahi karta, pong
+        // upar foran bheja ja chuka hai.
+        if (outcome.type === 'hello' ||
+            (outcome.type === 'login_status' && outcome.changed)) {
           await this.persist();
         }
       } catch (err) {

@@ -5159,10 +5159,10 @@ Test("rabta v0.6.2: pong deadline, ack-resend, replaced par rukna", () =>
     var relay = Read("src", "PcAgent.App", "RelayClient.cs");
     // Pong na mile to mara rabta khud band + reconnect.
     Assert(relay.Contains("case \"pong\"") &&
-           relay.Contains("_lastInboundTicks") &&
+           relay.Contains("LastInboundTicks") &&
            relay.Contains("RelayReconnect.PingIntervalMs") &&
            relay.Contains("ShouldAbortForSilence"),
-        "ping 500ms, pong deadline 1.5s (5s lock)");
+        "ping 500ms seq ke saath, probe/abort policy v0.11.1");
     // Result ack tak sambhala, reconnect par dobara.
     Assert(relay.Contains("case \"result_ack\"") &&
            relay.Contains("_unackedResults") &&
@@ -5181,7 +5181,7 @@ Test("rabta v0.6.2: pong deadline, ack-resend, replaced par rukna", () =>
     var logic = Read("relay", "src", "logic.js");
     Assert(logic.Contains("offlineQueueMs") &&
            logic.Contains("socketStaleMs") &&
-           logic.Contains("reply: { type: 'pong', seq:") &&
+           logic.Contains("reply: { type: 'pong', seq }") &&
            logic.Contains("result_ack"),
         "relay queue + stale + pong + ack");
     var controller = Read("controller", "pc_agent.py");
@@ -6327,28 +6327,45 @@ Test("relay reconnect v0.9.7: bari send par kaatna mana, report", () =>
     Assert(RelayReconnect.ShouldAbortForSilence(
         now, now.AddSeconds(-30), now,
         sendInProgress: false), "ping outbound zinda saboot nahi");
-    // Dono taraf 1.6s khamoshi: mara rabta kaato, reconnect ho.
-    Assert(RelayReconnect.ShouldAbortForSilence(
+    // v0.11.1: 1.6s khamoshi par kaatna MANA (yahi flap ki jad
+    // thi: pong sust aya, zinda socket kata). 2s par probe,
+    // 6s par hi abort, replacement jaari ho to abort nahi.
+    Assert(!RelayReconnect.ShouldAbortForSilence(
         now, now.AddMilliseconds(-1600),
         now.AddMilliseconds(-1600),
-        sendInProgress: false), "dono khamosh = kaato");
-    // 1.4s khamoshi abhi kaatna nahi (ping 500ms, hadd 1.5s).
+        sendInProgress: false), "1.6s khamoshi = kaatna mana");
+    Assert(!RelayReconnect.ShouldProbeForSilence(
+        now, now.AddMilliseconds(-1900), false, 0, null),
+        "1.9s par probe bhi nahi");
+    Assert(RelayReconnect.ShouldProbeForSilence(
+        now, now.AddMilliseconds(-2100), false, 0, null),
+        "2.1s par degraded probe");
     Assert(!RelayReconnect.ShouldAbortForSilence(
-        now, now.AddMilliseconds(-1400),
-        now.AddMilliseconds(-1400),
-        sendInProgress: false), "1.4s khamoshi = intezar");
+        now, now.AddMilliseconds(-5900),
+        now.AddMilliseconds(-5900),
+        sendInProgress: false), "5.9s par abort nahi");
+    Assert(RelayReconnect.ShouldAbortForSilence(
+        now, now.AddMilliseconds(-6100),
+        now.AddMilliseconds(-6100),
+        sendInProgress: false), "6.1s + replacement fail = abort");
+    Assert(!RelayReconnect.ShouldAbortForSilence(
+        now, now.AddMilliseconds(-9000),
+        now.AddMilliseconds(-9000), false, 0, null, false,
+        replacementInFlight: true),
+        "replacement jaari ho to purana zinda");
     AssertEq(100, RelayReconnect.WaitMs(100, null));
     AssertEq(RelayReconnect.ReplacedWaitMs,
         RelayReconnect.WaitMs(100, 4000));
     AssertEq(200, RelayReconnect.NextBackoffMs(100, false));
     AssertEq(250, RelayReconnect.NextBackoffMs(8_000, false));
-    // 5s offline lock (user ne 10 se kam kiya): sab se bura
-    // hisaab 4750ms, lock ke andar.
-    AssertEq(5_000, RelayReconnect.MaxOfflineMs);
-    AssertEq(4_750, RelayReconnect.WorstCaseOnlineMs);
-    Assert(RelayReconnect.WorstCaseOnlineMs <=
-           RelayReconnect.MaxOfflineMs,
-        $"worst {RelayReconnect.WorstCaseOnlineMs}ms > 5s");
+    // v0.11.1 sach hisaab: sust rabte par swap zyada se zyada
+    // 5000ms (controller online barqarar), asal band network
+    // par offline declare 6500ms. Jhoota 5s dawa khatam.
+    AssertEq(2_000, RelayReconnect.ProbeAfterMs);
+    AssertEq(6_000, RelayReconnect.SilenceAbortMs);
+    AssertEq(5_000, RelayReconnect.WorstCaseSwapMs);
+    AssertEq(5_000, RelayReconnect.WorstCaseOnlineMs);
+    AssertEq(6_500, RelayReconnect.WorstCaseOfflineDeclareMs);
     // Simulation (virtual clock, asal constants): saaf tootna,
     // pehli koshish kamyab (connect 700ms + auth 300ms).
     int sim1 = RelayReconnect.SimulateOnlineMs(0, 700, 300);
@@ -6359,11 +6376,13 @@ Test("relay reconnect v0.9.7: bari send par kaatna mana, report", () =>
     // Aadha-mara rabta: pehchan + rukna + connect/auth.
     int sim3 = RelayReconnect.SimulateOnlineMs(
         0, 700, 300, halfOpen: true);
-    Assert(sim3 <= 5_000, $"sim half-open {sim3}ms");
-    // Aadha-mara + ek nakam koshish, phir kamyab.
+    AssertEq(3_500, sim3); // pehchan 2500 + connect 700 + auth 300
+    // Replacement nakam + ek aur nakam, phir kamyab: sach
+    // hisaab 5300ms (pehchan 2500 + rukna 100 + connect
+    // hadd 1500 + rukna 200 + connect 700 + auth 300), 5s ka jhoota dawa nahi.
     int sim4 = RelayReconnect.SimulateOnlineMs(
         1, 700, 300, halfOpen: true);
-    Assert(sim4 <= 5_000, $"sim half-open+nakam {sim4}ms");
+    AssertEq(5_300, sim4);
     Console.WriteLine(
         $"  [sim] saaf={sim1}ms 2nakam={sim2}ms " +
         $"halfopen={sim3}ms halfopen+nakam={sim4}ms " +
@@ -6401,8 +6420,8 @@ Test("relay reconnect v0.9.7: bari send par kaatna mana, report", () =>
         "supervisor+generation+wake+report+per-socket lock pin");
     var logic = File.ReadAllText(Path.Combine(
         root, "relay", "src", "logic.js"));
-    Assert(logic.Contains("socketStaleMs: 15 * 1000"),
-        "relay stale 15s, jhooti online nahi");
+    Assert(logic.Contains("socketStaleMs: 10 * 1000"),
+        "relay stale 10s, agent policy se match");
 });
 
 
@@ -6474,7 +6493,10 @@ Test("offline v0.10.0: ack-grace, fast lane, 5s simulation", () =>
         halfOpen: true);
     Console.WriteLine($"  [sim v0.10] halfopen+nakam={sim}ms " +
         $"worst={RelayReconnect.WorstCaseOnlineMs}ms");
-    Assert(sim <= 5_000 && RelayReconnect.WorstCaseOnlineMs <= 5_000);
+    // Sach hisaab: replacement nakam ho to 5300ms; swap hadd
+    // 5000ms sirf pehli replacement kamyab honay par hai.
+    AssertEq(5_300, sim);
+    AssertEq(5_000, RelayReconnect.WorstCaseOnlineMs);
     var dir = new DirectoryInfo(AppContext.BaseDirectory);
     while (dir is not null &&
            !File.Exists(Path.Combine(dir.FullName, "VERSION")))
@@ -6902,7 +6924,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.11.0", File.ReadAllText(Path.Combine(
+    AssertEq("0.11.1", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6933,7 +6955,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.11.0", Read("VERSION").Trim());
+    AssertEq("0.11.1", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -7040,7 +7062,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.11.0", Read("VERSION").Trim());
+    AssertEq("0.11.1", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7146,7 +7168,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.11.0", Read("VERSION").Trim());
+    AssertEq("0.11.1", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7244,7 +7266,7 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.11.0", Read("VERSION").Trim());
+    AssertEq("0.11.1", Read("VERSION").Trim());
     AssertEq(TimeSpan.FromSeconds(90),
         WorkStatusTracker.BetweenCommandsGrace);
 
@@ -7598,6 +7620,91 @@ Test("login v0.11.0: sliding renewal, fresh nahi barhta, 7 din hadd", () =>
     now = t0.AddDays(8);
     Assert(!session.IsLoggedIn(now), "7 din baad password lazmi");
 });
+
+// ---------- v0.11.1 offline jad: make-before-break ----------
+Test("offline v0.11.1: probe 2s, replacement, abort 6s, log spam band, watchdog", () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    // Bari send/ack-grace wali khamoshi par probe bhi nahi.
+    Assert(!RelayReconnect.ShouldProbeForSilence(
+        now, now.AddSeconds(-30), sendInProgress: true, 0, null),
+        "bari send par probe nahi");
+    Assert(!RelayReconnect.ShouldProbeForSilence(now,
+        now.AddSeconds(-10), false, 500_000,
+        now.AddSeconds(-10)), "ack-grace mein probe nahi");
+    // Degraded line offline nahi kehti, wajah saaf hai.
+    var deg = RelayReconnect.DegradedReport(
+        TimeSpan.FromSeconds(2.5), 2670);
+    Assert(deg.Contains("offline nahi kiya") &&
+           deg.Contains("2670ms"), deg);
+    // Supervisor: loop mare to restart, Stop/generation par nahi.
+    Assert(RelayReconnect.ShouldRestartSupervisor(false, true));
+    Assert(!RelayReconnect.ShouldRestartSupervisor(true, true));
+    Assert(!RelayReconnect.ShouldRestartSupervisor(false, false));
+    // Watchdog auto-restart hadd: window nazar aye tab hi,
+    // 10 minute mein 3 dafa, phir dialog; waqt guzre to reset.
+    var clockNow = DateTimeOffset.UtcNow;
+    var guard = new StartupGuard(
+        TempDir("guard-v0111"), () => clockNow);
+    Assert(!guard.TryClaimAutoRestart(windowShown: false),
+        "startup crash par auto-restart nahi");
+    Assert(guard.TryClaimAutoRestart(true));
+    Assert(guard.TryClaimAutoRestart(true));
+    Assert(guard.TryClaimAutoRestart(true));
+    Assert(!guard.TryClaimAutoRestart(true),
+        "3 ke baad crash loop band");
+    guard.BeginLaunch();
+    Assert(!guard.TryClaimAutoRestart(true),
+        "nayi launch hadd reset nahi karti (crash loop band)");
+    clockNow = clockNow.AddMinutes(11);
+    Assert(guard.TryClaimAutoRestart(true),
+        "window guzarne par hadd reset");
+    // Source pins: make-before-break asal code mein hai.
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    string Read(params string[] parts) =>
+        File.ReadAllText(Path.Combine(
+            new[] { root }.Concat(parts).ToArray()));
+    var relay = Read("src", "PcAgent.App", "RelayClient.cs");
+    Assert(relay.Contains("new { type = \"ping\", seq }") &&
+           relay.Contains("RttStatsText") &&
+           relay.Contains("StartReplacement") &&
+           relay.Contains("PromoteReplacement") &&
+           relay.Contains("CancelReplacementPrimaryAlive") &&
+           relay.Contains("SuperviseHeartbeatAsync") &&
+           relay.Contains("relay.degraded") &&
+           relay.Contains("relay.swap") &&
+           relay.Contains("_reportedOnline") &&
+           relay.Contains("security: false"),
+        "seq ping + RTT + replacement/swap + throttled log pin");
+    // relay.offline sirf transition wali jagah se: heartbeat/
+    // send-timeout mein alag offline line nahi (4719 lines jad).
+    AssertEq(1, relay.Split("LogRelay(\"relay.offline\"").Length - 1,
+        "relay.offline log sirf ek transition jagah par");
+    var logic = Read("relay", "src", "logic.js");
+    Assert(logic.Contains("socketStaleMs: 10 * 1000") &&
+           logic.Contains("touchThrottleMs") &&
+           logic.IndexOf("msg.type === 'ping'",
+               StringComparison.Ordinal) <
+           logic.IndexOf("this.prune();\n\n    switch",
+               StringComparison.Ordinal) &&
+           logic.Contains("changed"),
+        "relay ping fast-path prune se pehle + touch throttle");
+    var worker = Read("relay", "src", "worker.js");
+    Assert(worker.Contains("auth par persist SKIP") &&
+           worker.Contains("outcome.changed"),
+        "worker auth persist skip, login sirf material change");
+    var program = Read("src", "PcAgent.App", "Program.cs");
+    Assert(program.Contains("TryClaimAutoRestart") &&
+           program.Contains("--restart-after-crash"),
+        "crash par khud restart-after-crash, hadd ke saath");
+    AssertEq("0.11.1", File.ReadAllText(
+        Path.Combine(root, "VERSION")).Trim());
+});
+
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)

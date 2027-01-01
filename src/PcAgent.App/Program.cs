@@ -229,9 +229,21 @@ internal static class Program
                     e.ExceptionObject);
             guard.RecordCrash(ex, "appdomain");
             if (e.IsTerminating)
+            {
+                // v0.11.1 watchdog kami fix: window nazar aa
+                // chuki ho aur crash terminating ho to dialog
+                // par user ka intezar nahi — app khud safe mode
+                // mein restart-after-crash ho jati hai (hadd:
+                // 10 minute mein 3 dafa, crash loop nahi).
+                // Hadd paar/startup crash par dialog hi ayega.
+                if (guard.TryClaimAutoRestart(
+                        Volatile.Read(ref windowShown) == 1) &&
+                    RestartInSafeMode())
+                    return;
                 CrashDialogWithRestart("startup",
                     appStillRunning: false, allowContinue: false,
                     StartupGuard.CrashDetailLine(ex, guard.LastStep));
+            }
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {

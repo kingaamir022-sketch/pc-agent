@@ -39,15 +39,21 @@ export const LIMITS = Object.freeze({
   // par pohanch jata hai. Envelope ki replay hadd 120s hai, is liye
   // queue us se chhoti rakhi hai.
   offlineQueueMs: 100 * 1000, // v0.10.0: 60s par Excel scroll command queue mein mar gaya (80s timeout); replay hadd 120s ke andar
-  // App har 500ms ping bhejti hai; itni der koi message na aye to
-  // socket mara hua (half-open) samjho, online mat dikhao.
-  // v0.9.7: 25s bohat kam tha — bari result (screenshot) bhejte
-  // waqt ping queue mein rukta hai aur mukammal message anay
-  // tak lastSeen purana rehta hai; controller check usi waqt
-  // socket ko stale keh kar kaat deta tha aur app offline
-  // atki lagti thi. 60s bari send ko waqt deta hai; asal mara
-  // rabta app khud 1.5s khamoshi par kaat kar dobara jurti hai.
-  socketStaleMs: 15 * 1000, // v0.11.0: app khud 1.5s par kaatti hai; relay jhooti online 60s nahi dikhayega
+  // App har 500ms ping (seq ke saath) bhejti hai; itni der koi
+  // message na aye to socket mara hua (half-open) samjho.
+  // v0.11.1 agent policy se match: 2s khamoshi par degraded +
+  // parallel replacement (swap zyada se zyada 5s mein), 6s par
+  // offline declare, phir reconnect 0.25+1.5+1s. socketStale
+  // 10s in sab se bara hai, is liye replacement/reconnect ke
+  // doran controller ko jhooti offline nahi dikhti; asal band
+  // network par relay zyada se zyada 10s mein honest offline
+  // dikhata hai (15s/60s jhooti online bohat dair thi, 1.5s
+  // agent abort flap ki jad tha).
+  socketStaleMs: 10 * 1000,
+  // Ping har 500ms ata hai; lastSeen har ping par likhna
+  // bekaar hai. Touch throttle: 1s se pehle dobara nahi
+  // (stale hadd 10s hai, 1s lag se koi farq nahi padta).
+  touchThrottleMs: 1000,
   // Housekeeping: pairing records are kept a while after they finish so the
   // controller can still poll their final status, then pruned.
   pairingRecordRetentionMs: 24 * 60 * 60 * 1000,
@@ -617,10 +623,13 @@ export class RelayCore {
       return null;
     }
     // Half-open socket: kagaz par open, asal mein mara hua (NAT/DO
-    // restart/sleep). App har 500ms ping bhejti hai, is liye 60s khamoshi
-    // ka matlab rabta khatam — online dikhana jhoot hoga aur command
-    // khala mein chala jayega. Band karke offline mano; command
-    // queue mein rahega aur reconnect par pohanch jayega.
+    // restart/sleep). App har 500ms ping bhejti hai aur v0.11.1
+    // mein 2s par replacement, 6s par offline declare karti hai;
+    // socketStaleMs (10s) us se bara hai taake replacement ke
+    // doran jhooti offline na dikhe, magar us ke baad khamoshi
+    // ka matlab rabta khatam — online dikhana jhoot hoga aur
+    // command khala mein chala jayega. Band karke offline mano;
+    // command queue mein rahega aur reconnect par pohanch jayega.
     const device = this.devices[deviceId];
     if (device?.lastSeenAt &&
         this.now() - device.lastSeenAt > this.limits.socketStaleMs) {
@@ -635,9 +644,20 @@ export class RelayCore {
     return this.#liveSocket(deviceId) !== null;
   }
 
-  touch(deviceId) {
+  // lastSeen refresh, throttled: ping har 500ms ata hai, har
+  // dafa likhna bekaar kaam hai. force = material message
+  // (result/login_status/command_ack) par hamesha likho.
+  // Wapas: lastSeen asal mein badla ya nahi.
+  touch(deviceId, force = false) {
     const device = this.devices[deviceId];
-    if (device) device.lastSeenAt = this.now();
+    if (!device) return false;
+    const t = this.now();
+    if (!force && device.lastSeenAt &&
+        t - device.lastSeenAt < this.limits.touchThrottleMs) {
+      return false;
+    }
+    device.lastSeenAt = t;
+    return true;
   }
 
   // -- commands / results ---------------------------------------------------
@@ -769,15 +789,24 @@ export class RelayCore {
     if (!this.devices[deviceId]) {
       throw new RelayError(401, 'unknown_device', 'This device is not paired with the relay.');
     }
-    this.touch(deviceId);
+    // v0.11.1 ping FAST-PATH: pong prune/housekeeping se PEHLE
+    // foran wapas. Pehle har ping par prune() chalta tha (sab
+    // pending/results/pairings scan) — DO par yahi dair pong ko
+    // sust karti thi aur agent 1.5s par zinda socket kaat deta
+    // tha. Touch bhi throttled hai. Seq waisa hi wapas taake
+    // agent RTT naap sake (sirf number/short string qabool).
+    if (msg.type === 'ping') {
+      this.touch(deviceId);
+      const seq = (typeof msg.seq === 'number' &&
+          Number.isFinite(msg.seq)) ||
+        (typeof msg.seq === 'string' && msg.seq.length <= 32)
+        ? msg.seq : null;
+      return { type: 'ping', reply: { type: 'pong', seq } };
+    }
+    this.touch(deviceId, true);
     this.prune();
 
     switch (msg.type) {
-      case 'ping':
-        // Pong lazmi hai (v0.6.2): pehle relay jawab hi nahi deta
-        // tha, is liye app ko pata hi nahi chalta tha ke rabta mar
-        // gaya hai — woh online samajhti rehti, relay offline.
-        return { type: 'ping', reply: { type: 'pong', seq: msg.seq ?? null } };
 
       case 'command_ack': {
         const entry = this.pending[deviceId]?.[msg.commandId];
@@ -847,8 +876,12 @@ export class RelayCore {
       }
 
       case 'login_status': {
-        const login = this.recordLoginStatus(deviceId, msg);
-        return { type: 'login_status', login };
+        const { login, changed } =
+          this.recordLoginStatus(deviceId, msg);
+        // changed=false par worker persist nahi karega: har
+        // reconnect/swap par wahi login_status DO storage mein
+        // dobara likhna bekaar aur sust tha.
+        return { type: 'login_status', login, changed };
       }
 
       // Old email-OTP system: removed in v0.3.0. Answer loudly (410) so an
@@ -949,7 +982,7 @@ export class RelayCore {
       }
       expiresAt = new Date(ms).toISOString();
     }
-    device.login = {
+    const next = {
       loggedIn: msg.loggedIn,
       fresh: msg.loggedIn && msg.fresh === true,
       // Masked again here: even if a device sent the full address, only
@@ -958,7 +991,17 @@ export class RelayCore {
         typeof msg.maskedEmail === 'string' ? msg.maskedEmail.trim().toLowerCase() : ''),
       expiresAt,
     };
-    return this.#loginSnapshot(device);
+    // Persist sirf material change par: wahi snapshot dobara
+    // aye (har reconnect/swap par ata hai) to changed=false,
+    // worker DO storage nahi likhega.
+    const prev = isPlainObject(device.login) ? device.login : null;
+    const changed = !prev ||
+      prev.loggedIn !== next.loggedIn ||
+      prev.fresh !== next.fresh ||
+      prev.maskedEmail !== next.maskedEmail ||
+      prev.expiresAt !== next.expiresAt;
+    device.login = next;
+    return { login: this.#loginSnapshot(device), changed };
   }
 
   /** Controller read: login snapshot + online flag for one device. */

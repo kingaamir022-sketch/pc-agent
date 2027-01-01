@@ -7,56 +7,74 @@ using PcAgent.Core;
 namespace PcAgent.App;
 
 /// <summary>
-/// Outbound WSS relay client (PROTOCOL.md sections 5+7, relay team alignment):
+/// Outbound WSS relay client (PROTOCOL.md sections 5+7):
 /// - first message: {type:"claim", code, deviceId, deviceName, appVersion}
 ///   -> {type:"claim_ok", pairingId, deviceId, deviceToken} (store token DPAPI)
 ///   or {type:"auth", deviceId, deviceToken} -> {type:"auth_ok", deviceId}
 /// - errors: {type:"error", code, message}, close 4003 on failed first message
-/// - heartbeat {type:"ping"} every 500 ms, relay {type:"pong"}
-///   jawab deta hai; 1.5 s tak koi jawab/message na aye to mara
-///   samajh kar khud band + reconnect (v0.6.2: pehle pong hi nahi
-///   ata tha, app online samajhti rehti thi, relay offline)
+/// - heartbeat {type:"ping", seq} every 500 ms, relay {type:"pong", seq};
+///   pong par RTT naapa jata hai (last/avg/max).
+/// - v0.11.1 MAKE-BEFORE-BREAK (jad: 1.5s khamoshi par heartbeat
+///   zinda socket kaat deta tha, 4719 offline lines): 2s khamoshi
+///   par degraded + urgent probe + parallel replacement, purana
+///   socket zinda; replacement auth_ok par swap, purana jawab
+///   pehle aye to replacement band; sirf 6s khamoshi + replacement
+///   fail par offline declare. Ek waqt ek replacement.
 /// - result {type:"result_ack"} milne tak sambhala jata hai; rabta
-///   beech mein toote to reconnect par dobara bheja jata hai
+///   beech mein toote to reconnect/swap par dobara bheja jata hai.
+///   Duplicate command par command_ack + Dispatcher cached result.
 /// - relay->device: {type:"command", envelope}, {type:"pairing_payload", payload}
 /// - device->relay: {type:"result", envelope},
-///   {type:"hello", envelope, helloSignature} (hello envelope kind "result"),
-///   {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt (epoch ms)}
-///   (connect, login, logout aur STOP par; password/hash kabhi nahi —
-///   login sirf is PC par app UI se hota hai)
-/// Auto-reconnect fast: 100 -> 250ms backoff (offline 5s lock),
-/// reset after a healthy
-/// connection. Sends are fragmented into 64 KiB frames; an oversize
-/// payload is dropped with a log entry instead of killing the socket.
-/// Message cap 12 MiB.
+///   {type:"hello", envelope, helloSignature},
+///   {type:"login_status", loggedIn, fresh, maskedEmail, expiresAt}
+///   (password/hash kabhi nahi)
+/// - relay.offline log sirf asal online->offline transition par;
+///   degraded/RTT/supervisor halki throttled lines, security
+///   record har flap par nahi.
+/// Sends 64 KiB frames; oversize payload drop + log, socket nahi
+/// marta. Message cap 12 MiB.
 /// </summary>
 public sealed class RelayClient : IDisposable
 {
     private readonly AgentHost _host;
     // Send lock har socket ka apna: purani socket par atki bari
-    // send nayi connection ki auth ko na roke (5s lock). Frame
-    // takrao sirf ek hi socket ke andar hota hai.
+    // send nayi connection ki auth ko na roke. Frame takrao sirf
+    // ek hi socket ke andar hota hai.
     private readonly System.Runtime.CompilerServices
         .ConditionalWeakTable<ClientWebSocket, SemaphoreSlim>
         _sendLocks = new();
+    private readonly object _connLock = new();
     private CancellationTokenSource? _cts;
-    private ClientWebSocket? _socket;
+    private ClientWebSocket? _socket; // primary socket (SendCurrent)
+    private ConnState? _primary;
+    private ConnState? _replacement; // ek waqt mein sirf ek
     private string? _pendingClaimCode;
     private bool _everAuthed;
     private int _generation;
     private int _queuedCommands;
-    private long _lastInboundTicks;
-    // v0.9.7: bari result bhejte waqt ping skip, pong nahi ata —
-    // heartbeat us khamoshi par socket kaat deta tha. Outbound
-    // progress bhi zinda honay ka saboot hai.
-    private long _lastOutboundTicks;
     private int _sendInProgress;
     private DateTimeOffset? _offlineSince;
     private string _offlineReason = "";
     private int _attempt;
     private bool _eventsHooked;
+    // Asal state transition par hi offline/online log: flap par
+    // har koshish ki line + security record nahi banta.
+    private bool _reportedOnline;
+    private bool _reportedOfflineOnce;
+    private DateTimeOffset _lastDegradedLog = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastRttLog = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastSupervisorLog =
+        DateTimeOffset.MinValue;
+    private DateTimeOffset _lastSwapLog = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastReplacementEnded =
+        DateTimeOffset.MinValue;
+    private int _supervisorRestarts;
+    // Pong RTT stats (ms): last/avg/max, log/status ke liye.
+    private long _rttLastMs = -1;
+    private long _rttSumMs;
+    private long _rttCount;
+    private long _rttMaxMs;
     // Ack na mila result: commandId -> (envelopeJson, bhejne ka waqt).
-    // Screenshot jaisi bari reply flap mein zaya na ho.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
         string, (string Json, DateTimeOffset At)> _unackedResults = new();
     private int _executingCommands;
@@ -64,6 +82,20 @@ public sealed class RelayClient : IDisposable
     public bool IsConnected { get; private set; }
     public string StatusText { get; private set; } = "Relay band hai (off)";
     public event Action? StatusChanged;
+
+    /// <summary>Pong RTT ka khulasa (status/log ke liye).</summary>
+    public string RttStatsText
+    {
+        get
+        {
+            var count = Interlocked.Read(ref _rttCount);
+            if (count == 0) return "pong jawab abhi naapa nahi gaya";
+            var avg = Interlocked.Read(ref _rttSumMs) / count;
+            return $"pong jawab aakhri {Interlocked.Read(ref _rttLastMs)}ms, " +
+                   $"ausat {avg}ms, sab se zyada " +
+                   $"{Interlocked.Read(ref _rttMaxMs)}ms ({count} pong)";
+        }
+    }
 
     public RelayClient(AgentHost host) => _host = host;
 
@@ -82,12 +114,33 @@ public sealed class RelayClient : IDisposable
             SetStatus(connected, text);
     }
 
+    // Sirf primary connection status badalti hai: replacement
+    // (parallel koshish) aur superseded purani connection
+    // online halat par offline/connecting nahi likhti.
+    private void SetStatusConn(ConnState conn, bool connected,
+        string text)
+    {
+        lock (_connLock)
+        {
+            if (!ReferenceEquals(_primary, conn) || conn.Superseded)
+                return;
+        }
+        SetStatusGen(conn.Generation, connected, text);
+    }
+
     private bool IsCurrent(int generation) =>
         generation == Volatile.Read(ref _generation);
 
-    // Offline/online report dono log mein: kab toota/kab jura/
-    // kahan ruka/kahan se jaari.
-    private void LogRelay(string type, bool ok, string label)
+    private bool IsPrimary(ConnState conn)
+    {
+        lock (_connLock) return ReferenceEquals(_primary, conn);
+    }
+
+    // Offline/online report dono log mein, magar sirf asal
+    // transition par (caller guard karta hai). Degraded/RTT/
+    // supervisor halki lines security record ke baghair.
+    private void LogRelay(string type, bool ok, string label,
+        bool security = true)
     {
         try
         {
@@ -96,12 +149,24 @@ public sealed class RelayClient : IDisposable
                 category: "relay", origin: "local", label: label);
         }
         catch { }
+        if (!security) return;
         try
         {
             _host.Security.Record(type, ok ? "info" : "medium",
                 null, null, label);
         }
         catch { }
+    }
+
+    private void LogDegradedThrottled(string label)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastDegradedLog <
+            TimeSpan.FromMilliseconds(
+                RelayReconnect.DegradedLogThrottleMs))
+            return;
+        _lastDegradedLog = now;
+        LogRelay("relay.degraded", true, label, security: false);
     }
 
     // Sleep/network wapas: backoff intezar khatam, foran koshish.
@@ -118,7 +183,8 @@ public sealed class RelayClient : IDisposable
                 {
                     LogRelay("relay.wake", true,
                         "Network wapas aya — relay se foran dobara " +
-                        "jurnay ki koshish ho rahi hai.");
+                        "jurnay ki koshish ho rahi hai.",
+                        security: false);
                     Start();
                 }
             };
@@ -135,13 +201,30 @@ public sealed class RelayClient : IDisposable
                     {
                         LogRelay("relay.wake", true,
                             "PC sleep se jaga — relay se foran " +
-                            "dobara jurnay ki koshish ho rahi hai.");
-                        try { _socket?.Abort(); } catch { }
+                            "dobara jurnay ki koshish ho rahi hai.",
+                            security: false);
+                        // Sleep ke baad dono socket mashkook hain:
+                        // kaato, loop khud dobara juray ga. PC ki
+                        // sleep setting nahi badli jati.
+                        AbortAllSockets();
                         if (!IsConnected) Start();
                     }
                 };
         }
         catch { }
+    }
+
+    private void AbortAllSockets()
+    {
+        ConnState? primary, replacement;
+        lock (_connLock)
+        {
+            primary = _primary;
+            replacement = _replacement;
+        }
+        try { primary?.Socket?.Abort(); } catch { }
+        try { replacement?.Socket?.Abort(); } catch { }
+        try { _socket?.Abort(); } catch { }
     }
 
     /// <summary>Start (or restart) the connection loop. Uses stored deviceToken if paired.</summary>
@@ -178,10 +261,17 @@ public sealed class RelayClient : IDisposable
     {
         Interlocked.Increment(ref _generation);
         try { _cts?.Cancel(); } catch { }
-        try { _socket?.Abort(); } catch { }
+        AbortAllSockets();
         try { _cts?.Dispose(); } catch { }
         _cts = null;
+        lock (_connLock)
+        {
+            _primary = null;
+            _replacement = null;
+        }
         _socket = null;
+        _reportedOnline = false;
+        _reportedOfflineOnce = false;
         SetStatus(false, "Relay band hai (off)");
     }
 
@@ -195,27 +285,44 @@ public sealed class RelayClient : IDisposable
         return new Uri(url + "/device/ws");
     }
 
-    // Supervisor: loop umeed ke khilaf ruk jaye to report karke
-    // khud dobara shuru; app offline atki na rahe. Sirf Stop ya
-    // generation badalna rokta hai.
+    // Supervisor (watchdog): relay loop umeed ke khilaf ruk
+    // jaye — exception ho ya bina wajah return — to khud
+    // restart. Sirf Stop ya generation badalna rokta hai.
+    // Log throttled, har flap par security record nahi.
     private async Task SuperviseAsync(CancellationToken ct,
         int generation)
     {
-        while (!ct.IsCancellationRequested && IsCurrent(generation))
+        while (RelayReconnect.ShouldRestartSupervisor(
+                   ct.IsCancellationRequested,
+                   IsCurrent(generation)))
         {
+            string? died = null;
             try { await RunLoopAsync(ct, generation); }
             catch (OperationCanceledException) { break; }
-            catch (Exception ex)
+            catch (Exception ex) { died = ex.GetType().Name; }
+            if (!RelayReconnect.ShouldRestartSupervisor(
+                    ct.IsCancellationRequested,
+                    IsCurrent(generation)))
+                break;
+            _supervisorRestarts++;
+            var now = DateTimeOffset.UtcNow;
+            if (now - _lastSupervisorLog >=
+                TimeSpan.FromMilliseconds(
+                    RelayReconnect.SupervisorLogThrottleMs))
             {
-                LogRelay("relay.offline", false,
-                    "Relay loop ruk gaya (" + ex.GetType().Name +
-                    ") — khud dobara shuru ho raha hai, kaam " +
-                    "mehfooz hai.");
+                _lastSupervisorLog = now;
+                LogRelay("relay.supervisor", true,
+                    "Relay loop ruk gaya tha (" +
+                    (died ?? "bina wajah return") +
+                    ") — supervisor ne khud dobara shuru kar diya " +
+                    $"(kul {_supervisorRestarts} dafa), kaam " +
+                    "mehfooz hai.", security: false);
             }
-            if (ct.IsCancellationRequested ||
-                !IsCurrent(generation)) break;
-            try { await Task.Delay(
-                RelayReconnect.SupervisorRestartMs, ct); }
+            try
+            {
+                await Task.Delay(
+                    RelayReconnect.SupervisorRestartMs, ct);
+            }
             catch (OperationCanceledException) { break; }
         }
     }
@@ -223,29 +330,62 @@ public sealed class RelayClient : IDisposable
     private async Task RunLoopAsync(CancellationToken ct,
         int generation)
     {
-        // Fast reconnect backoff RelayReconnect policy se:
-        // 100ms -> 250ms (5s offline lock), sehatmand par reset.
         int backoffMs = RelayReconnect.FirstBackoffMs;
         while (!ct.IsCancellationRequested)
         {
+            // Replacement swap ho chuka ho to wohi primary hai:
+            // offline report/wait bilkul nahi, seedha adopt karo.
+            var adopted = TakePromotedReplacement();
+            ConnState conn;
+            if (adopted is not null)
+            {
+                conn = adopted;
+                backoffMs = RelayReconnect.FirstBackoffMs;
+            }
+            else
+            {
+                // Purana primary gaya magar replacement abhi
+                // koshish mein hai: usay mauqa do, teesri
+                // connection takrao na kare (ek waqt ek
+                // replacement). Fail ho to neeche fresh connect.
+                var promoted = await WaitForReplacementAsync(ct);
+                if (promoted is not null)
+                {
+                    conn = promoted;
+                    backoffMs = RelayReconnect.FirstBackoffMs;
+                }
+                else
+                {
+                    conn = new ConnState(generation,
+                        isReplacement: false);
+                    lock (_connLock) _primary = conn;
+                }
+            }
             var started = DateTimeOffset.UtcNow;
             int? closeCode = null;
             string failReason = "";
             try
             {
-                closeCode = await ConnectOnceAsync(ct, generation);
-                failReason = closeCode is null
-                    ? "rabta band ho gaya"
-                    : $"relay ne band kiya (code {closeCode})";
+                closeCode = conn.AdoptedTask is not null
+                    ? await conn.AdoptedTask
+                    : await ConnectOnceAsync(conn, ct);
+                failReason = conn.OfflineReason ??
+                    (closeCode is null
+                        ? "rabta band ho gaya"
+                        : $"relay ne band kiya (code {closeCode})");
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
             {
-                failReason = ex.Message;
-                SetStatusGen(generation, false,
+                failReason = conn.OfflineReason ?? ex.Message;
+                SetStatusConn(conn, false,
                     "Relay connect fail: " + ex.Message);
             }
             if (ct.IsCancellationRequested) break;
+            // Swap ho gaya tha: purana conn superseded hai, naya
+            // primary online hai — yah offline transition NAHI.
+            if (conn.Superseded || HasPromotedReplacement())
+                continue;
             if (_pendingClaimCode is not null && _host.IsPaired)
                 _pendingClaimCode = null;
             bool healthy = _everAuthed
@@ -265,8 +405,15 @@ public sealed class RelayClient : IDisposable
                     _unackedResults.Count,
                     Volatile.Read(ref _queuedCommands));
                 SetStatusGen(generation, false, report);
-                if (_attempt == 1 || _attempt % 10 == 0)
+                // Log + security record sirf asal transition
+                // par: online se offline, ya pehli dafa offline.
+                // Baqi koshishein sirf status text badalti hain.
+                if (_reportedOnline || !_reportedOfflineOnce)
+                {
                     LogRelay("relay.offline", false, report);
+                    _reportedOfflineOnce = true;
+                }
+                _reportedOnline = false;
             }
             try { await Task.Delay(waitMs, ct); }
             catch (OperationCanceledException) { break; }
@@ -276,18 +423,93 @@ public sealed class RelayClient : IDisposable
         SetStatusGen(generation, false, "Relay band hai (off)");
     }
 
-    private async Task<int?> ConnectOnceAsync(CancellationToken ct,
-        int generation)
+    // Promoted replacement (auth_ok par primary ban chuki, magar
+    // RunLoop ne abhi adopt nahi kiya) — us ka receive task hi
+    // ab primary connection hai.
+    private ConnState? TakePromotedReplacement()
     {
+        lock (_connLock)
+        {
+            var p = _primary;
+            if (p is { Authed: true, AdoptedTask: not null } &&
+                !p.Superseded &&
+                p.Socket is { State: WebSocketState.Open })
+                return p;
+            return null;
+        }
+    }
+
+    private bool HasPromotedReplacement() =>
+        TakePromotedReplacement() is not null;
+
+    // Replacement koshish mein ho to us ke natijay ka intezar
+    // (connect+auth hadd se bandha hua hai). Promote ho jaye to
+    // wohi conn wapas, fail ho to null (fresh connect hoga).
+    private async Task<ConnState?> WaitForReplacementAsync(
+        CancellationToken ct)
+    {
+        ConnState? replacement;
+        lock (_connLock) replacement = _replacement;
+        if (replacement?.RunTask is null) return null;
+        var deadline = DateTimeOffset.UtcNow +
+            TimeSpan.FromMilliseconds(
+                RelayReconnect.ConnectTimeoutMs +
+                RelayReconnect.AuthTimeoutMs + 1_000);
+        while (DateTimeOffset.UtcNow < deadline &&
+               !ct.IsCancellationRequested)
+        {
+            var promoted = TakePromotedReplacement();
+            if (promoted is not null) return promoted;
+            if (replacement.RunTask.IsCompleted) break;
+            try { await Task.Delay(50, ct); }
+            catch (OperationCanceledException) { break; }
+        }
+        return TakePromotedReplacement();
+    }
+
+    private sealed class ConnState
+    {
+        public ConnState(int generation, bool isReplacement)
+        {
+            Generation = generation;
+            IsReplacement = isReplacement;
+            LastInboundTicks = DateTimeOffset.UtcNow.UtcTicks;
+        }
+        public int Generation { get; }
+        public bool IsReplacement { get; }
+        public ClientWebSocket? Socket;
+        public volatile bool Authed;
+        // Swap ke baad purana, ya purana jawab aa janay par
+        // replacement: is ki bandish offline nahi hai.
+        public volatile bool Superseded;
+        public volatile bool Degraded;
+        public string? OfflineReason;
+        public long LastInboundTicks;
+        public long PingSeq;
+        public readonly System.Collections.Concurrent
+            .ConcurrentDictionary<long, long> PingSentTicks = new();
+        public CancellationToken LoopCt; // loop ka token (heartbeat ka nahi:
+                                         // primary mare to replacement na mare)
+        public Task<int?>? RunTask;      // replacement ka task
+        public Task<int?>? AdoptedTask;  // promote ke baad RunLoop adopt kare
+        public DateTimeOffset LastInbound => new(
+            Interlocked.Read(ref LastInboundTicks), TimeSpan.Zero);
+        public void TouchInbound() => Interlocked.Exchange(
+            ref LastInboundTicks, DateTimeOffset.UtcNow.UtcTicks);
+    }
+
+    private async Task<int?> ConnectOnceAsync(ConnState conn,
+        CancellationToken ct)
+    {
+        conn.LoopCt = ct;
         using var socket = new ClientWebSocket();
+        conn.Socket = socket;
         // Protocol-level ping keeps NAT/relay from dropping an idle socket.
         socket.Options.KeepAliveInterval =
             TimeSpan.FromSeconds(1);
-        if (IsCurrent(generation)) _socket = socket;
-        SetStatusGen(generation, false,
+        if (IsPrimary(conn)) _socket = socket;
+        SetStatusConn(conn, false,
             "Relay se connect ho raha hai...");
-        // Band internet/blackhole par atka na rahe: connect ki
-        // 1.5 second hadd (5s offline lock), phir reconnect.
         using (var connectCts =
             CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
@@ -296,12 +518,10 @@ public sealed class RelayClient : IDisposable
             await socket.ConnectAsync(RelayWsUri(), connectCts.Token);
         }
 
-        // v0.11.0: auth/claim send bhi deadline ke andar (blackhole
-        // mein 20s atakna khatam); jawab ki hadd neeche watcher mein.
         using var authSendCts =
             CancellationTokenSource.CreateLinkedTokenSource(ct);
         authSendCts.CancelAfter(TimeSpan.FromSeconds(1));
-        if (_pendingClaimCode is not null)
+        if (!conn.IsReplacement && _pendingClaimCode is not null)
         {
             await SendJsonAsync(socket, new
             {
@@ -323,22 +543,18 @@ public sealed class RelayClient : IDisposable
         }
         else
         {
-            SetStatusGen(generation, false,
+            SetStatusConn(conn, false,
                 "Pairing code ka intezar hai");
             return null; // nothing to authenticate with yet
         }
 
-        Interlocked.Exchange(ref _lastInboundTicks,
-            DateTimeOffset.UtcNow.UtcTicks);
-        Interlocked.Exchange(ref _lastOutboundTicks,
-            DateTimeOffset.UtcNow.UtcTicks);
-        var conn = new ConnState();
-        using var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _ = HeartbeatAsync(socket, heartbeatCts.Token);
-        // Auth jawab ki hadd: relay auth_ok/claim_ok na bheje to
-        // socket band karke reconnect, hamesha intezar nahi.
-        // Halat isi connection ki hai, global nahi (purani connection
-        // ka watcher nayi ko na kaate).
+        conn.TouchInbound();
+        using var heartbeatCts =
+            CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _ = SuperviseHeartbeatAsync(conn, heartbeatCts.Token);
+        // Auth jawab ki hadd: auth_ok/claim_ok na aye to yah
+        // connection band (replacement fail ho to purana zinda
+        // rehta hai; primary fail ho to reconnect).
         _ = Task.Run(async () =>
         {
             try
@@ -355,80 +571,295 @@ public sealed class RelayClient : IDisposable
         }, ct);
         try
         {
-            return await ReceiveLoopAsync(socket, conn, ct, generation);
+            return await ReceiveLoopAsync(conn, ct);
         }
         finally
         {
-            // Claim bheja gaya tha magar pairing mukammal nahi
-            // hui (relay band/error): code jal gaya, wahi code
-            // har reconnect par dobara try nahi hoga.
-            if (_pendingClaimCode is not null && !_host.IsPaired)
+            if (!conn.IsReplacement &&
+                _pendingClaimCode is not null && !_host.IsPaired)
                 _pendingClaimCode = null;
             heartbeatCts.Cancel();
-            if (ReferenceEquals(_socket, socket)) _socket = null;
-            SetStatusGen(generation, false,
-                "Relay disconnect ho gaya, dobara try hoga");
+            lock (_connLock)
+            {
+                if (ReferenceEquals(_replacement, conn))
+                    _replacement = null;
+                // Primary khatam (socket band): jagah khali.
+                // Superseded purana primary yahan nahi hota,
+                // _primary naya conn hai, woh saaf nahi hota.
+                if (ReferenceEquals(_primary, conn) &&
+                    socket.State != WebSocketState.Open)
+                    _primary = null;
+            }
+            if (ReferenceEquals(_socket, socket) &&
+                !HasPromotedReplacement())
+                _socket = null;
+            if (!conn.Superseded)
+                SetStatusConn(conn, false,
+                    "Relay disconnect ho gaya, dobara try hoga");
         }
     }
 
-    private sealed class ConnState { public volatile bool Authed; }
-
-    private async Task HeartbeatAsync(ClientWebSocket socket, CancellationToken ct)
+    // Heartbeat task mar jaye to supervisor khud dobara shuru
+    // kare (socket zinda ho tab tak); probe kabhi khamoshi se
+    // band na ho.
+    private async Task SuperviseHeartbeatAsync(ConnState conn,
+        CancellationToken ct)
     {
-        try
+        while (!ct.IsCancellationRequested && !conn.Superseded &&
+               conn.Socket is { State: WebSocketState.Open })
         {
-            while (!ct.IsCancellationRequested && socket.State == WebSocketState.Open)
+            try { await HeartbeatAsync(conn, ct); }
+            catch (OperationCanceledException) { break; }
+            catch { /* neeche restart */ }
+            if (ct.IsCancellationRequested || conn.Superseded ||
+                conn.Socket is not { State: WebSocketState.Open })
+                break;
+            try
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(
-                    RelayReconnect.PingIntervalMs), ct);
-                // Pong/message 1.5s se nahi aya: rabta mara hua hai
-                // (half-open). Khud band karo taake reconnect ho —
-                // warna app online, relay offline, command fail.
-                var lastIn = new DateTimeOffset(
-                    Interlocked.Read(ref _lastInboundTicks),
-                    TimeSpan.Zero);
-                var lastOut = new DateTimeOffset(
-                    Interlocked.Read(ref _lastOutboundTicks),
-                    TimeSpan.Zero);
-                // Bari result ja rahi ho to ping skip + pong nahi
-                // ata: woh khamoshi mara rabta nahi (v0.9.7 asal
-                // wajah). Kaato sirf dono taraf khamoshi par.
-                long unackedBytes = 0;
-                DateTimeOffset? unackedSince = null;
-                foreach (var kv in _unackedResults)
-                {
-                    unackedBytes += kv.Value.Json.Length;
-                    if (unackedSince is null ||
-                        kv.Value.At < unackedSince)
-                        unackedSince = kv.Value.At;
-                }
-                if (RelayReconnect.ShouldAbortForSilence(
-                        DateTimeOffset.UtcNow, lastIn, lastOut,
-                        Volatile.Read(ref _sendInProgress) > 0,
-                        unackedBytes, unackedSince,
-                        Volatile.Read(ref _executingCommands) > 0))
-                {
-                    LogRelay("relay.offline", false,
-                        "Relay se 1.5 second koi jawab nahi aya — " +
-                        "mara rabta kaat kar khud dobara jur raha " +
-                        "hai, kaam mehfooz hai.");
-                    try { socket.Abort(); } catch { }
-                    return;
-                }
-                // Ping bari result-send ke peeche queue na ho: lock
-                // busy ho to is dafa chhor do, agla ping 500ms baad hai.
-                await SendJsonAsync(socket, new { type = "ping" }, ct,
-                    tryOnly: true);
+                await Task.Delay(
+                    RelayReconnect.SupervisorRestartMs, ct);
+            }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    private async Task HeartbeatAsync(ConnState conn,
+        CancellationToken ct)
+    {
+        var socket = conn.Socket!;
+        while (!ct.IsCancellationRequested && !conn.Superseded &&
+               socket.State == WebSocketState.Open)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(
+                RelayReconnect.PingIntervalMs), ct);
+            try
+            {
+                await HeartbeatTickAsync(conn, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch
+            {
+                // Ek tick ki galti heartbeat na mare: agla tick
+                // 500ms baad phir probe karega.
             }
         }
-        catch { /* receive loop reports the disconnect */ }
     }
 
-    private async Task<int?> ReceiveLoopAsync(ClientWebSocket socket,
-        ConnState conn, CancellationToken ct, int generation)
+    private async Task HeartbeatTickAsync(ConnState conn,
+        CancellationToken ct)
     {
+        var socket = conn.Socket!;
+        if (socket.State != WebSocketState.Open) return;
+        var now = DateTimeOffset.UtcNow;
+        long unackedBytes = 0;
+        DateTimeOffset? unackedSince = null;
+        foreach (var kv in _unackedResults)
+        {
+            unackedBytes += kv.Value.Json.Length;
+            if (unackedSince is null || kv.Value.At < unackedSince)
+                unackedSince = kv.Value.At;
+        }
+        bool sendInProgress =
+            Volatile.Read(ref _sendInProgress) > 0;
+
+        // Probe/abort policy sirf authed primary par hai.
+        // Replacement apni connect/auth hadd se bandhi hai.
+        if (conn.Authed && IsPrimary(conn))
+        {
+            bool replacementInFlight;
+            lock (_connLock)
+                replacementInFlight = _replacement is not null;
+            if (RelayReconnect.ShouldAbortForSilence(
+                    now, conn.LastInbound, now, sendInProgress,
+                    unackedBytes, unackedSince,
+                    Volatile.Read(ref _executingCommands) > 0,
+                    replacementInFlight))
+            {
+                // 6s musalsal khamoshi + replacement fail:
+                // ab asal offline hai. Log RunLoop transition
+                // par karega, yahan sirf wajah + abort.
+                conn.OfflineReason =
+                    "6 second koi jawab nahi aya aur parallel " +
+                    "naya rabta bhi nahi jura";
+                try { socket.Abort(); } catch { }
+                return;
+            }
+            if (RelayReconnect.ShouldProbeForSilence(
+                    now, conn.LastInbound, sendInProgress,
+                    unackedBytes, unackedSince))
+            {
+                if (!conn.Degraded)
+                {
+                    conn.Degraded = true;
+                    LogDegradedThrottled(
+                        RelayReconnect.DegradedReport(
+                            now - conn.LastInbound,
+                            Interlocked.Read(ref _rttLastMs) > 0
+                                ? Interlocked.Read(ref _rttLastMs)
+                                : null));
+                }
+                // Urgent probe ping foran, phir parallel
+                // replacement (purana socket zinda rakho).
+                await SendPingAsync(conn, ct);
+                StartReplacement(conn, conn.LoopCt);
+                return;
+            }
+        }
+        await SendPingAsync(conn, ct);
+    }
+
+    private async Task SendPingAsync(ConnState conn,
+        CancellationToken ct)
+    {
+        var socket = conn.Socket;
+        if (socket is not { State: WebSocketState.Open }) return;
+        long seq = Interlocked.Increment(ref conn.PingSeq);
+        conn.PingSentTicks[seq] = DateTimeOffset.UtcNow.UtcTicks;
+        // Purane seq saaf: pong kabhi na aye to map na barhe.
+        if (conn.PingSentTicks.Count > 64)
+        {
+            var cutoff = DateTimeOffset.UtcNow -
+                TimeSpan.FromSeconds(30);
+            foreach (var kv in conn.PingSentTicks)
+                if (kv.Value < cutoff.UtcTicks)
+                    conn.PingSentTicks.TryRemove(kv.Key, out _);
+        }
+        // Ping bari result-send ke peeche queue na ho: lock busy
+        // ho to is dafa chhor do, agla ping 500ms baad hai.
+        bool sent = await SendJsonAsync(socket,
+            new { type = "ping", seq }, ct, tryOnly: true);
+        if (!sent) conn.PingSentTicks.TryRemove(seq, out _);
+    }
+
+    // MAKE-BEFORE-BREAK: purana primary zinda, replacement
+    // parallel. Ek waqt ek hi; claim ke doran replacement nahi
+    // (pairing code ek dafa ka hai).
+    private void StartReplacement(ConnState primary,
+        CancellationToken ct)
+    {
+        ConnState replacement;
+        lock (_connLock)
+        {
+            if (_replacement is not null) return;
+            if (!ReferenceEquals(_primary, primary) ||
+                primary.Superseded)
+                return;
+            if (_pendingClaimCode is not null ||
+                _host.DeviceToken is null)
+                return;
+            // Purana jawab aa gaya ho to replacement nahi, aur
+            // fail replacement ke foran baad doosri nahi (1s
+            // waqfa, auth takrao/spam band; ek waqt ek hi hai).
+            if (DateTimeOffset.UtcNow - primary.LastInbound <=
+                TimeSpan.FromMilliseconds(
+                    RelayReconnect.ProbeAfterMs))
+                return;
+            if (DateTimeOffset.UtcNow - _lastReplacementEnded <
+                TimeSpan.FromSeconds(1))
+                return;
+            // Replacement itni dair se shuru na ho ke us ka
+            // natija 6s offline hadd ke baad aye: aakhri shuruaat
+            // 6s - (connect 1.5s + auth 1s) = 3.5s khamoshi par.
+            // Us ke baad primary 6s par honest offline hoga aur
+            // aam reconnect chalega (relay stale 10s hai, is
+            // doran controller ko jhooti offline nahi dikhti).
+            if (DateTimeOffset.UtcNow - primary.LastInbound >
+                TimeSpan.FromMilliseconds(
+                    RelayReconnect.SilenceAbortMs -
+                    RelayReconnect.ConnectTimeoutMs -
+                    RelayReconnect.AuthTimeoutMs))
+                return;
+            replacement = new ConnState(primary.Generation,
+                isReplacement: true);
+            _replacement = replacement;
+        }
+        replacement.RunTask = Task.Run(async () =>
+        {
+            try
+            {
+                return await ConnectOnceAsync(replacement, ct);
+            }
+            catch (OperationCanceledException) { return null; }
+            catch
+            {
+                // Replacement fail: purana socket abhi bhi zinda
+                // hai; 6s hadd par primary khud faisla karega,
+                // us se pehle heartbeat nayi replacement bhi
+                // shuru kar sakta hai (ek waqt ek).
+                return null;
+            }
+            finally
+            {
+                _lastReplacementEnded = DateTimeOffset.UtcNow;
+                lock (_connLock)
+                {
+                    if (ReferenceEquals(_replacement, replacement))
+                        _replacement = null;
+                }
+            }
+        }, ct);
+    }
+
+    // Replacement auth_ok: swap. Purana abort, naya primary,
+    // offline transition bilkul nahi.
+    private bool PromoteReplacement(ConnState conn)
+    {
+        ConnState? old;
+        lock (_connLock)
+        {
+            if (!ReferenceEquals(_replacement, conn) ||
+                conn.Superseded)
+                return false;
+            old = _primary;
+            _primary = conn;
+            _replacement = null;
+            conn.AdoptedTask = conn.RunTask;
+            _socket = conn.Socket;
+        }
+        if (old is not null && !ReferenceEquals(old, conn))
+        {
+            old.Superseded = true;
+            try { old.Socket?.Abort(); } catch { }
+        }
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastSwapLog >= TimeSpan.FromMilliseconds(
+                RelayReconnect.DegradedLogThrottleMs))
+        {
+            _lastSwapLog = now;
+            LogRelay("relay.swap", true,
+                "Relay ka naya rabta parallel jur gaya aur " +
+                "purane ki jagah le li — offline hue baghair " +
+                "swap ho gaya, " + RttStatsText + ".",
+                security: false);
+        }
+        return true;
+    }
+
+    // Purana primary jawab de de (pong/command kuch bhi) to
+    // replacement ki zarurat khatam: usay band karo, purana
+    // jaari rakho.
+    private void CancelReplacementPrimaryAlive(ConnState primary)
+    {
+        ConnState? replacement;
+        lock (_connLock)
+        {
+            if (!ReferenceEquals(_primary, primary)) return;
+            replacement = _replacement;
+            if (replacement is null || replacement.Authed)
+                return;
+            replacement.Superseded = true;
+            _replacement = null;
+        }
+        try { replacement.Socket?.Abort(); } catch { }
+    }
+
+    private async Task<int?> ReceiveLoopAsync(ConnState conn,
+        CancellationToken ct)
+    {
+        var socket = conn.Socket!;
         var buffer = new byte[64 * 1024];
-        while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
+        while (socket.State == WebSocketState.Open &&
+               !ct.IsCancellationRequested)
         {
             using var ms = new MemoryStream();
             WebSocketReceiveResult result;
@@ -445,16 +876,23 @@ public sealed class RelayClient : IDisposable
                 }
             } while (!result.EndOfMessage);
 
-            Interlocked.Exchange(ref _lastInboundTicks,
-                DateTimeOffset.UtcNow.UtcTicks);
+            conn.TouchInbound();
+            if (IsPrimary(conn) && conn.Degraded)
+            {
+                // Purana rabta zinda sabit ho gaya.
+                conn.Degraded = false;
+                CancelReplacementPrimaryAlive(conn);
+            }
             var text = Encoding.UTF8.GetString(ms.ToArray());
-            await HandleMessageAsync(socket, conn, text, ct, generation);
+            await HandleMessageAsync(conn, text, ct);
         }
         return null;
     }
 
-    private async Task HandleMessageAsync(ClientWebSocket socket, ConnState conn, string text, CancellationToken ct, int generation)
+    private async Task HandleMessageAsync(ConnState conn,
+        string text, CancellationToken ct)
     {
+        var socket = conn.Socket!;
         JsonElement root;
         try { root = JsonDocument.Parse(text).RootElement.Clone(); }
         catch { return; }
@@ -468,27 +906,72 @@ public sealed class RelayClient : IDisposable
                 _everAuthed = true;
                 conn.Authed = true;
                 _pendingClaimCode = null;
-                SetStatusGen(generation, true,
+                _reportedOnline = true;
+                SetStatusConn(conn, true,
                     "Relay connected — pairing payload ka intezar hai");
-                NoteOnline(generation, resent: 0);
+                NoteOnline(conn.Generation, resent: 0);
                 _host.SendLoginStatusToRelay();
                 break;
             }
             case "auth_ok":
+            {
                 _everAuthed = true;
                 conn.Authed = true;
-                SetStatusGen(generation, true,
+                if (conn.IsReplacement &&
+                    !PromoteReplacement(conn))
+                {
+                    // Purana pehle zinda sabit ho gaya tha,
+                    // replacement haar gayi: band karo.
+                    try { socket.Abort(); } catch { }
+                    break;
+                }
+                _reportedOnline = true;
+                SetStatusConn(conn, true,
                     "Relay connected — online hai");
                 _host.SendLoginStatusToRelay();
                 _ = Task.Run(async () =>
                 {
                     int resent = await ResendUnackedAsync(
                         socket, ct);
-                    NoteOnline(generation, resent);
+                    NoteOnline(conn.Generation, resent);
                 }, ct);
                 break;
+            }
             case "pong":
-                break; // rabta zinda hai, lastInbound upar update ho gaya
+            {
+                // Seq se RTT naapo; purana relay seq na bheje to
+                // bhi rabta zinda hai (lastInbound update ho gaya).
+                if (root.TryGetProperty("seq", out var seqEl) &&
+                    seqEl.ValueKind == JsonValueKind.Number &&
+                    seqEl.TryGetInt64(out var seq) &&
+                    conn.PingSentTicks.TryRemove(seq,
+                        out var sentTicks))
+                {
+                    long rttMs = Math.Max(0,
+                        (DateTimeOffset.UtcNow.UtcTicks - sentTicks) /
+                        TimeSpan.TicksPerMillisecond);
+                    Interlocked.Exchange(ref _rttLastMs, rttMs);
+                    Interlocked.Add(ref _rttSumMs, rttMs);
+                    Interlocked.Increment(ref _rttCount);
+                    long max;
+                    while (rttMs > (max =
+                               Interlocked.Read(ref _rttMaxMs)))
+                        Interlocked.CompareExchange(
+                            ref _rttMaxMs, rttMs, max);
+                    var now = DateTimeOffset.UtcNow;
+                    if (now - _lastRttLog >=
+                        TimeSpan.FromMilliseconds(
+                            RelayReconnect.RttLogIntervalMs))
+                    {
+                        _lastRttLog = now;
+                        LogRelay("relay.rtt", true,
+                            "Relay jawab ka waqt: " +
+                            RttStatsText + ".",
+                            security: false);
+                    }
+                }
+                break;
+            }
             case "result_ack":
             {
                 var ackId = Str(root, "commandId");
@@ -516,7 +999,7 @@ public sealed class RelayClient : IDisposable
                         envelope = JsonDocument.Parse(hello.Value.EnvelopeJson).RootElement,
                         helloSignature = hello.Value.Signature,
                     }, ct);
-                    SetStatusGen(generation, true,
+                    SetStatusConn(conn, true,
                         "Pair ho gaya — relay online hai");
                 }
                 break;
@@ -527,17 +1010,18 @@ public sealed class RelayClient : IDisposable
                 var envelopeText = envEl.GetRawText();
                 var ackCommandId = envEl.TryGetProperty("id", out var idEl)
                     ? idEl.GetString() : null;
-                // Do not block the receive loop on a long command (that
-                // starved heartbeats and flapped the socket live). Queue
-                // commands in order on a chain; receive/ping keep flowing.
+                // Do not block the receive loop on a long command.
+                // Queue commands in order; receive/ping keep flowing.
+                // Dono socket par wahi command aye (swap/redeliver)
+                // to Dispatcher in-flight/cached result deta hai,
+                // kaam dobara nahi hota.
                 if (Interlocked.Increment(ref _queuedCommands) > 32)
                 {
                     Interlocked.Decrement(ref _queuedCommands);
                     _host.Security.AuthFailure(null,
                         "Relay command queue bhar gayi, naya command " +
                         "chhor diya (dobara bhejein).");
-                    // Khamosh drop nahi: relay ko saaf ack false.
-                    SendCurrent(new
+                    SendTo(socket, new
                     {
                         type = "command_ack",
                         commandId = ackCommandId,
@@ -545,17 +1029,15 @@ public sealed class RelayClient : IDisposable
                     });
                     break;
                 }
-                // v0.11.0 command_ack: relay ko foran pata chale command
-                // asal mein pohancha (enqueue = delivered jhoot khatam).
-                SendCurrent(new
+                // command_ack usi socket par jis par command aya
+                // (replacement par auth_ok se pehle bhi aa sakta
+                // hai, relay attach par redeliver karta hai).
+                SendTo(socket, new
                 {
                     type = "command_ack",
                     commandId = ackCommandId,
                     accepted = true,
                 });
-                // v0.10.0: chain khatam — har command apni task;
-                // serial/fast lane EnvelopeProcessor mein hai,
-                // status lambi GUI command ke peeche nahi rukta.
                 Interlocked.Increment(ref _executingCommands);
                 _ = Task.Run(async () =>
                 {
@@ -574,8 +1056,10 @@ public sealed class RelayClient : IDisposable
                                 PruneUnacked();
                             }
                             var live = _socket;
-                            if (live is not null &&
-                                live.State == WebSocketState.Open)
+                            if (live is null ||
+                                live.State != WebSocketState.Open)
+                                live = socket;
+                            if (live.State == WebSocketState.Open)
                                 await SendJsonAsync(live, new
                                 {
                                     type = "result",
@@ -602,26 +1086,26 @@ public sealed class RelayClient : IDisposable
             {
                 var code = Str(root, "code") ?? "?";
                 var message = Str(root, "message") ?? "";
-                // Relay ne mana kiya: claim code jal gaya, dobara
-                // wahi code try nahi hoga.
-                _pendingClaimCode = null;
-                _host.Security.AuthFailure(null,
-                    $"Relay error {code}: {message}");
-                SetStatusGen(generation, false,
+                if (!conn.IsReplacement)
+                    _pendingClaimCode = null;
+                // Replacement ki galti par security record har
+                // flap par nahi; primary ki galti record hoti hai.
+                if (!conn.IsReplacement)
+                    _host.Security.AuthFailure(null,
+                        $"Relay error {code}: {message}");
+                SetStatusConn(conn, false,
                     $"Relay error ({code}): {message}");
-                // v0.11.0: post-auth error par socket zinda rakh kar
-                // hamesha offline chip nahi — band karke reconnect.
-                // Magar purana relay command_ack ko unknown kahe to
-                // loop nahi: woh error nazar-andaz (relay deploy baad
-                // mein ack chalega).
+                // Post-auth error par sirf YAHI socket band:
+                // replacement ki galti primary ko na mare.
+                // Purana relay command_ack ko unknown kahe to
+                // loop nahi: woh error nazar-andaz.
                 if (code != "unknown_message_type" &&
                     code != "already_authenticated")
                 {
-                    try { _socket?.Abort(); } catch { }
+                    try { socket.Abort(); } catch { }
                 }
                 break;
             }
-            // "pong" is not expected; anything else is ignored.
         }
     }
 
@@ -641,17 +1125,24 @@ public sealed class RelayClient : IDisposable
         _offlineReason = "";
     }
 
-    // ---- login halat (sirf status; password/hash kabhi nahi) ----
+    private void SendTo(ClientWebSocket socket, object payload)
+    {
+        if (socket.State != WebSocketState.Open) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SendJsonAsync(socket, payload,
+                    CancellationToken.None);
+            }
+            catch { /* receive loop reports the disconnect */ }
+        });
+    }
 
     private void SendCurrent(object payload)
     {
         var socket = _socket;
-        if (socket is null || socket.State != WebSocketState.Open) return;
-        _ = Task.Run(async () =>
-        {
-            try { await SendJsonAsync(socket, payload, CancellationToken.None); }
-            catch { /* receive loop reports the disconnect */ }
-        });
+        if (socket is not null) SendTo(socket, payload);
     }
 
     /// <summary>Login halat relay ko bhejo: connect/login/logout/STOP par.
@@ -684,7 +1175,6 @@ public sealed class RelayClient : IDisposable
         foreach (var kv in _unackedResults)
             if (kv.Value.At < cutoff)
                 _unackedResults.TryRemove(kv.Key, out _);
-        // Hadd: sab se purane hatao, memory bandhi rahe.
         while (_unackedResults.Count > 20)
         {
             var oldest = _unackedResults
@@ -714,8 +1204,10 @@ public sealed class RelayClient : IDisposable
         return sent;
     }
 
-    private async Task SendJsonAsync(ClientWebSocket socket, object payload,
-        CancellationToken ct, bool tryOnly = false)
+    // Wapas: message gaya ya nahi (tryOnly par lock busy ho to
+    // false, ping seq saaf karne ke liye).
+    private async Task<bool> SendJsonAsync(ClientWebSocket socket,
+        object payload, CancellationToken ct, bool tryOnly = false)
     {
         var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, JsonUtil.Options));
         if (bytes.Length > EnvelopeCrypto.MaxEnvelopeBytes)
@@ -723,17 +1215,16 @@ public sealed class RelayClient : IDisposable
             _host.Security.AuthFailure(null,
                 $"Relay par {bytes.Length} bytes ka message cap se bara tha, " +
                 "socket bachane ke liye drop kar diya.");
-            return;
+            return false;
         }
-        // Lock intezar send timeout mein nahi gina jata (v0.9.7):
-        // bari send ke peeche khara message pehle timeout par
-        // poora socket abort kar deta tha. Intezar timeout par
-        // socket nahi kaat-te, message mehfooz rehta hai.
+        // Lock intezar send timeout mein nahi gina jata: bari
+        // send ke peeche khara message timeout par socket abort
+        // nahi karta, message mehfooz rehta hai.
         var sendLock = _sendLocks.GetValue(socket,
             _ => new SemaphoreSlim(1, 1));
         if (tryOnly)
         {
-            if (!await sendLock.WaitAsync(0, ct)) return;
+            if (!await sendLock.WaitAsync(0, ct)) return false;
         }
         else if (!await sendLock.WaitAsync(
                      TimeSpan.FromSeconds(130), ct))
@@ -760,8 +1251,6 @@ public sealed class RelayClient : IDisposable
                     await socket.SendAsync(
                         new ArraySegment<byte>(bytes, offset, count),
                         WebSocketMessageType.Text, last, sendCts.Token);
-                    Interlocked.Exchange(ref _lastOutboundTicks,
-                        DateTimeOffset.UtcNow.UtcTicks);
                 }
                 if (bytes.Length == 0)
                     await socket.SendAsync(bytes,
@@ -770,14 +1259,13 @@ public sealed class RelayClient : IDisposable
             catch (OperationCanceledException)
                 when (!ct.IsCancellationRequested)
             {
-                LogRelay("relay.offline", false,
-                    "Relay ko bhejna waqt par mukammal nahi hua — " +
-                    "rabta kaat kar khud dobara jur raha hai, " +
-                    "result mehfooz hai aur dobara bheja jayega.");
+                // Offline log yahan nahi: RunLoop asal transition
+                // par ek line likhega wajah ke saath.
                 try { socket.Abort(); } catch { }
                 throw new TimeoutException(
                     "Relay ko bhejna waqt par mukammal nahi hua.");
             }
+            return true;
         }
         finally
         {

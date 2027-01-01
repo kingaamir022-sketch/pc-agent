@@ -270,3 +270,59 @@ test('v0.10.0: delivered magar result na aya to reconnect par redeliver', () => 
   core.authDevice({ deviceId: DEVICE_ID, deviceToken: claimed.deviceToken }, s2);
   assert.equal(s2.lastOfType('command').envelope.id, 'cmd-redeliver');
 });
+
+test('v0.11.1 ping seq echo + fast-path: prune se pehle pong, touch throttle', () => {
+  const { core, clock } = makeCore();
+  pairDevice(core);
+  // Seq waisa hi wapas taake agent RTT naap sake.
+  assert.deepEqual(
+    core.handleDeviceMessage(DEVICE_ID,
+      JSON.stringify({ type: 'ping', seq: 42 })),
+    { type: 'ping', reply: { type: 'pong', seq: 42 } });
+  // Kharab seq qabool nahi, pong phir bhi jata hai.
+  assert.deepEqual(
+    core.handleDeviceMessage(DEVICE_ID,
+      JSON.stringify({ type: 'ping', seq: { evil: 1 } })).reply,
+    { type: 'pong', seq: null });
+  // Touch throttle: 500ms baad ping lastSeen nahi badalta,
+  // 1s guzarne par badalta hai (stale hadd 10s, farq nahi).
+  const t0 = core.listDevices()[0].lastSeenAtMs;
+  clock.advance(500);
+  core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'ping', seq: 43 }));
+  assert.equal(core.listDevices()[0].lastSeenAtMs, t0);
+  clock.advance(600);
+  core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'ping', seq: 44 }));
+  assert.equal(core.listDevices()[0].lastSeenAtMs, t0 + 1100);
+  // Fast-path saboot: ping par prune nahi chalta — purana
+  // pending command ping ke baad bhi waisa hi hai, prune
+  // wali safai sirf material message/controller par hoti hai.
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-keep'));
+  clock.advance(LIMITS.offlineQueueMs + 1000);
+  core.handleDeviceMessage(DEVICE_ID, JSON.stringify({ type: 'ping', seq: 45 }));
+  assert.equal(core.pendingCount(DEVICE_ID), 1,
+    'ping ne prune chalaya, fast-path toota');
+});
+
+test('v0.11.1 socketStale agent policy se match: replacement mein offline nahi', () => {
+  const { core, clock } = makeCore();
+  const { claimed } = pairDevice(core);
+  // Agent: 2s degraded, swap zyada se zyada 5s, abort 6s,
+  // reconnect ~2.75s. Relay stale 10s in sab se bara hai.
+  assert.equal(LIMITS.socketStaleMs, 10 * 1000);
+  clock.advance(6_000); // agent offline declare tak bhi
+  assert.equal(core.isOnline(DEVICE_ID), true,
+    'replacement/reconnect doran jhooti offline');
+  clock.advance(3_900); // kul 9.9s khamoshi
+  assert.equal(core.isOnline(DEVICE_ID), true);
+  clock.advance(200); // 10.1s: asal band, honest offline
+  assert.equal(core.isOnline(DEVICE_ID), false);
+  // Replacement auth purane ki jagah leta hai, online barqarar,
+  // pending command naye socket par redeliver (duplicate par
+  // agent cached result deta hai, kaam dobara nahi).
+  core.postCommand(DEVICE_ID, commandEnvelope('cmd-swap'));
+  const s2 = new FakeSocket();
+  core.authDevice(
+    { deviceId: DEVICE_ID, deviceToken: claimed.deviceToken }, s2);
+  assert.equal(core.isOnline(DEVICE_ID), true);
+  assert.equal(s2.lastOfType('command').envelope.id, 'cmd-swap');
+});

@@ -61,6 +61,53 @@ public sealed class StartupGuard
         public bool CrashPending { get; set; }
         public string LastPhase { get; set; } = "";
         public string UpdatedAt { get; set; } = "";
+        // v0.11.1 auto-restart hadd: window nazar anay ke baad
+        // terminating crash par app khud safe mode mein dobara
+        // khulti hai (dialog par user ka intezar nahi), magar
+        // crash loop na bane is liye gintee + waqt mehfooz hai.
+        public int AutoRestartCount { get; set; }
+        public string AutoRestartWindowStart { get; set; } = "";
+    }
+
+    /// <summary>Auto-restart ki hadd: itne waqt mein itni dafa.</summary>
+    public const int MaxAutoRestarts = 3;
+    public static readonly TimeSpan AutoRestartWindow =
+        TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Crash par khud restart ka faisla + nishan. Window nazar
+    /// aa chuki ho tab hi auto-restart (startup crash par dialog
+    /// hi sahi hai, warna loop). Hadd ke andar ho to count
+    /// barha kar true; hadd paar ho to false (dialog ayega).
+    /// </summary>
+    public bool TryClaimAutoRestart(bool windowShown)
+    {
+        if (!windowShown) return false;
+        lock (_lock)
+        {
+            var state = LoadState();
+            var now = _clock();
+            var windowStart = DateTimeOffset.TryParse(
+                state.AutoRestartWindowStart, out var parsed)
+                ? parsed : DateTimeOffset.MinValue;
+            if (now - windowStart > AutoRestartWindow)
+            {
+                state.AutoRestartCount = 0;
+                state.AutoRestartWindowStart =
+                    now.ToString("o");
+            }
+            if (state.AutoRestartCount >= MaxAutoRestarts)
+            {
+                SaveState(state);
+                return false;
+            }
+            state.AutoRestartCount++;
+            SaveState(state);
+            AppendLine(StartupLogPath,
+                $"{Stamp()} auto_restart claim " +
+                $"{state.AutoRestartCount}/{MaxAutoRestarts}");
+            return true;
+        }
     }
 
     /// <summary>Launch ke bilkul shuru mein bulao. Pichli halat dekh
@@ -88,6 +135,12 @@ public sealed class StartupGuard
                 // saaf chal jaye to agli launch aam hogi. Is launch
                 // mein phir crash ho to RecordCrash dobara laga dega.
                 CrashPending = false,
+                // Auto-restart gintee launch par reset NAHI hoti,
+                // warna har crash-restart hadd nayi kar dega aur
+                // crash loop kabhi rukega nahi.
+                AutoRestartCount = previous.AutoRestartCount,
+                AutoRestartWindowStart =
+                    previous.AutoRestartWindowStart,
                 LastPhase = "starting",
                 UpdatedAt = Stamp(),
             });
