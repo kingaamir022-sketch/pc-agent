@@ -168,6 +168,8 @@ public static class CommandTypes
     /// <summary>v0.11.0 foran search: apps/files/settings/
     /// processes/windows/elements parallel, pehla natija jaldi.</summary>
     public const string PcSearch = "pc.search";
+    /// <summary>v0.12.0 advance: hukum se plan, action nahi.</summary>
+    public const string AgentPlan = "agent.plan";
     public const string ClipboardGet = "clipboard.get";
     public const string ClipboardSet = "clipboard.set";
     public const string AppOpen = "app.open";
@@ -294,7 +296,7 @@ public static class CommandTypes
         StatusPing, Screenshot, MouseMove, MouseClick, MouseDrag, MouseScroll,
         KeyboardType, KeyboardKey, KeyboardHotkey, GuiBatch,
         UiDigest, UiFind, UiClick, UiType, UiSelect, UiToggle,
-        UiWait, UiBatch, PcSearch,
+        UiWait, UiBatch, PcSearch, AgentPlan,
         ClipboardGet, ClipboardSet,
         AppOpen, WindowList, WindowFocus, ProcessList, ProcessKill, ShellRun,
         FileList, FileRead, FileWrite, FileCopy, FileMove, FileMkdir, FileDelete,

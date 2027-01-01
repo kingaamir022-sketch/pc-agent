@@ -1256,6 +1256,8 @@ public sealed partial class CommandDispatcher
             case CommandTypes.PcSearch:
                 return await ExecutePcSearchAsync(p, ct)
                     .ConfigureAwait(false);
+            case CommandTypes.AgentPlan:
+                return ExecuteAgentPlan(p);
             case CommandTypes.MouseMove:
                 await os.MouseMoveAsync(ReqInt(p, "x"), ReqInt(p, "y"), ct).ConfigureAwait(false);
                 return new { moved = true };

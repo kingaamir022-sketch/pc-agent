@@ -1479,6 +1479,15 @@ def build_parser() -> argparse.ArgumentParser:
          **({"kinds": [k.strip() for k in a.kinds.split(",")
                        if k.strip()]} if a.kinds else {})}))
 
+    p = sub.add_parser(
+        "plan",
+        help="agent.plan: Roman Urdu/English hukum se chhota "
+             "plan, pehla step saboot wala, action nahi")
+    _add_ui_options(p, query=False)
+    p.add_argument("--instruction", required=True)
+    p.set_defaults(func=lambda a: cmd_typed(
+        a, "agent.plan", {"instruction": a.instruction}))
+
     p = sub.add_parser("direct", help="send a command over loopback HTTP")
     p.add_argument("--host", default=DEFAULT_DIRECT_HOST)
     p.add_argument("--port", type=int, default=DEFAULT_DIRECT_PORT)

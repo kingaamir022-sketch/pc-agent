@@ -407,23 +407,23 @@ public static class UiLayout
     public static readonly (string Id, string Icon, string From, string To)[]
         PageHeroes =
     {
-        ("pairing", "pairing", "#E6E8FD", "#E8EBFA"),
-        ("otp", "login", "#E6E8FD", "#E8EBFA"),
-        ("health", "health", "#E6E8FD", "#E8EBFA"),
-        ("khyal", "khyal", "#E6E8FD", "#E8EBFA"),
-        ("ijazat", "ijazat", "#E6E8FD", "#E8EBFA"),
-        ("connectors", "plug", "#E6E8FD", "#E8EBFA"),
-        ("security", "security", "#E6E8FD", "#E8EBFA"),
-        ("kaam", "kaam", "#E6E8FD", "#E8EBFA"),
-        ("chats", "chats", "#E6E8FD", "#E8EBFA"),
-        ("settings", "settings", "#E6E8FD", "#E8EBFA"),
-        ("log", "log", "#E6E8FD", "#E8EBFA"),
+        ("pairing", "pairing", "#6366F1", "#8B5CF6"),
+        ("otp", "login", "#0EA5E9", "#2563EB"),
+        ("health", "health", "#10B981", "#0D9488"),
+        ("khyal", "khyal", "#F59E0B", "#F97316"),
+        ("ijazat", "ijazat", "#EC4899", "#DB2777"),
+        ("connectors", "plug", "#8B5CF6", "#6366F1"),
+        ("security", "security", "#EF4444", "#DC2626"),
+        ("kaam", "kaam", "#06B6D4", "#0891B2"),
+        ("chats", "chats", "#3B82F6", "#6366F1"),
+        ("settings", "settings", "#64748B", "#334155"),
+        ("log", "log", "#14B8A6", "#0F766E"),
     };
 
     public static (string Icon, string From, string To) PageHero(string id)
     {
         var h = PageHeroes.FirstOrDefault(p => p.Id == id);
-        return h.Id is null ? ("info", "#E6E8FD", "#E8EBFA")
+        return h.Id is null ? ("info", "#6366F1", "#8B5CF6")
             : (h.Icon, h.From, h.To);
     }
 
@@ -696,11 +696,11 @@ public static class UiLayout
     // orb se milta professional indigo + slate scheme — halki
     // thandi satah, safed card, gehra slate ink (contrast zyada,
     // text saaf), indigo primary. Cream/terracotta khatam.
-    public const string SidebarTop = "#EEF1F8";
-    public const string SidebarBottom = "#E2E8F5";
-    public const string ContentBg = "#F6F8FC";
+    public const string SidebarTop = "#E0E7FF";
+    public const string SidebarBottom = "#FCE7F3";
+    public const string ContentBg = "#EEF2FF";
     public const string CardBg = "#FFFFFF";
-    public const string CardBorder = "#DCE3EF";
+    public const string CardBorder = "#C7D2FE";
     public const string Ink = "#16213A";
     public const string Muted = "#55637A";
     public const string Primary = "#4F46E5";
@@ -714,9 +714,36 @@ public static class UiLayout
     public const string SidebarMuted = "#55637A";
     public const string InputBorder = "#C3CCDE";
     /// <summary>Selected nav / user chat bubble ki naram indigo satah.</summary>
-    public const string SoftSurface = "#E8EBFA";
+    public const string SoftSurface = "#E0E7FF";
     /// <summary>Icon tile ki halki indigo satah.</summary>
-    public const string AccentBg = "#E6E8FD";
+    public const string AccentBg = "#E0E7FF";
+    // v0.12.0 colourful design system: har section ka apna rang,
+    // Light + Dark dono palette ek jagah. Dark Windows ki
+    // AppsUseLightTheme setting se chalta hai (Theme.Dark).
+    public const string GradientFrom = "#6366F1";
+    public const string GradientTo = "#A855F7";
+    public const string DarkSidebarTop = "#1E1B4B";
+    public const string DarkSidebarBottom = "#111827";
+    public const string DarkContentBg = "#0F172A";
+    public const string DarkCardBg = "#1E293B";
+    public const string DarkCardBorder = "#334155";
+    public const string DarkInk = "#F1F5F9";
+    public const string DarkMuted = "#94A3B8";
+    public const string DarkSoftSurface = "#312E81";
+    public const string DarkAccentBg = "#312E81";
+    public const string DarkInputBorder = "#475569";
+    public static readonly (string Id, string Accent)[] SectionAccents =
+    {
+        ("home", "#6366F1"), ("pairing", "#8B5CF6"),
+        ("otp", "#0EA5E9"), ("health", "#10B981"),
+        ("khyal", "#F59E0B"), ("ijazat", "#EC4899"),
+        ("connectors", "#8B5CF6"), ("security", "#EF4444"),
+        ("kaam", "#06B6D4"), ("chats", "#3B82F6"),
+        ("settings", "#64748B"), ("log", "#14B8A6"),
+    };
+    public static string SectionAccent(string id) =>
+        SectionAccents.FirstOrDefault(s => s.Id == id).Accent
+        ?? Primary;
     /// <summary>Vector icon kind per section id (drawn, never font glyphs).</summary>
     public static readonly string[] IconKinds =
         { "home", "pairing", "login", "health", "khyal", "ijazat", "plug", "security", "kaam", "chats",

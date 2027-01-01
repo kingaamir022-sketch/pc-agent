@@ -279,6 +279,17 @@ internal static class Program
         {
             guard.Step("app_initialize");
             ApplicationConfiguration.Initialize();
+            // v0.12.0 Dark mode Windows setting se (AppsUseLightTheme
+            // 0 = dark). Fail ho to Light, app kabhi na ruke.
+            try
+            {
+                using var themeKey = Microsoft.Win32.Registry
+                    .CurrentUser.OpenSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+                Theme.Dark = themeKey?.GetValue(
+                    "AppsUseLightTheme") is int light && light == 0;
+            }
+            catch { Theme.Dark = false; }
 
             // Splash pehle: double-click ke foran baad kuch nazar
             // aaye. Splash fail ho to bhi app khule.

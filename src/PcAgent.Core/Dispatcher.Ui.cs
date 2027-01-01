@@ -16,6 +16,51 @@ namespace PcAgent.Core;
 /// </summary>
 public sealed partial class CommandDispatcher
 {
+    // v0.12.0 screen yaad + digest cache (800ms), action ke
+    // baad cache saaf taake purani halat par action na ho.
+    private readonly DigestCache _digestCache = new();
+    private UiDigest? _lastDigest;
+
+    private async Task<UiDigest> CachedDigestAsync(
+        int max, CancellationToken ct)
+    {
+        if (_digestCache.TryGet(DateTimeOffset.UtcNow,
+                out var cached) &&
+            cached.Elements.Count >= Math.Min(max, 50))
+            return cached;
+        var fresh = await _opt.Os.UiDigestAsync(max, ct)
+            .ConfigureAwait(false);
+        _digestCache.Put(fresh, DateTimeOffset.UtcNow);
+        _lastDigest = fresh;
+        return fresh;
+    }
+
+    /// <summary>agent.plan: hukum samjho, plan banao, action
+    /// nahi. Pehla step saboot wala hota hai.</summary>
+    private object ExecuteAgentPlan(JsonElement p)
+    {
+        var instruction = OptString(p, "instruction") ??
+            OptString(p, "task") ?? OptString(p, "text") ??
+            throw Invalid("agent.plan needs instruction");
+        var plan = TaskPlanner.Plan(instruction);
+        return new
+        {
+            understood = plan.Understood,
+            intent = plan.Intent,
+            blocked = plan.Blocked,
+            blockReason = plan.BlockReason,
+            steps = plan.Steps,
+            stepCount = plan.Steps.Count,
+            planMs = plan.PlanMs,
+            report = AdvanceReport.Build(plan.Understood,
+                plan.Steps.Select(s => s.Label).ToList(),
+                new List<string>(),
+                plan.Steps.Select(s => s.Label).ToList(),
+                plan.BlockReason, plan.PlanMs, 1),
+            roundtrips = 1,
+        };
+    }
+
     private static UiQuery ParseUiQuery(JsonElement p)
     {
         var q = Prop(p, "query") ?? Prop(p, "selector") ?? p;
@@ -37,11 +82,13 @@ public sealed partial class CommandDispatcher
         int max = Math.Clamp(OptInt(p, "maxElements") ?? 200,
             10, 500);
         var sw = Stopwatch.StartNew();
-        var digest = await _opt.Os.UiDigestAsync(max, ct)
+        var digest = await CachedDigestAsync(max, ct)
             .ConfigureAwait(false);
         return new
         {
             windowTitle = digest.WindowTitle,
+            fingerprint = ScreenMemory.Fingerprint(digest),
+            cacheHits = _digestCache.Hits,
             processName = digest.ProcessName,
             display = digest.Display,
             elements = digest.Elements,
@@ -61,7 +108,7 @@ public sealed partial class CommandDispatcher
             throw Invalid("ui.find needs name/nameContains/" +
                 "automationId/controlType");
         var sw = Stopwatch.StartNew();
-        var digest = await _opt.Os.UiDigestAsync(500, ct)
+        var digest = await CachedDigestAsync(500, ct)
             .ConfigureAwait(false);
         var matches = UiMatching.Find(digest.Elements, query);
         return new
@@ -105,9 +152,24 @@ public sealed partial class CommandDispatcher
             Button: OptString(p, "button") ?? "left",
             Count: Math.Clamp(OptInt(p, "count") ?? 1, 1, 2),
             ScrollDeltaY: OptInt(p, "scrollDeltaY") ?? 0);
+        // Ghalat window guard: expectWindow/process diya ho to
+        // pehle saboot, match na ho to action hi nahi.
+        var expectWindow = OptString(p, "expectWindow");
+        var expectProcess = OptString(p, "expectProcess");
+        if (expectWindow is not null || expectProcess is not null)
+        {
+            var now = await _opt.Os.UiDigestAsync(50, ct)
+                .ConfigureAwait(false);
+            var guard = ScreenMemory.WindowGuard(now,
+                expectWindow, expectProcess);
+            if (guard is not null)
+                throw new AgentException(
+                    ErrorCodes.NotFound, guard);
+        }
         var sw = Stopwatch.StartNew();
         var result = await _opt.Os.UiActAsync(request, ct)
             .ConfigureAwait(false);
+        _digestCache.Invalidate();
         if (!result.Ok)
             throw new AgentException(ErrorCodes.NotFound,
                 result.Detail)
@@ -241,6 +303,22 @@ public sealed partial class CommandDispatcher
         var results = new List<object>();
         var batchSw = Stopwatch.StartNew();
         long firstStepMs = -1;
+        // Screen yaad: batch se pehle ki halat, aakhir mein
+        // badli cheez report. Ghalat window ho to shuru hi nahi.
+        UiDigest? beforeDigest = null;
+        try
+        {
+            beforeDigest = await _opt.Os.UiDigestAsync(500, ct)
+                .ConfigureAwait(false);
+            var guard = ScreenMemory.WindowGuard(beforeDigest,
+                OptString(p, "expectWindow"),
+                OptString(p, "expectProcess"));
+            if (guard is not null)
+                throw new AgentException(
+                    ErrorCodes.NotFound, guard);
+        }
+        catch (AgentException) { throw; }
+        catch { /* digest na mile to batch phir bhi chale */ }
 
         async Task<object> Partial(int failedIndex, string code,
             string message)
@@ -271,6 +349,18 @@ public sealed partial class CommandDispatcher
                     error = new { code, message },
                     results,
                     screenshotOnFail = failShot,
+                    report = AdvanceReport.Build(
+                        OptString(p, "task") ?? "ui.batch",
+                        steps.Select((s, ix) =>
+                            OptString(s, "label") ??
+                            $"step {ix + 1}").ToList(),
+                        results.Select((r, ix) =>
+                            $"step {resumeFrom + ix + 1}").ToList(),
+                        steps.Skip(failedIndex).Select((s, ix) =>
+                            OptString(s, "label") ??
+                            $"step {failedIndex + ix + 1}")
+                            .ToList(),
+                        message, batchSw.ElapsedMilliseconds, 1),
                     durationMs = batchSw.ElapsedMilliseconds,
                     firstStepMs,
                     roundtrips = 1,
@@ -360,9 +450,39 @@ public sealed partial class CommandDispatcher
             }
             if (firstStepMs < 0)
                 firstStepMs = batchSw.ElapsedMilliseconds;
+            // Khud sambhalna: element na mile (NotFound = action
+            // chala hi nahi, duplicate khatra nahi) to alternate
+            // naam hadd ke andar try karo.
+            if (failCode == ErrorCodes.NotFound &&
+                stepType is CommandTypes.UiFind or
+                    CommandTypes.UiClick or CommandTypes.UiType or
+                    CommandTypes.UiSelect or CommandTypes.UiToggle)
+            {
+                var origName = OptString(el, "name") ??
+                    OptString(el, "nameContains");
+                if (origName is not null)
+                    foreach (var alt in
+                        Recovery.AlternateNames(origName))
+                    {
+                        try
+                        {
+                            var altEl = WithName(el, alt);
+                            data = await ExecuteUiStepAsync(
+                                cmd, p, altEl, stepType, i,
+                                boundTaskTitle, timeoutMs, ct)
+                                .ConfigureAwait(false);
+                            failCode = null;
+                            failMessage = null;
+                            label += $" (alternate naam: {alt})";
+                            break;
+                        }
+                        catch (AgentException) { /* agla */ }
+                    }
+            }
             if (failCode is not null)
                 return await Partial(i, failCode, failMessage!)
                     .ConfigureAwait(false);
+            _digestCache.Invalidate();
 
             // Verify: step ke baad expectText/expectName screen
             // par hai ya nahi — andha agla step nahi.
@@ -414,6 +534,29 @@ public sealed partial class CommandDispatcher
             }
             catch { }
         }
+        object? screenDiff = null;
+        if (beforeDigest is not null)
+        {
+            try
+            {
+                var after = await _opt.Os.UiDigestAsync(500, ct)
+                    .ConfigureAwait(false);
+                var diff = ScreenMemory.Compare(
+                    beforeDigest, after);
+                screenDiff = new
+                {
+                    windowChanged = diff.WindowChanged,
+                    added = diff.Added,
+                    removed = diff.Removed,
+                    summary = diff.Summary,
+                    fingerprintBefore =
+                        ScreenMemory.Fingerprint(beforeDigest),
+                    fingerprintAfter =
+                        ScreenMemory.Fingerprint(after),
+                };
+            }
+            catch { }
+        }
         return new
         {
             ok = true,
@@ -421,6 +564,16 @@ public sealed partial class CommandDispatcher
             total = steps.Count,
             resumedFrom = resumeFrom,
             results,
+            screenDiff,
+            report = AdvanceReport.Build(
+                OptString(p, "task") ?? "ui.batch",
+                steps.Select((s, ix) => OptString(s, "label") ??
+                    $"step {ix + 1}").ToList(),
+                steps.Skip(resumeFrom).Select((s, ix) =>
+                    OptString(s, "label") ??
+                    $"step {resumeFrom + ix + 1}").ToList(),
+                new List<string>(), null,
+                batchSw.ElapsedMilliseconds, 1),
             durationMs = batchSw.ElapsedMilliseconds,
             firstStepMs,
             roundtrips = 1,
@@ -428,6 +581,19 @@ public sealed partial class CommandDispatcher
                 $"command mein PC par chale, kul " +
                 $"{batchSw.ElapsedMilliseconds}ms, roundtrip 1.",
         };
+    }
+
+    private static JsonElement WithName(JsonElement el,
+        string name)
+    {
+        var dict = new Dictionary<string, JsonElement>();
+        foreach (var prop in el.EnumerateObject())
+            if (prop.Name is not ("name" or "nameContains"))
+                dict[prop.Name] = prop.Value.Clone();
+        dict["nameContains"] = JsonSerializer
+            .SerializeToElement(name, JsonUtil.Options);
+        return JsonSerializer.SerializeToElement(
+            dict, JsonUtil.Options);
     }
 
     private async Task<object?> ExecuteUiStepAsync(

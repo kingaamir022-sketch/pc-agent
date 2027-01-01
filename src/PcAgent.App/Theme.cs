@@ -12,13 +12,26 @@ namespace PcAgent.App;
 internal static class Theme
 {
     public static Color C(string hex) => ColorTranslator.FromHtml(hex);
-    public static readonly Color SidebarTop = C(UiLayout.SidebarTop);
-    public static readonly Color SidebarBottom = C(UiLayout.SidebarBottom);
-    public static readonly Color ContentBg = C(UiLayout.ContentBg);
-    public static readonly Color CardBg = C(UiLayout.CardBg);
-    public static readonly Color CardBorder = C(UiLayout.CardBorder);
-    public static readonly Color Ink = C(UiLayout.Ink);
-    public static readonly Color Muted = C(UiLayout.Muted);
+    /// <summary>v0.12.0 Dark mode: Windows AppsUseLightTheme se
+    /// Program shuru mein set karta hai, phir saari satahen
+    /// isi ek design system se rang leti hain.</summary>
+    public static bool Dark { get; set; }
+    public static Color SidebarTop => C(Dark
+        ? UiLayout.DarkSidebarTop : UiLayout.SidebarTop);
+    public static Color SidebarBottom => C(Dark
+        ? UiLayout.DarkSidebarBottom : UiLayout.SidebarBottom);
+    public static Color ContentBg => C(Dark
+        ? UiLayout.DarkContentBg : UiLayout.ContentBg);
+    public static Color CardBg => C(Dark
+        ? UiLayout.DarkCardBg : UiLayout.CardBg);
+    public static Color CardBorder => C(Dark
+        ? UiLayout.DarkCardBorder : UiLayout.CardBorder);
+    public static Color Ink => C(Dark
+        ? UiLayout.DarkInk : UiLayout.Ink);
+    public static Color Muted => C(Dark
+        ? UiLayout.DarkMuted : UiLayout.Muted);
+    public static Color GradientFrom => C(UiLayout.GradientFrom);
+    public static Color GradientTo => C(UiLayout.GradientTo);
     public static readonly Color Primary = C(UiLayout.Primary);
     public static readonly Color PrimaryDark = C(UiLayout.PrimaryDark);
     public static readonly Color Success = C(UiLayout.Success);
@@ -27,11 +40,11 @@ internal static class Theme
     public static readonly Color WarningInk = C(UiLayout.WarningInk);
     public static readonly Color SuccessBg = Color.FromArgb(220, 252, 231);
     public static readonly Color DangerBg = Color.FromArgb(254, 226, 226);
-    public static readonly Color PrimaryBg = C(UiLayout.AccentBg);
+    public static Color PrimaryBg => C(Dark ? UiLayout.DarkAccentBg : UiLayout.AccentBg);
     public static readonly Color Amber = Color.FromArgb(217, 119, 6);
     public static readonly Color AmberBg = Color.FromArgb(254, 243, 199);
-    public static readonly Color SlateBg = C(UiLayout.SoftSurface);
-    public static readonly Color InputBorder = C(UiLayout.InputBorder);
+    public static Color SlateBg => C(Dark ? UiLayout.DarkSoftSurface : UiLayout.SoftSurface);
+    public static Color InputBorder => C(Dark ? UiLayout.DarkInputBorder : UiLayout.InputBorder);
 
     /// <summary>Font fail ho to default font (v0.5.3): font ki
     /// wajah se window kabhi na ruke.</summary>
@@ -340,7 +353,21 @@ internal sealed class RoundedButton : Button
             border = Theme.CardBorder;
         }
         using var path = Theme.Rounded(rect, Radius);
-        if (fill != Color.Transparent)
+        if (fill != Color.Transparent && Enabled &&
+            Variant is "primary" or "success")
+        {
+            // v0.12.0 colourful: primary indigo->violet,
+            // success green->teal gradient.
+            var (gFrom, gTo) = Variant == "success"
+                ? (Color.FromArgb(16, 185, 129),
+                   Color.FromArgb(13, 148, 136))
+                : (Theme.GradientFrom, Theme.GradientTo);
+            if (_down) (gFrom, gTo) = (gTo, gFrom);
+            using var brush = new LinearGradientBrush(rect,
+                gFrom, gTo, LinearGradientMode.Horizontal);
+            g.FillPath(brush, path);
+        }
+        else if (fill != Color.Transparent)
             using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
         if (border != Color.Transparent)
             using (var pen = new Pen(border, 1.2f)) g.DrawPath(pen, path);
@@ -377,11 +404,13 @@ internal sealed class PageHero : Panel
 {
     private readonly string _icon;
     private readonly string _title, _subtitle;
+    private readonly Color _from, _to;
 
     public PageHero(string icon, Color from, Color to, string title,
         string subtitle)
     {
         _icon = icon;
+        _from = from; _to = to;
         _title = title; _subtitle = subtitle;
         Height = UiLayout.PageHeroHeight;
         Margin = new Padding(0, 0, 0, 16);
@@ -404,25 +433,28 @@ internal sealed class PageHero : Panel
             g.FillPath(sb, sp);
         var rect = new Rectangle(0, 0, Width - 2, Height - 4);
         using var path = Theme.Rounded(rect, UiLayout.CardRadius);
-        using (var brush = new SolidBrush(Theme.CardBg)) g.FillPath(brush, path);
-        using (var pen = new Pen(Theme.CardBorder, 1f)) g.DrawPath(pen, path);
+        // v0.12.0: har page ka apna rang-daar gradient hero
+        // (pehle from/to istemal hi nahi hota tha, sab pheeka tha).
+        using (var brush = new LinearGradientBrush(rect,
+                   _from, _to, LinearGradientMode.Horizontal))
+            g.FillPath(brush, path);
         var scale = DeviceDpi / 96f;
         var tileSize = (int)(UiLayout.PageHeroIconTile * scale);
         var tile = new Rectangle((int)(24 * scale),
             (Height - tileSize) / 2, tileSize, tileSize);
         using (var tp = Theme.Rounded(tile, 16))
-        using (var tb = new SolidBrush(Theme.PrimaryBg))
+        using (var tb = new SolidBrush(Color.FromArgb(64, 255, 255, 255)))
             g.FillPath(tb, tp);
         Icons.Draw(g, _icon,
             new RectangleF(tile.X + 13 * scale, tile.Y + 13 * scale,
                 30 * scale, 30 * scale),
-            Theme.Primary, 2.1f * scale);
+            Color.White, 2.1f * scale);
         var titleFont = Theme.Font(17f, FontStyle.Bold);
         var subFont = Theme.Font(10.5f);
         TextRenderer.DrawText(g, _title, titleFont,
             new Rectangle((int)(98 * scale), (int)(18 * scale),
                 Width - (int)(130 * scale),
-                UiLayout.MinTextHeightPx(17, scale)), Theme.Ink,
+                UiLayout.MinTextHeightPx(17, scale)), Color.White,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         TextRenderer.DrawText(g, _subtitle, subFont,
@@ -430,7 +462,7 @@ internal sealed class PageHero : Panel
                 (int)(18 * scale) + UiLayout.MinTextHeightPx(17, scale),
                 Width - (int)(130 * scale),
                 UiLayout.MinTextHeightPx(10.5, scale)),
-            Theme.Muted,
+            Color.FromArgb(230, 255, 255, 255),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis);
         base.OnPaint(e);

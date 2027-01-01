@@ -526,6 +526,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         ["ui.batch"] = new { steps = new object[]
             { new { action = "find", name = "Settings" } } },
         ["pc.search"] = new { query = "capcut" },
+        ["agent.plan"] = new { instruction = "Settings kholo" },
         ["clipboard.get"] = null,
         ["clipboard.set"] = new { text = "copied" },
         ["app.open"] = new { target = "notepad" },
@@ -662,7 +663,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         }
         Assert(result.Ok, type + ": " + JsonSerializer.Serialize(result, JsonUtil.Options));
         // These are served from Core state, not the OS layer.
-        if (type is not ("status.ping" or "security.events" or "security.ipLookup"
+        if (type is not ("status.ping" or "agent.plan" or "security.events" or "security.ipLookup"
                 or "security.evidenceExport") &&
             !type.StartsWith("task.") && !type.StartsWith("workspace.") &&
             !type.StartsWith("connector.") && !type.StartsWith("pipeline.") &&
@@ -3086,8 +3087,8 @@ Test("design v0.6.9: Muse-jaisa halka design pin", () =>
 {
     // Halki cream satah, halka sidebar, gol konay, garam ink,
     // terracotta accent — previews docs/mockups/design-v069/.
-    AssertEq("#F6F8FC", UiLayout.ContentBg);
-    AssertEq("#EEF1F8", UiLayout.SidebarTop);
+    AssertEq("#EEF2FF", UiLayout.ContentBg);
+    AssertEq("#E0E7FF", UiLayout.SidebarTop);
     AssertEq("#FFFFFF", UiLayout.CardBg);
     AssertEq("#16213A", UiLayout.Ink);
     AssertEq("#4F46E5", UiLayout.Primary);
@@ -3100,8 +3101,8 @@ Test("design v0.6.9: Muse-jaisa halka design pin", () =>
     // Hero rang-daar gradient nahi: soft tints hi hain.
     foreach (var hero in UiLayout.PageHeroes)
     {
-        Assert(UiLayout.Luminance(hero.From) > 0.75, hero.Id + " hero soft");
-        Assert(UiLayout.Luminance(hero.To) > 0.75, hero.Id + " hero soft 2");
+        Assert(UiLayout.Luminance(hero.From) < 0.75, hero.Id + " hero rang-daar, safed text saaf");
+        Assert(UiLayout.Luminance(hero.To) < 0.75, hero.Id + " hero rang-daar 2");
     }
     // 150% scaling par bhi content usable, kuch kata nahi.
     Assert(UiLayout.FitsWithoutCutoff(1920, 1.5), "1920 150% fits");
@@ -6924,7 +6925,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.11.2", File.ReadAllText(Path.Combine(
+    AssertEq("0.12.0", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6955,7 +6956,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.11.2", Read("VERSION").Trim());
+    AssertEq("0.12.0", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -7062,7 +7063,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.11.2", Read("VERSION").Trim());
+    AssertEq("0.12.0", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7168,7 +7169,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.11.2", Read("VERSION").Trim());
+    AssertEq("0.12.0", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7266,7 +7267,7 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.11.2", Read("VERSION").Trim());
+    AssertEq("0.12.0", Read("VERSION").Trim());
     AssertEq(TimeSpan.FromSeconds(90),
         WorkStatusTracker.BetweenCommandsGrace);
 
@@ -7705,10 +7706,93 @@ Test("offline v0.11.1: probe 2s, replacement, abort 6s, log spam band, watchdog"
     Assert(program.Contains("TryClaimAutoRestart") &&
            program.Contains("--restart-after-crash"),
         "crash par khud restart-after-crash, hadd ke saath");
-    AssertEq("0.11.2", File.ReadAllText(
+    AssertEq("0.12.0", File.ReadAllText(
         Path.Combine(root, "VERSION")).Trim());
 });
 
+
+Test("advance v0.12.0: plan Roman Urdu, pehla step saboot, sensitive blocked", () =>
+{
+    var plan = TaskPlanner.Plan("Settings kholo");
+    Assert(!plan.Blocked && plan.Intent == "open", plan.Intent);
+    Assert(plan.Steps[0].Action == "search",
+        "pehla step saboot wala");
+    var click = TaskPlanner.Plan("\"Save\" dabao");
+    Assert(click.Intent == "click" &&
+        click.Steps[0].Action == "digest" &&
+        click.Steps[^1].Action == "click");
+    var search = TaskPlanner.Plan("Drettera dhoondo");
+    Assert(search.Intent == "search" &&
+        search.Steps[0].Target!.Contains("Drettera"));
+    var unknown = TaskPlanner.Plan("kuch ajeeb sa karo");
+    Assert(unknown.Intent == "unknown" &&
+        unknown.Steps.All(s => s.Action is "digest" or "search"),
+        "samajh na aye to andha action nahi");
+    var sensitive = TaskPlanner.Plan("password likho");
+    Assert(sensitive.Blocked && sensitive.Steps.Count == 0);
+});
+
+Test("advance v0.12.0: screen yaad diff, window guard, cache, recovery", () =>
+{
+    UiElementInfo El(string n) => new(n, "", "Button", "",
+        0, 0, 10, 10, true, false, false, false,
+        Array.Empty<string>(), null, 0, 0);
+    var disp = new UiDisplayInfo(1920, 1080, 1.5, 0, 0);
+    var before = new UiDigest("PageCommand", "chrome", disp,
+        new[] { El("Settings"), El("Home") }, false, null);
+    var after = new UiDigest("PageCommand", "chrome", disp,
+        new[] { El("Settings"), El("Updates") }, false, null);
+    var diff = ScreenMemory.Compare(before, after);
+    Assert(!diff.WindowChanged &&
+        diff.Added.Contains("Updates") &&
+        diff.Removed.Contains("Home"), diff.Summary);
+    Assert(ScreenMemory.Fingerprint(before) !=
+        ScreenMemory.Fingerprint(after));
+    Assert(ScreenMemory.WindowGuard(before,
+        "PageCommand", null) is null);
+    Assert(ScreenMemory.WindowGuard(before,
+        "CapCut", null)!.Contains("action nahi kiya"));
+    var cache = new DigestCache();
+    var now = DateTimeOffset.UtcNow;
+    cache.Put(before, now);
+    Assert(cache.TryGet(now.AddMilliseconds(100), out _));
+    Assert(!cache.TryGet(now.AddSeconds(2), out _),
+        "purana digest cache se nahi");
+    cache.Invalidate();
+    Assert(!cache.TryGet(now, out _));
+    Assert(Recovery.AlternateNames("Settings")
+        .Contains("Tazimaat"));
+    Assert(Recovery.Ladder(actionAlreadyRan: true)
+        .SequenceEqual(new[] { "verify", "report" }),
+        "chal chuka action dobara nahi");
+    var report = AdvanceReport.Build("Settings kholo",
+        new[] { "search", "open" }, new[] { "search" },
+        new[] { "open" }, null, 120, 1);
+    Assert(report.Contains("Kya samjha") &&
+        report.Contains("Ho gaya (1)") &&
+        report.Contains("Baqi (1)"));
+});
+
+Test("design v0.12.0: colourful heroes alag rang, dark palette contrast", () =>
+{
+    var heroes = UiLayout.PageHeroes;
+    Assert(heroes.Select(h => h.From).Distinct().Count() >= 8,
+        "har page ka apna rang, sab ek pheeka nahi");
+    Assert(heroes.All(h => h.From != h.To),
+        "gradient dono kinare alag");
+    Assert(UiLayout.Luminance(UiLayout.DarkContentBg) < 0.2 &&
+        UiLayout.Luminance(UiLayout.DarkInk) > 0.8,
+        "dark mein text saaf");
+    Assert(UiLayout.Luminance(UiLayout.ContentBg) > 0.8 &&
+        UiLayout.Luminance(UiLayout.Ink) < 0.2,
+        "light mein text saaf");
+    Assert(UiLayout.SectionAccents.Length >= 12 &&
+        UiLayout.SectionAccent("health") == "#10B981");
+    // 150% scaling auto-fit hisaab barqarar.
+    Assert(UiLayout.FitsWithoutCutoff(1920, 1.5));
+    var shell = UiLayout.ShellLayoutFor(1920, 1.5);
+    Assert(shell.CenterLogical > 400, "chat jagah kata nahi");
+});
 
 int passed = 0, failed = 0;
 foreach (var (name, run) in tests)

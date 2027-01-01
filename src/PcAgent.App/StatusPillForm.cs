@@ -427,7 +427,26 @@ internal sealed class StatusPillForm : Form
             ? 0
             : _viewWorkButtonRect.Width +
               Px(StatusPillLayout.ViewWorkButtonGapLogical);
+        // v0.12.0 colourful patti: bayein gradient kinara
+        // (indigo->violet), halat wala dot ring ke saath.
+        using (var grad = new System.Drawing.Drawing2D
+                   .LinearGradientBrush(rect,
+                   Theme.GradientFrom, Theme.GradientTo,
+                   System.Drawing.Drawing2D
+                       .LinearGradientMode.Vertical))
+        using (var clip = Theme.Rounded(rect,
+                   Math.Max(10, Height / 2)))
+        {
+            var oldClip = g.Clip;
+            g.SetClip(clip);
+            g.FillRectangle(grad, 0, 0, Px(6), Height);
+            g.Clip = oldClip;
+        }
         var dot = Px(14);
+        using (var ring = new Pen(dotColor, Math.Max(1.5f, Px(2))))
+            g.DrawEllipse(ring, pad - Px(3),
+                (Height - dot) / 2 - Px(3), dot + Px(6),
+                dot + Px(6));
         using (var fill = new SolidBrush(dotColor))
             g.FillEllipse(fill, pad, (Height - dot) / 2,
                 dot, dot);

@@ -198,6 +198,13 @@ usi folder ke andar). Galat channel folder mein save rok hai.
   button bhi hai, aur har action Activity Log mein likha
   jata hai. STOP par kuch band/on nahi hota.
 
+### v0.12.0 — advance operator + colourful design
+- agent.plan: Roman Urdu/English hukum se chhota plan, pehla step saboot wala, sensitive hukum blocked.
+- Screen yaad: fingerprint + badli cheez diff, ghalat window guard, digest cache 800ms.
+- Khud sambhalna: element na mile to alternate naam (Urdu/English) hadd ke andar, duplicate action nahi.
+- Muse jaisi report har batch mein: kya samjha, plan, ho gaya, baqi, wajah, waqt, roundtrip.
+- Colourful design: har page apna gradient hero, primary/success gradient button, patti gradient kinara, Light/Dark Windows setting se.
+
 ### v0.11.2 — offline jad fix release (v0.11.1 wala hi fix, saaf tag se)
 
 - v0.11.1 ka tag purane commit par lag gaya tha jahan ek test
