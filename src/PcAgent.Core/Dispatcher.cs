@@ -269,7 +269,15 @@ public sealed partial class CommandDispatcher
         }
         catch (Exception ex)
         {
-            result = ResultObj.Failure(id, ErrorCodes.Internal, ex.Message);
+            // Asal wajah inner exception mein hoti hai (masalan
+            // UIA type initializer) — sirf upar wala message
+            // dikhane se jad kabhi nazar nahi ati thi.
+            var detail = ex.Message;
+            for (var inner = ex.InnerException; inner is not null;
+                 inner = inner.InnerException)
+                detail += " <- " + inner.GetType().Name + ": " +
+                    inner.Message;
+            result = ResultObj.Failure(id, ErrorCodes.Internal, detail);
         }
         sw.Stop();
         result.DurationMs = sw.ElapsedMilliseconds;
@@ -1393,6 +1401,24 @@ public sealed partial class CommandDispatcher
                 // neeche element confirm karo; expectName diya ho
                 // aur na mile to click hi mat karo (offset par
                 // ghalat cheez dabne se behtar rukna hai).
+                // expectWindow/expectProcess diya ho to pehle
+                // saboot ke samne wahi window hai; Chrome samne
+                // ho aur Settings ka click ho to click hi nahi
+                // hoga (v0.14.2 ghalat click ki jad).
+                var expectWindow = OptString(p, "expectWindow");
+                var expectProcess = OptString(p, "expectProcess");
+                if (expectWindow is not null ||
+                    expectProcess is not null)
+                {
+                    var nowDigest = await os.UiDigestAsync(50, ct)
+                        .ConfigureAwait(false);
+                    var guard = ScreenMemory.WindowGuard(
+                        nowDigest, expectWindow, expectProcess);
+                    if (guard is not null)
+                        throw new AgentException(
+                            ErrorCodes.NotFound, guard +
+                            " Click nahi kiya.");
+                }
                 UiElementInfo? under = null;
                 if (cx is not null && cy is not null)
                 {
@@ -2859,6 +2885,21 @@ public sealed partial class CommandDispatcher
                 return Partial(i, ErrorCodes.InvalidCommand,
                     $"actions[{i}] must be an object");
             var name = OptString(el, "action") ?? OptString(el, "type");
+            // v0.14.2: click ke saath element ka naam/expect diya
+            // ho to woh element-first click hai, coordinate
+            // click nahi. Pehle naam ignore ho kar x/y par andha
+            // click chal jata tha — Chrome samne ho to Settings
+            // ki jagah Chrome mein ghalat cheez dab jati thi.
+            bool namedClick = name is not null &&
+                (name.Trim().Equals("click",
+                     StringComparison.OrdinalIgnoreCase) ||
+                 name.Trim().Equals("mouse.click",
+                     StringComparison.OrdinalIgnoreCase)) &&
+                (OptString(el, "name") is not null ||
+                 OptString(el, "nameContains") is not null ||
+                 OptString(el, "automationId") is not null ||
+                 OptString(el, "expectName") is not null);
+            if (namedClick) name = "clickElement";
             if (name is null ||
                 !GuiActionTypes.TryGetValue(name.Trim(), out var actionType))
                 return Partial(i, ErrorCodes.InvalidCommand,
@@ -2917,6 +2958,11 @@ public sealed partial class CommandDispatcher
                 !merged.ContainsKey("full"))
                 merged["fast"] = JsonDocument.Parse("true")
                     .RootElement.Clone();
+            if (actionType == CommandTypes.UiClick &&
+                !merged.ContainsKey("name") &&
+                !merged.ContainsKey("nameContains") &&
+                merged.TryGetValue("expectName", out var expectEl))
+                merged["nameContains"] = expectEl.Clone();
             var actionParams = JsonSerializer.SerializeToElement(
                 merged, JsonUtil.Options);
             var synthetic = new CommandObj

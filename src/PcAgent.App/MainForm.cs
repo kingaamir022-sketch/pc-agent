@@ -666,12 +666,33 @@ public sealed class MainForm : Form
                     "click par ek-ek karke baneinge.";
             }
             if (policy.CheckUpdate)
+            {
                 _ = DelayedAsync(UiLayout.UpdateCheckDelayMs,
                     () => CheckUpdateAsync(silent: true));
+                // v0.14.2 banner jad: pehle sirf khulne par ek
+                // check tha; app dinon chalti rahe aur naya
+                // version beech mein aye to banner kabhi nahi
+                // ata tha. Har 6 ghante khamosh dobara check.
+                _ = PeriodicUpdateCheckAsync();
+            }
             if (policy.RefreshSecurity)
                 _ = DelayedAsync(UiLayout.SecurityRefreshDelayMs,
                     RefreshSecurityAsync);
         }
+    }
+
+    private async Task PeriodicUpdateCheckAsync()
+    {
+        try
+        {
+            while (!IsDisposed && !Disposing && !_exiting)
+            {
+                await Task.Delay(TimeSpan.FromHours(6));
+                if (IsDisposed || Disposing || _exiting) return;
+                await CheckUpdateAsync(silent: true);
+            }
+        }
+        catch { /* periodic check fail ho to app chalti rahe */ }
     }
 
     /// <summary>Bhaari/network kaam window khulne ke baad:
@@ -7329,6 +7350,8 @@ public sealed class MainForm : Form
                     _updateNowButton.Enabled = !_updateRunning;
                 }
                 _updateBanner.Visible = true;
+                _updateBanner.BringToFront();
+                _updateBanner.Parent?.PerformLayout();
             }
             else
             {
@@ -7347,6 +7370,7 @@ public sealed class MainForm : Form
                         $"Naya version {_lastUpdate.LatestVersion} " +
                         "available hai.";
                     _updateBanner.Visible = true;
+                    _updateBanner.BringToFront();
                 }
                 else if (!silent)
                 {

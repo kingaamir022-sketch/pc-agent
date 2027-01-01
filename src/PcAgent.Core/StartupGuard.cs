@@ -7,7 +7,10 @@ namespace PcAgent.Core;
 public sealed record StartupLaunchDecision(bool SafeMode, string Reason);
 
 /// <summary>Safe mode mein kya band rahega. Sirf Home khulta hai;
-/// bhaari prebuild/care/health/security/update check nahi chalte.</summary>
+/// bhaari prebuild/care/health/security band rehte hain, magar
+/// update check safe mode mein bhi chalta hai (v0.14.2): banner
+/// ka one-tap update hi safe mode se nikalne ka rasta hai, woh
+/// band ho to naya version kabhi nazar hi nahi ata tha.</summary>
 public sealed record StartupSafeModePolicy(
     bool PrebuildPages,
     bool RunCare,
@@ -16,7 +19,7 @@ public sealed record StartupSafeModePolicy(
     bool CheckUpdate)
 {
     public static StartupSafeModePolicy For(bool safeMode) => safeMode
-        ? new(false, false, false, false, false)
+        ? new(false, false, false, false, true)
         : new(true, true, true, true, true);
 }
 

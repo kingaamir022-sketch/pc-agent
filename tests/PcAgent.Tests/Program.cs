@@ -4611,10 +4611,11 @@ Test("startup v0.5.2: TryRun exception app na giraye, policy band", () =>
         "page fail ke baad agli launch safe");
     guard.MarkWindowShown();
     guard.MarkCleanExit();
-    // Safe mode policy: prebuild/care/health/security/update band.
+    // Safe mode policy: prebuild/care/health/security band,
+    // magar update check chalta hai (v0.14.2 banner jad).
     var safe = StartupSafeModePolicy.For(true);
     Assert(!safe.PrebuildPages && !safe.RunCare && !safe.RunHealth &&
-           !safe.RefreshSecurity && !safe.CheckUpdate);
+           !safe.RefreshSecurity && safe.CheckUpdate);
     var normal = StartupSafeModePolicy.For(false);
     Assert(normal.PrebuildPages && normal.RunCare &&
            normal.RunHealth && normal.RefreshSecurity &&
@@ -6930,7 +6931,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.14.1", File.ReadAllText(Path.Combine(
+    AssertEq("0.14.2", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6961,7 +6962,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.14.1", Read("VERSION").Trim());
+    AssertEq("0.14.2", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -7072,7 +7073,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.14.1", Read("VERSION").Trim());
+    AssertEq("0.14.2", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7178,7 +7179,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.14.1", Read("VERSION").Trim());
+    AssertEq("0.14.2", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7276,7 +7277,7 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.14.1", Read("VERSION").Trim());
+    AssertEq("0.14.2", Read("VERSION").Trim());
     AssertEq(TimeSpan.FromSeconds(90),
         WorkStatusTracker.BetweenCommandsGrace);
 
@@ -7719,7 +7720,7 @@ Test("offline v0.11.1: probe 2s, replacement, abort 6s, log spam band, watchdog"
     Assert(program.Contains("TryClaimAutoRestart") &&
            program.Contains("--restart-after-crash"),
         "crash par khud restart-after-crash, hadd ke saath");
-    AssertEq("0.14.1", File.ReadAllText(
+    AssertEq("0.14.2", File.ReadAllText(
         Path.Combine(root, "VERSION")).Trim());
 });
 
@@ -7888,7 +7889,7 @@ Test("gpu v0.13.0: Windows preference + settings pasand save", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.1", Read("VERSION").Trim());
+    AssertEq("0.14.2", Read("VERSION").Trim());
     var main = Read("src", "PcAgent.App", "MainForm.cs");
     Assert(main.Contains("CPU / GPU — speed pasand") &&
         main.Contains("CapCut ko GPU do"),
@@ -7915,7 +7916,7 @@ Test("v0.13.1: GPU naam kata nahi, plan target baghair quotes", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.1", Read("VERSION").Trim());
+    AssertEq("0.14.2", Read("VERSION").Trim());
     var main = Read("src", "PcAgent.App", "MainForm.cs");
     Assert(main.Contains("WrapText = true") &&
         main.Contains("ButtonRow(_gpuModeCpu, _gpuModeAuto)"),
@@ -8233,7 +8234,7 @@ Test("areaC source pin: UIA cache asal, CapCut button GPU check, refresh layout"
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.1", Read("VERSION").Trim(),
+    AssertEq("0.14.2", Read("VERSION").Trim(),
         "version bump nahi");
     var uia = Read("src", "PcAgent.App", "UiAutomationLayer.cs");
     Assert(uia.Contains("GetUpdatedCache(cache)") &&
@@ -8428,7 +8429,7 @@ Test("area B patti: Region dispose, Show se pehle Place", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray())).Replace("\r\n", "\n");
-    AssertEq("0.14.1", Read("VERSION").Trim());
+    AssertEq("0.14.2", Read("VERSION").Trim());
     var pill = Read("src", "PcAgent.App", "StatusPillForm.cs");
     // Purana Region dispose hota hai (GDI leak nahi), paint
     // clip clone bhi.
@@ -8852,7 +8853,7 @@ Test("v0.14.0: STOP patti visible, timer paused, gintee band, saaf halat", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.1", Read("VERSION").Trim());
+    AssertEq("0.14.2", Read("VERSION").Trim());
     var relayClient = Read("src", "PcAgent.App",
         "RelayClient.cs");
     Assert(relayClient.Contains("appVersion = AppVersion.Current") &&
@@ -8970,7 +8971,7 @@ Test("design area E: 150% kata fix, rail label, modal/right fit, normal size", (
              })
         Assert(theme.Contains(needle) || main.Contains(needle),
             "area E theme: " + needle);
-    AssertEq("0.14.1",
+    AssertEq("0.14.2",
         File.ReadAllText(Path.Combine(root, "VERSION")).Trim());
 });
 
@@ -9213,11 +9214,93 @@ Test("area D ui-digest/button source: asal Button UIA naam, patti window merge, 
     var (kept, _) = UiMatching.TrimDigest(many, 50);
     Assert(kept.Any(e => e.Name == "Samne dekho"),
         "trim mein Samne dekho mehfooz");
-    AssertEq("0.14.1", Read("VERSION").Trim());
+    AssertEq("0.14.2", Read("VERSION").Trim());
 });
 
 
 int passed = 0, failed = 0;
+
+TestAsync("v0.14.2: gui-batch naam wala click element-first, Chrome samne Settings ghalat nahi", async () =>
+{
+    var (dispatcher, os, _) = MakeDispatcher();
+    // Naam + coordinate dono: naam jeetay, andha coordinate nahi.
+    var r = await dispatcher.DispatchAsync(CommandObj.Create(
+        "gui.batch", new
+        {
+            task = "Settings kholo",
+            actions = new object[]
+            {
+                new { action = "click", name = "Settings",
+                      x = 5, y = 5 },
+            },
+        }));
+    Assert(r.Ok, r.Error?.Message);
+    Assert(os.Calls.Contains("ui.click") &&
+           !os.Calls.Contains("mouse.click"),
+        string.Join(",", os.Calls));
+    // expectName bhi element-first.
+    var (d2, os2, _) = MakeDispatcher();
+    var r2 = await d2.DispatchAsync(CommandObj.Create(
+        "gui.batch", new
+        {
+            task = "Settings kholo",
+            actions = new object[]
+            {
+                new { action = "click", expectName = "Settings",
+                      x = 5, y = 5 },
+            },
+        }));
+    Assert(r2.Ok, r2.Error?.Message);
+    Assert(os2.Calls.Contains("ui.click") &&
+           !os2.Calls.Contains("mouse.click"),
+        string.Join(",", os2.Calls));
+    // expectWindow match na ho (samne Chrome/PageCommand hai,
+    // Settings window manga) to coordinate click hi nahi.
+    var (d3, os3, _) = MakeDispatcher();
+    var r3 = await d3.DispatchAsync(CommandObj.Create(
+        "gui.batch", new
+        {
+            task = "Settings kholo",
+            actions = new object[]
+            {
+                new { action = "click", x = 100, y = 100,
+                      expectWindow = "PC Agent Settings" },
+            },
+        }));
+    Assert(!r3.Ok, "ghalat window par click rukna chahiye");
+    Assert(!os3.Calls.Contains("mouse.click"),
+        string.Join(",", os3.Calls));
+});
+
+Test("v0.14.2 source pins: UIA self-extract, banner periodic, inner wajah", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    var csproj = File.ReadAllText(Path.Combine(root, "src",
+        "PcAgent.App", "PcAgent.App.csproj"));
+    Assert(csproj.Contains(
+        "<IncludeAllContentForSelfExtract>true" +
+        "</IncludeAllContentForSelfExtract>"),
+        "UIA client providers file disk par milegi");
+    var workflow = File.ReadAllText(Path.Combine(root,
+        ".github", "workflows", "build.yml"));
+    Assert(workflow.Contains(
+        "IncludeAllContentForSelfExtract=true"),
+        "release publish bhi self-extract");
+    var mainForm = File.ReadAllText(Path.Combine(root, "src",
+        "PcAgent.App", "MainForm.cs"));
+    Assert(mainForm.Contains("PeriodicUpdateCheckAsync") &&
+           mainForm.Contains("_updateBanner.BringToFront()"),
+        "banner periodic check + samne");
+    var dispatcher = File.ReadAllText(Path.Combine(root, "src",
+        "PcAgent.Core", "Dispatcher.cs"));
+    Assert(dispatcher.Contains("ex.InnerException"),
+        "asal inner wajah report mein");
+});
+
 foreach (var (name, run) in tests)
 {
     try

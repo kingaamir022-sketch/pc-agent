@@ -18,6 +18,14 @@
          mein tayyar milta hai, pehli dafa JIT ka intezar kam.
          Publish (win-x64 self-contained single-file) par lagu. -->
     <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- v0.14.2 UIA jad fix: System.Windows.Automation ka type
+         initializer UIAutomationClientSideProviders ko assembly
+         file se load karta hai; single-file bundle mein file
+         disk par nahi hoti to ui.digest/ui.click har dafa
+         "type initializer ... threw an exception" deta tha
+         (PC par sabit). Sab content self-extract ho to woh
+         file asal disk par milti hai aur UIA chalta hai. -->
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
   </PropertyGroup>
   <ItemGroup>
     <!-- UseWPF implicit usings badal deta hai; purane walay wapas. -->
