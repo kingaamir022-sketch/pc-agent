@@ -65,6 +65,16 @@ public sealed class DispatcherOptions
     /// yahan kaam/step/gintee deti hai, patti snapshot dikhati
     /// hai. Host app wahi instance patti ko deta hai.</summary>
     public WorkStatusTracker WorkStatus { get; init; } = new();
+    /// <summary>Remote Help host session (consent wala full control).
+    /// Host app live instance deta hai; default null = remote-help
+    /// origin ki har command mana (fail closed).</summary>
+    public RemoteHelpHostManager? RemoteHelp { get; init; }
+    /// <summary>Sensitive/admin kaam par host ki apne laptop par
+    /// ijazat poochne wala UI callback (command, wajah) -> haan/na.
+    /// Null ho ya jawab na aye to mana — controller ka approved
+    /// flag Remote Help mein kafi nahi hai.</summary>
+    public Func<CommandObj, string, Task<bool>>? RemoteHelpApproval
+    { get; init; }
     private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
     public long UptimeSec => (long)(DateTimeOffset.UtcNow - _startedAt).TotalSeconds;
 }
@@ -298,6 +308,20 @@ public sealed partial class CommandDispatcher
                 completed, total, failed));
         }
         FinishWorkStatus(workId, command, type, result, local);
+        // Remote Help: har command host ke remote-help log mein
+        // (naam + nateeja, content kabhi nahi) aur banner ki
+        // aakhri action/activity taaza.
+        if (CommandOrigins.Parse(command?.Origin) ==
+                CommandOrigin.RemoteHelp &&
+            _opt.RemoteHelp is not null)
+        {
+            try
+            {
+                _opt.RemoteHelp.RecordCommand(type, result.Ok,
+                    result.Error?.Code);
+            }
+            catch { /* log ki wajah se jawab na rukay */ }
+        }
         _opt.Log?.Append(id, type, result.Ok, result.Error?.Code,
             result.DurationMs, category,
             CommandOrigins.Name(CommandOrigins.Parse(command?.Origin)),
@@ -628,6 +652,36 @@ public sealed partial class CommandDispatcher
             return ResultObj.Failure(id, ErrorCodes.PolicyRefused, policy.Message!);
         }
 
+        // Remote Help gate: code milna/join hona ijazat NAHI hai.
+        // Command sirf tab chalegi jab host ne consent screen par
+        // ijazat di ho (session Active), command usi session se
+        // bandhi ho (params.helpSessionId), aur kaam hamesha-mana
+        // list mein na ho. Login gate ki jagah yahi consent hai —
+        // lekin STOP, policy aur Ijazat page waisay hi lagu hain.
+        bool isRemoteHelp = origin == CommandOrigin.RemoteHelp;
+        if (isRemoteHelp)
+        {
+            var helpSessionId = OptString(command.Params, "helpSessionId");
+            if (_opt.RemoteHelp is null ||
+                !_opt.RemoteHelp.IsCommandAllowed(helpSessionId))
+            {
+                setCategory("remote_help_not_active");
+                return ResultObj.Failure(id,
+                    ErrorCodes.RemoteHelpNotActive,
+                    "Remote Help session active nahi hai. Host ko pehle " +
+                    "code banana hoga, phir apni screen par ijazat deni " +
+                    "hogi — us ke baghair koi control nahi milta. " +
+                    "(No consented Remote Help session is active.)");
+            }
+            if (RemoteHelpPolicy.IsForbidden(command,
+                    out var forbiddenCategory, out var forbiddenMessage))
+            {
+                setCategory(forbiddenCategory);
+                return ResultObj.Failure(id, ErrorCodes.PolicyRefused,
+                    forbiddenMessage);
+            }
+        }
+
         // Permission center (v0.5.0): har kaam ki category Ijazat page
         // par ON/OFF hai (default sab ON, user ijazat). OFF ho to
         // saaf mana — running task ka scope ya approval isay bypass
@@ -742,6 +796,9 @@ public sealed partial class CommandDispatcher
             type == CommandTypes.HealthStatus ||
             type == CommandTypes.CareStatus ||
             type == CommandTypes.PermissionStatus ||
+            // Remote Help mein login ki jagah host ki consent hai
+            // (upar active session check ho chuka hai).
+            isRemoteHelp ||
             (origin == CommandOrigin.Local &&
              (type.StartsWith("health.", StringComparison.OrdinalIgnoreCase) ||
               type.StartsWith("care.", StringComparison.OrdinalIgnoreCase)));
@@ -854,7 +911,46 @@ public sealed partial class CommandDispatcher
             }
         }
 
-        if (SensitiveGate.IsSensitive(command, out var sensitiveReason))
+        // Remote Help sensitive/admin kaam: host ki apne laptop par
+        // ijazat lazmi hai, controller ka approved flag kafi nahi.
+        // Jawab na aye (60s) ya UI na ho to mana (fail closed).
+        if (isRemoteHelp &&
+            RemoteHelpPolicy.RequiresHostApproval(command,
+                out var hostApprovalReason))
+        {
+            setCategory("remote_help_host_approval:" + hostApprovalReason);
+            bool hostApproved = false;
+            if (_opt.RemoteHelpApproval is not null)
+            {
+                try
+                {
+                    var approvalTask = _opt.RemoteHelpApproval(
+                        command, hostApprovalReason);
+                    var finishedApproval = await Task.WhenAny(
+                        approvalTask,
+                        Task.Delay(RemoteHelpLimits.ApprovalTimeout, ct))
+                        .ConfigureAwait(false);
+                    hostApproved = finishedApproval == approvalTask &&
+                                   await approvalTask.ConfigureAwait(false);
+                }
+                catch { hostApproved = false; }
+            }
+            _opt.RemoteHelp?.Log.Append(
+                _opt.RemoteHelp.Session.SessionId ?? "",
+                hostApproved ? "host_approved" : "host_refused",
+                controllerName: _opt.RemoteHelp.Session.ControllerName,
+                commandType: type, ok: hostApproved,
+                detail: "Sensitive kaam (" + hostApprovalReason +
+                        ") par host ne " +
+                        (hostApproved ? "ijazat di." : "ijazat nahi di."));
+            if (!hostApproved)
+                return ResultObj.Failure(id, ErrorCodes.ApprovalRequired,
+                    "Host ne is sensitive kaam ki ijazat nahi di (" +
+                    hostApprovalReason + "). Kaam nahi hua. Host se " +
+                    "baat karke dobara try karein. (The host did not " +
+                    "approve this sensitive action on their laptop.)");
+        }
+        else if (SensitiveGate.IsSensitive(command, out var sensitiveReason))
         {
             setCategory(sensitiveReason);
             // Sensitive work additionally needs a FRESH login (password
@@ -873,7 +969,7 @@ public sealed partial class CommandDispatcher
                     "Sensitive action requires user approval first.");
         }
 
-        if (!_opt.RateLimiter.TryAcquire(type))
+        if (!_opt.RateLimiter.TryAcquire(type, origin))
             return ResultObj.Failure(id, ErrorCodes.RateLimited,
                 "Bohat zyada commands aa gaye, thodi dair ruk kar try karein. (Rate limit exceeded.)");
 
@@ -989,6 +1085,7 @@ public sealed partial class CommandDispatcher
                     care = Care.Status(),
                     permissions = PermissionCatalog.StatusPayload(
                         _opt.Settings()),
+                    remoteHelp = _opt.RemoteHelp?.Session.Snapshot(),
                     kharcha = "Kharcha: 0",
                     zeroCost = ZeroCostPolicy.StatusPayload(
                         _opt.Connectors.List()),
@@ -996,6 +1093,13 @@ public sealed partial class CommandDispatcher
                     screen = new { width = screen.Width, height = screen.Height },
                 };
             }
+            case CommandTypes.RemoteHelpStatus:
+                return new
+                {
+                    remoteHelp = _opt.RemoteHelp?.Session.Snapshot(),
+                    scope = RemoteHelpPolicy.ConsentScopeLines,
+                    never = RemoteHelpPolicy.ConsentNeverLines,
+                };
             case CommandTypes.HealthStatus:
                 // Fresh sensor read + evaluation (voice may ask status).
                 return await Health.CheckOnceAsync(ct).ConfigureAwait(false);
@@ -1570,9 +1674,16 @@ public sealed partial class CommandDispatcher
             }
             case CommandTypes.AppOpen:
             {
-                var launched = await os.AppOpenAsync(
-                    ReqString(p, "target"), OptString(p, "args"), ct)
-                    .ConfigureAwait(false);
+                // elevated:true = admin haq se kholo; Windows UAC
+                // host apne laptop par dega (sensitive gate pehle
+                // host/chat ijazat check kar chuka hai).
+                var launched = OptBool(p, "elevated") == true
+                    ? await os.AppOpenElevatedAsync(
+                        ReqString(p, "target"), OptString(p, "args"), ct)
+                        .ConfigureAwait(false)
+                    : await os.AppOpenAsync(
+                        ReqString(p, "target"), OptString(p, "args"), ct)
+                        .ConfigureAwait(false);
                 return new { opened = true, launched };
             }
             case CommandTypes.WindowList:
@@ -1602,8 +1713,15 @@ public sealed partial class CommandDispatcher
                     throw Invalid("shell must be powershell|cmd");
                 var script = ReqString(p, "script");
                 if (script.Length > 50000) throw Invalid("script too large");
-                return await os.ShellRunAsync(shell, script, OptString(p, "cwd"),
-                    timeoutMs, ct).ConfigureAwait(false);
+                // elevated:true = admin shell (driver install waghera);
+                // UAC ijazat host khud dega, mana kare to saaf error.
+                return OptBool(p, "elevated") == true
+                    ? await os.ShellRunElevatedAsync(shell, script,
+                        OptString(p, "cwd"), timeoutMs, ct)
+                        .ConfigureAwait(false)
+                    : await os.ShellRunAsync(shell, script,
+                        OptString(p, "cwd"), timeoutMs, ct)
+                        .ConfigureAwait(false);
             }
             case CommandTypes.FileList:
                 return await os.FileListAsync(ReqString(p, "path"), ct).ConfigureAwait(false);
@@ -3031,6 +3149,21 @@ public sealed partial class CommandDispatcher
                     return Partial(i, ErrorCodes.VoiceRefused,
                         OriginGate.VoiceRefusalMessage(voiceCategory));
             }
+            // Remote Help: host beech mein band kar de to baqi
+            // actions nahi chalte (har action se pehle dobara check).
+            if (CommandOrigins.Parse(cmd.Origin) ==
+                    CommandOrigin.RemoteHelp &&
+                (_opt.RemoteHelp is null ||
+                 !_opt.RemoteHelp.Session.CanAcceptCommands))
+                return Partial(i, ErrorCodes.RemoteHelpNotActive,
+                    "Remote Help session band ho gaya hai, baqi " +
+                    "actions nahi chale.");
+            if (CommandOrigins.Parse(cmd.Origin) ==
+                    CommandOrigin.RemoteHelp &&
+                RemoteHelpPolicy.IsForbidden(synthetic,
+                    out var helpCategory, out var helpMessage))
+                return Partial(i, ErrorCodes.PolicyRefused,
+                    helpMessage + " (" + helpCategory + ")");
             if (SensitiveGate.IsSensitive(synthetic, out var sensReason))
                 return Partial(i, ErrorCodes.ApprovalRequired,
                     "Yeh sensitive kaam hai (" + sensReason +

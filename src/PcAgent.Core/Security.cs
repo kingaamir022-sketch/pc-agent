@@ -49,11 +49,46 @@ public sealed class RateLimiter
     public RateLimiter(Func<DateTimeOffset>? clock = null) =>
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
 
-    public bool TryAcquire(string commandType)
+    public bool TryAcquire(string commandType) =>
+        TryAcquire(commandType, CommandOrigin.Chat);
+
+    /// <summary>Remote Help interactive control hai (mouse/screenshot
+    /// bar bar), is liye us ki hadd alag aur bari hai — lekin phir
+    /// bhi hadd hai, flood nahi chalega. Baaki origins ki hadd
+    /// waisi hi rehti hai; dono bucket alag hain taake remote-help
+    /// chat kaam ki hadd na khaye.</summary>
+    private readonly Queue<DateTimeOffset> _helpOverall = new();
+    private readonly Queue<DateTimeOffset> _helpScreenshots = new();
+    private readonly Queue<DateTimeOffset> _helpShell = new();
+    public int RemoteHelpOverallPerMinute { get; init; } = 600;
+    public int RemoteHelpScreenshotsPerMinute { get; init; } = 90;
+    public int RemoteHelpShellPerMinute { get; init; } = 30;
+
+    public bool TryAcquire(string commandType, CommandOrigin origin)
     {
         lock (_lock)
         {
             var now = _clock();
+            if (origin == CommandOrigin.RemoteHelp)
+            {
+                Prune(_helpOverall, now);
+                Prune(_helpScreenshots, now);
+                Prune(_helpShell, now);
+                if (_helpOverall.Count >= RemoteHelpOverallPerMinute)
+                    return false;
+                if (commandType == CommandTypes.Screenshot &&
+                    _helpScreenshots.Count >=
+                        RemoteHelpScreenshotsPerMinute) return false;
+                if (commandType == CommandTypes.ShellRun &&
+                    _helpShell.Count >= RemoteHelpShellPerMinute)
+                    return false;
+                _helpOverall.Enqueue(now);
+                if (commandType == CommandTypes.Screenshot)
+                    _helpScreenshots.Enqueue(now);
+                if (commandType == CommandTypes.ShellRun)
+                    _helpShell.Enqueue(now);
+                return true;
+            }
             Prune(_overall, now); Prune(_screenshots, now); Prune(_shell, now);
             if (_overall.Count >= OverallPerMinute) return false;
             if (commandType == CommandTypes.Screenshot && _screenshots.Count >= ScreenshotsPerMinute) return false;
@@ -323,6 +358,14 @@ public static class SensitiveGate
     public static bool IsSensitive(CommandObj command, out string reason)
     {
         reason = "";
+        // Admin elevation hamesha sensitive hai: chat par fresh
+        // login + approval, voice par mana, Remote Help par host
+        // ki apne laptop par ijazat + Windows UAC host khud dega.
+        if (RemoteHelpPolicy.IsElevated(command))
+        {
+            reason = "admin_elevation";
+            return true;
+        }
         switch (command.Type)
         {
             case CommandTypes.FileDelete: reason = "file.delete"; return true;

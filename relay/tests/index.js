@@ -6,6 +6,7 @@
 import './commands.test.js';
 import './login.test.js';
 import './pairing.test.js';
+import './remote-help.test.js';
 import './security.test.js';
 import './worker.test.js';
 import './zero-cost.test.js';

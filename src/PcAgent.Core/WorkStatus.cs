@@ -897,10 +897,12 @@ public sealed class WorkStatusTracker
             if (session is null) return;
             var now = Now();
             if (total is > 0) session.Total = total;
-            session.Completed = session.Total is not null
-                ? session.Total
-                : ClampCount(completed, session.Total)
-                    ?? session.Completed;
+            // Gintee asal hi rahegi: mukammal signal par
+            // 5/28 ko khud 28/28 bana dena jhoot hai.
+            // Sirf di hui gintee lagegi, warna wahin ki wahin.
+            if (completed is not null)
+                session.Completed = ClampCount(completed,
+                    session.Total);
             EndPause(session, now);
             FreezeActive(session, now);
             CloseStep(session, now, finished: true);
@@ -1136,11 +1138,16 @@ public sealed class WorkStatusTracker
         session.FinalizedFromBetween = true;
         if (session.LastCommandOk)
         {
-            // Gintee wahi jo asal thi (5/28 ko 28/28 jhoot
-            // nahi kahenge); wapas aye to wahin se jaari.
-            session.Paused = false;
-            session.Reason = "";
-            session.CompletedWork = true;
+            // Khamoshi mukammal honay ka saboot NAHI hai:
+            // agli command nahi ayi to patti "Mukammal ho
+            // gaya" jhoot nahi kahegi. Gintee wahi asal,
+            // halat ruka hua wajah ke saath; wahi naam
+            // wapas aye to wahin se jaari.
+            session.Paused = true;
+            session.Reason =
+                "agli command nahi ayi — kaam mukammal " +
+                "confirm nahi hua";
+            session.CompletedWork = false;
         }
         else
         {

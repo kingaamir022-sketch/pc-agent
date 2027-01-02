@@ -89,6 +89,30 @@ nahi.
 - Har kaam ka record app ke **Activity Log** mein rehta hai: kya hua, kab
   hua, kamyab hua ya ruk gaya.
 
+## Remote Help — team member ke laptop ki madad (ijazat se full control)
+
+Team member ke laptop mein masla ho to Aamir apne PC se full control
+karke driver, settings, apps, files aur network theek kar sakta hai —
+**sirf ijazat se**:
+
+- Team member app ke **Remote Help** page se code banata hai aur Aamir
+  ko deta hai (code 10 minute valid, ek dafa ka). Code dena ijazat
+  nahi hai.
+- Aamir code se join kare to team member ki screen par **consent
+  screen** ati hai: kaun hai, kya kar sakega, kya kabhi nahi karega.
+  Woh **"Ijazat do"** dabaye tab hi control milta hai.
+- Session ke doran upar **banner hamesha nazar** ata hai aur
+  **"Band karo"** se kabhi bhi band kar sakte hain. Chhupa control
+  bilkul nahi; har action ka record log mein banta hai.
+- **Password/OTP team member khud likhega**, Aamir kabhi nahi.
+  Payment aur ghalat kaam hamesha mana hai. Admin (UAC) ijazat team
+  member apne laptop par khud dega.
+- Session band honay ke baad koi permanent access nahi rehta;
+  dobara madad ke liye naya code + nayi ijazat lazmi hai.
+
+Tafseel aur sach (asal doosre laptop par proof baqi hai):
+`docs/REMOTE-HELP.md`.
+
 ## Voice aur Chat ke usool (security)
 
 - **Voice (bol kar) command:** sirf aam kaam hoga — app kholna, folder

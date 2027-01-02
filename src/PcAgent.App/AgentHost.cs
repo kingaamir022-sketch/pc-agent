@@ -59,6 +59,14 @@ public sealed class AgentHost : IDisposable
     /// <summary>Muse-like shell (chats/memory/goals/schedules/
     /// proactive/approvals). Brain stays in Muse via relay.</summary>
     public ShellManager Shell { get; }
+    /// <summary>Remote Help host session (team member ki madad):
+    /// code + consent screen + banner + log. Secret sirf memory
+    /// mein; app band = session band.</summary>
+    public RemoteHelpHostManager RemoteHelp { get; }
+    /// <summary>Sensitive/admin kaam par host ijazat prompt (UI
+    /// lagata hai). Na ho to dispatcher mana kar deta hai.</summary>
+    public Func<CommandObj, string, Task<bool>>? RemoteHelpApproval
+    { get; set; }
     private readonly CancellationTokenSource _healthLoopCts = new();
     /// <summary>v0.7.5 live health history (Home strip + graph).</summary>
     public LiveHealthHistory LiveHistory { get; } = new();
@@ -209,8 +217,14 @@ public sealed class AgentHost : IDisposable
                 Path.Combine(DataDir, "shell.bin"),
                 DpapiStore.Protect, DpapiStore.Unprotect),
             DataDir);
+        RemoteHelp = new RemoteHelpHostManager(
+            new RemoteHelpLog(Path.Combine(DataDir, "remote-help.jsonl")));
         var dispatcherOptions = new DispatcherOptions
         {
+            RemoteHelp = RemoteHelp,
+            RemoteHelpApproval = (command, reason) =>
+                RemoteHelpApproval?.Invoke(command, reason) ??
+                Task.FromResult(false),
             Shell = Shell,
             Tasks = Tasks,
             Workspaces = Workspaces,
@@ -272,6 +286,9 @@ public sealed class AgentHost : IDisposable
             // is liye restart/update ke baad bhi STOP hi rahega.
             if (stopped)
             {
+                // STOP = Remote Help bhi foran band (chhupa control
+                // kabhi nahi; dobara madad = naya code + nayi ijazat).
+                RemoteHelp.End("emergency_stop");
                 Tasks.PauseActive("emergency_stop");
                 Login.Logout("STOP dabane par login band kar diya gaya.");
                 LoginStatusText =

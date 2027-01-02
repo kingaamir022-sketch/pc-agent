@@ -1008,6 +1008,22 @@ public sealed partial class CommandDispatcher
                 throw new AgentException(ErrorCodes.VoiceRefused,
                     OriginGate.VoiceRefusalMessage(voiceCategory));
         }
+        // Remote Help: host beech mein band kar de to baqi steps
+        // nahi chalte; hamesha-mana kaam batch mein bhi mana hai.
+        if (CommandOrigins.Parse(synthetic.Origin) ==
+                CommandOrigin.RemoteHelp)
+        {
+            if (_opt.RemoteHelp is null ||
+                !_opt.RemoteHelp.Session.CanAcceptCommands)
+                throw new AgentException(
+                    ErrorCodes.RemoteHelpNotActive,
+                    "Remote Help session band ho gaya hai, baqi " +
+                    "steps nahi chale.");
+            if (RemoteHelpPolicy.IsForbidden(synthetic,
+                    out var helpCategory, out var helpMessage))
+                throw new AgentException(ErrorCodes.PolicyRefused,
+                    helpMessage + " (" + helpCategory + ")");
+        }
         if (SensitiveGate.IsSensitive(synthetic, out var reason))
             throw new AgentException(ErrorCodes.ApprovalRequired,
                 "Yeh sensitive kaam hai (" + reason + "), batch " +

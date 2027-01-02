@@ -673,6 +673,160 @@ public sealed partial class WindowsOsLayer : IOsLayer
         int timeoutMs, CancellationToken ct) =>
         _shell.RunAsync(shell, script, cwd, timeoutMs, ct);
 
+    /// <summary>
+    /// Admin (elevated) shell: Verb=runas se Windows UAC prompt
+    /// host ke laptop par ata hai; host khud "Yes" dabata hai ya
+    /// admin password khud likhta hai. UAC secure desktop controller
+    /// ko nazar nahi ata, woh click bhi nahi kar sakta. Host mana
+    /// kare (1223) to saaf error. Elevated process ka output seedha
+    /// redirect nahi hota, is liye output temp file mein likh kar
+    /// wapas parha jata hai (file baad mein delete).
+    /// </summary>
+    public async Task<ShellResult> ShellRunElevatedAsync(string shell,
+        string script, string? cwd, int timeoutMs, CancellationToken ct)
+    {
+        var stamp = Guid.NewGuid().ToString("N");
+        var outPath = Path.Combine(Path.GetTempPath(),
+            "pcagent-elevated-" + stamp + ".out");
+        var errPath = Path.Combine(Path.GetTempPath(),
+            "pcagent-elevated-" + stamp + ".err");
+        var codePath = Path.Combine(Path.GetTempPath(),
+            "pcagent-elevated-" + stamp + ".code");
+        // Dono shell ek batch file se chalte hain taake stdout/
+        // stderr/exit code temp file mein mehfooz ho jayein
+        // (elevated process ka output seedha redirect nahi hota).
+        var fileName = "cmd.exe";
+        var batchPath = Path.Combine(Path.GetTempPath(),
+            "pcagent-elevated-" + stamp + ".bat");
+        string inner;
+        if (shell == "cmd")
+        {
+            inner = script;
+        }
+        else
+        {
+            var encoded = Convert.ToBase64String(
+                Encoding.Unicode.GetBytes(script));
+            inner = "powershell.exe -NoProfile -ExecutionPolicy " +
+                    "Bypass -EncodedCommand " + encoded;
+        }
+        await File.WriteAllTextAsync(batchPath,
+            "@echo off\r\n" + inner +
+            $"\r\necho %ERRORLEVEL% > \"{codePath}\"\r\n", ct);
+        var arguments =
+            $"/c \"\"{batchPath}\" > \"{outPath}\" 2> \"{errPath}\"\"";
+        try
+        {
+            Process? proc;
+            try
+            {
+                proc = Process.Start(new ProcessStartInfo
+                {
+                    FileName = fileName,
+                    Arguments = arguments,
+                    WorkingDirectory = string.IsNullOrWhiteSpace(cwd)
+                        ? Environment.GetFolderPath(
+                            Environment.SpecialFolder.UserProfile)
+                        : cwd,
+                    UseShellExecute = true,
+                    Verb = "runas",
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                });
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+                when (ex.NativeErrorCode == 1223)
+            {
+                throw new AgentException(ErrorCodes.ApprovalRequired,
+                    "Host ne admin (UAC) ijazat nahi di, is liye admin " +
+                    "command nahi chala. Host se baat karke dobara " +
+                    "try karein.");
+            }
+            if (proc is null)
+                throw new AgentException(ErrorCodes.OsError,
+                    "Admin command shuru nahi hua.");
+            using (proc)
+            {
+                using var timeoutCts =
+                    CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(Math.Max(1000, timeoutMs));
+                try
+                {
+                    await proc.WaitForExitAsync(timeoutCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Elevated process ko yahan se kill karna aksar
+                    // mumkin nahi; jhooti kamyabi nahi dikhayenge.
+                    throw new AgentException(ErrorCodes.Timeout,
+                        "Admin command waqt par khatam nahi hua. Host " +
+                        "ke laptop par woh ab bhi chal raha ho sakta hai.");
+                }
+            }
+            string ReadCapped(string path)
+            {
+                try
+                {
+                    if (!File.Exists(path)) return "";
+                    var text = File.ReadAllText(path);
+                    return text.Length <= 256 * 1024
+                        ? text
+                        : text[..(256 * 1024)];
+                }
+                catch { return ""; }
+            }
+            var stdout = ReadCapped(outPath);
+            var stderr = ReadCapped(errPath);
+            var exitCode = 0;
+            try
+            {
+                if (File.Exists(codePath))
+                    int.TryParse(File.ReadAllText(codePath).Trim(),
+                        out exitCode);
+            }
+            catch { }
+            return new ShellResult(exitCode, stdout, stderr, false);
+        }
+        finally
+        {
+            foreach (var path in new[]
+                     { outPath, errPath, codePath, batchPath })
+            {
+                try { File.Delete(path); } catch { }
+            }
+        }
+    }
+
+    /// <summary>Admin haq se app/installer kholo; UAC host dega.</summary>
+    public Task<string> AppOpenElevatedAsync(string target,
+        string? args, CancellationToken ct)
+    {
+        var resolved = ResolveApp(target) ?? target;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = resolved,
+                Arguments = args ?? "",
+                UseShellExecute = true,
+                Verb = "runas",
+            });
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+            when (ex.NativeErrorCode == 1223)
+        {
+            throw new AgentException(ErrorCodes.ApprovalRequired,
+                "Host ne admin (UAC) ijazat nahi di, is liye '" +
+                target + "' admin haq se nahi khula.");
+        }
+        catch (Exception ex)
+        {
+            throw new AgentException(ErrorCodes.OsError,
+                $"'{target}' ({resolved}) admin haq se open nahi hua: " +
+                ex.Message);
+        }
+        return Task.FromResult(resolved);
+    }
+
     public Task<List<FileEntry>> FileListAsync(string path, CancellationToken ct) =>
         Task.FromResult(FileOps.List(path));
     public Task<FileReadResult> FileReadAsync(string path, int maxBytes, CancellationToken ct) =>

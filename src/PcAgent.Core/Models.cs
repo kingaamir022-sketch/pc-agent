@@ -128,6 +128,10 @@ public static class ErrorCodes
     /// se alag hai — pehle saaf warning, tasdeeq ke baad kaam.</summary>
     public const string ChannelConfirmRequired =
         "channel_confirm_required";
+    /// <summary>Remote Help: ijazat wala active session nahi hai
+    /// (code/join ijazat nahi; consent screen par host ka
+    /// "Ijazat do" lazmi hai).</summary>
+    public const string RemoteHelpNotActive = "remote_help_not_active";
 }
 
 /// <summary>Exception carrying a protocol error code; dispatcher turns it into a result.</summary>
@@ -298,6 +302,9 @@ public static class CommandTypes
     public const string ShellApprovalApprove = "shell.approvalApprove";
     public const string ShellApprovalDeny = "shell.approvalDeny";
     public const string ShellProgress = "shell.progress";
+    /// <summary>Remote Help session ki halat (host/controller dono
+    /// taraf; code sirf host ki WaitingJoin halat mein ata hai).</summary>
+    public const string RemoteHelpStatus = "remoteHelp.status";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>
     {
@@ -335,5 +342,6 @@ public static class CommandTypes
         ShellProactiveStatus, ShellProactiveConfigure,
         ShellApprovalCreate, ShellApprovalList, ShellApprovalApprove,
         ShellApprovalDeny, ShellProgress,
+        RemoteHelpStatus,
     };
 }

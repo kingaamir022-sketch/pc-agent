@@ -147,6 +147,71 @@ export class RelayDO {
       return this.handleDeviceSocket(request, clientKey);
     }
 
+    // Remote Help (team member ki madad): code + host consent wala
+    // session. Yah routes CONTROLLER_TOKEN se nahi chalte — host/
+    // controller ke apne session token (Bearer) se chalte hain, aur
+    // join sirf ek-dafa code se hota hai (rate limit + burn logic
+    // mein hai). Relay envelope nahi khol sakta.
+    if (path === '/help' && method === 'POST') {
+      const body = await this.readJsonBody(request);
+      return jsonResponse(201,
+        this.core.createHelpSession(body, clientKey));
+    }
+    if (path === '/help/join' && method === 'POST') {
+      const body = await this.readJsonBody(request);
+      return jsonResponse(200,
+        this.core.joinHelpSession(body, clientKey));
+    }
+    {
+      const bearer = (request.headers.get('authorization') || '')
+        .replace(/^Bearer\s+/i, '');
+      let hm = /^\/help\/([^/]+)$/.exec(path);
+      if (hm && method === 'GET') {
+        return jsonResponse(200, this.core.getHelpSession(
+          decodeURIComponent(hm[1]), bearer));
+      }
+      hm = /^\/help\/([^/]+)\/payload$/.exec(path);
+      if (hm && method === 'POST') {
+        const body = await this.readJsonBody(request);
+        return jsonResponse(200, this.core.sendHelpPayload(
+          decodeURIComponent(hm[1]), bearer, body.payload));
+      }
+      hm = /^\/help\/([^/]+)\/commands$/.exec(path);
+      if (hm && method === 'POST') {
+        const sessionId = decodeURIComponent(hm[1]);
+        const body = await this.readJsonBody(request);
+        const { commandId, queued } = this.core.postHelpCommand(
+          sessionId, bearer, body.envelope);
+        const configuredWait =
+          Number.parseInt(this.env.COMMAND_WAIT_MS, 10);
+        const waitMs = Math.min(LIMITS.commandWaitMs,
+          Math.max(0, Number.isNaN(configuredWait)
+            ? LIMITS.commandWaitMs : configuredWait));
+        const envelope = await this.core.waitForHelpResult(
+          sessionId, commandId, waitMs);
+        if (envelope) {
+          return jsonResponse(200,
+            { commandId, status: 'done', envelope });
+        }
+        return jsonResponse(202,
+          { commandId, status: 'pending', queued: queued === true });
+      }
+      hm = /^\/help\/([^/]+)\/results\/([^/]+)$/.exec(path);
+      if (hm && method === 'GET') {
+        return jsonResponse(200, this.core.getHelpResult(
+          decodeURIComponent(hm[1]), bearer,
+          decodeURIComponent(hm[2])),
+          {}, request.headers.get('range'));
+      }
+      hm = /^\/help\/([^/]+)\/end$/.exec(path);
+      if (hm && method === 'POST') {
+        const body = await this.readJsonBody(request,
+          { allowEmpty: true });
+        return jsonResponse(200, this.core.endHelpSession(
+          decodeURIComponent(hm[1]), bearer, body.reason));
+      }
+    }
+
     // Everything below is the controller API: Bearer CONTROLLER_TOKEN.
     if (!this.env.CONTROLLER_TOKEN) {
       // Fail closed: a relay deployed without its secret serves nobody.
@@ -264,6 +329,7 @@ export class RelayDO {
     };
 
     let deviceId = null;
+    let helpSessionId = null;
     let authenticated = false;
     const authTimer = setTimeout(() => {
       if (!authenticated) socket.close(4001, 'auth timeout');
@@ -323,13 +389,27 @@ export class RelayDO {
             // change hai — persist karo warna devices list
             // restart par phir purani version dikhayegi.
             if (authed.changed) await this.persist();
+          } else if (msg?.type === 'help_auth') {
+            // Remote Help host socket: session token se, device
+            // pairing se alag. Consent/result/end isi par ate hain.
+            const session = this.core.authHelpHost(msg, socket, clientKey);
+            helpSessionId = session.sessionId;
+            authenticated = true;
+            clearTimeout(authTimer);
+            server.send(JSON.stringify({
+              type: 'help_auth_ok',
+              sessionId: session.sessionId,
+              state: session.state,
+            }));
           } else {
-            throw new RelayError(400, 'auth_required', 'First message must be {type:"auth"} or {type:"claim"}.');
+            throw new RelayError(400, 'auth_required', 'First message must be {type:"auth"}, {type:"claim"} or {type:"help_auth"}.');
           }
           return;
         }
 
-        const outcome = this.core.handleDeviceMessage(deviceId, event.data);
+        const outcome = helpSessionId
+          ? this.core.handleHelpHostMessage(helpSessionId, event.data)
+          : this.core.handleDeviceMessage(deviceId, event.data);
         if (outcome.reply) {
           // pong (rabta zinda hai is ka saboot) aur result_ack
           // (result pohanch gaya, app dobara na bheje).
@@ -359,6 +439,9 @@ export class RelayDO {
     const onGone = () => {
       clearTimeout(authTimer);
       if (deviceId) this.core.detachSocket(deviceId, socket);
+      if (helpSessionId) {
+        this.core.detachHelpSocket(helpSessionId, socket);
+      }
     };
     server.addEventListener('close', onGone);
     server.addEventListener('error', onGone);

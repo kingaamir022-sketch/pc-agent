@@ -188,7 +188,13 @@ public sealed class AgentSettings
     public CustomPermission? MatchCustomPermission(string? text) =>
         CustomPermissions.FirstOrDefault(c =>
             PermissionCatalog.CustomTextMatches(c.Label, text));
-    [JsonPropertyName("relayUrl")] public string RelayUrl { get; set; } = "";
+    /// <summary>Team member ko relay URL likhna na pade:
+    /// app mein pehle se bhara hua asal relay. Settings
+    /// mein badla ja sakta hai, khali ho to yahi wapas.</summary>
+    public const string DefaultRelayUrl =
+        "https://pc-agent-relay.kingaamir022-804.workers.dev";
+    [JsonPropertyName("relayUrl")] public string RelayUrl { get; set; } =
+        DefaultRelayUrl;
     [JsonPropertyName("deviceId")] public string DeviceId { get; set; } = "";
     [JsonPropertyName("deviceName")] public string DeviceName { get; set; } = "";
     [JsonPropertyName("controllerName")] public string ControllerName { get; set; } = "";
@@ -336,6 +342,7 @@ public sealed class AgentSettings
         if (StatusPillY < -1 || StatusPillY > 100000)
             StatusPillY = -1;
         RelayUrl = (RelayUrl ?? "").Trim().TrimEnd('/');
+        if (RelayUrl.Length == 0) RelayUrl = DefaultRelayUrl;
         DeviceName = (DeviceName ?? "").Trim();
         LoginEmail = EmailUtil.Normalize(LoginEmail);
         OtpEmail = EmailUtil.Normalize(OtpEmail);

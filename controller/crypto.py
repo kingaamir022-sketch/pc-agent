@@ -49,6 +49,7 @@ __all__ = [
 ]
 
 PAIRING_AAD = b"pc-agent-pairing-v1"
+REMOTE_HELP_AAD = b"pc-agent-remote-help-v1"
 PAIRING_ITERATIONS = 310000
 HELLO_PREFIX = "pc-agent-hello-v1|"
 ENVELOPE_MAX_BYTES = 12 * 1024 * 1024
@@ -236,6 +237,65 @@ def decrypt_pairing_payload(code: str, payload: dict) -> dict:
     if not isinstance(obj, dict) or "sharedSecret" not in obj:
         raise EnvelopeError("pairing payload missing sharedSecret")
     return obj
+
+
+def make_remote_help_payload(code: str, controller_name: str,
+                             controller_device_name: str, session_id: str,
+                             shared_secret: bytes,
+                             *, salt: bytes | None = None,
+                             nonce: bytes | None = None) -> dict:
+    """Remote Help session secret, code-derived key mein lapeta hua.
+
+    Pairing wala hi tareeqa, alag AAD. Relay sirf opaque payload
+    dekhta hai; asal ijazat host ki consent screen hai, code nahi.
+    """
+    if len(shared_secret) != 32:
+        raise EnvelopeError("sharedSecret must be 32 bytes")
+    salt = os.urandom(16) if salt is None else salt
+    nonce = os.urandom(12) if nonce is None else nonce
+    key = derive_pairing_key(code, salt)
+    plaintext = json.dumps(
+        {"controllerName": controller_name,
+         "controllerDeviceName": controller_device_name,
+         "sessionId": session_id,
+         "sharedSecret": b64e(shared_secret)},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    ciphertext = chacha20_poly1305_encrypt(
+        key, nonce, plaintext, REMOTE_HELP_AAD)
+    return {"salt": b64e(salt), "nonce": b64e(nonce),
+            "ciphertext": b64e(ciphertext)}
+
+
+def decrypt_remote_help_payload(code: str, payload: dict) -> dict:
+    """Inverse of make_remote_help_payload (tests / fake host)."""
+    try:
+        salt = b64d(payload["salt"])
+        nonce = b64d(payload["nonce"])
+        ciphertext = b64d(payload["ciphertext"])
+    except (KeyError, TypeError) as exc:
+        raise EnvelopeError("malformed remote-help payload") from exc
+    key = derive_pairing_key(code, salt)
+    plaintext = chacha20_poly1305_decrypt(
+        key, nonce, ciphertext, REMOTE_HELP_AAD)
+    obj = json.loads(plaintext.decode("utf-8"))
+    if not isinstance(obj, dict) or "sharedSecret" not in obj:
+        raise EnvelopeError("remote-help payload missing sharedSecret")
+    return obj
+
+
+_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def remote_help_fingerprint(shared_secret: bytes, session_id: str) -> str:
+    """Dono taraf dikhne wala tasdeeqi nishan, masalan 'K7QX-3M9P'."""
+    digest = hmac.new(
+        shared_secret,
+        f"pc-agent-remote-help-fingerprint-v1|{session_id}".encode("ascii"),
+        hashlib.sha256).digest()
+    chars = "".join(_CODE_ALPHABET[b % len(_CODE_ALPHABET)]
+                    for b in digest[:8])
+    return f"{chars[:4]}-{chars[4:]}"
 
 
 # ---------------------------------------------------------------------------

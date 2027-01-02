@@ -513,6 +513,7 @@ public static class UiLayout
         ("chats", "chats", "#3B82F6", "#6366F1"),
         ("settings", "settings", "#6366F1", "#A855F7"),
         ("log", "log", "#14B8A6", "#0F766E"),
+        ("remotehelp", "pairing", "#F97316", "#DC2626"),
     };
 
     public static (string Icon, string From, string To) PageHero(string id)
@@ -541,6 +542,7 @@ public static class UiLayout
         ("chats", "Har kaam ki apni chat, goals aur approvals"),
         ("settings", "Connection, email, permission aur startup"),
         ("log", "Har kaam ka record, saade alfaaz mein"),
+        ("remotehelp", "Ijazat se madad — code, consent screen, banner, kabhi bhi band"),
     };
 
     public static string PageSubtitle(string id) =>

@@ -64,6 +64,9 @@ import crypto  # noqa: E402
 import policy  # noqa: E402
 import security_alerts  # noqa: E402
 
+DEFAULT_RELAY_URL = (
+    "https://pc-agent-relay.kingaamir022-804.workers.dev")
+
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_POLICY = 3
@@ -245,8 +248,8 @@ def _content_range_total(headers) -> int | None:
 
 
 def http_json(method: str, url: str, body: dict | None = None, *,
-              use_token: bool = False, timeout: float = 30.0,
-              retries: int = 4):
+              use_token: bool = False, bearer: str | None = None,
+              timeout: float = 30.0, retries: int = 4):
     """Returns (status, parsed_json_or_None).  Raises ControllerError on
     connection failure.  HTTP error statuses are returned, not raised, so
     callers can distinguish e.g. 409 device_offline / 202 pending.
@@ -265,6 +268,9 @@ def http_json(method: str, url: str, body: dict | None = None, *,
         headers["Content-Type"] = "application/json"
     if use_token:
         headers["Authorization"] = "Bearer " + _controller_token()
+    elif bearer:
+        # Remote Help session token (controller token se alag).
+        headers["Authorization"] = "Bearer " + bearer
     resumable = method.upper() == "GET"
     # GET zyada koshishein: har koshish pichli se aage barhti hai.
     attempts = max(1, retries) * (3 if resumable else 1)
@@ -1267,6 +1273,231 @@ def cmd_login_status(args) -> int:
 # CLI wiring
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Remote Help (team member ke laptop ki madad, host ki ijazat se)
+#
+# Host app mein code banata hai aur Aamir ko deta hai. Join karne se
+# control NAHI milta: host ki screen par consent screen ati hai,
+# host "Ijazat do" dabaye tab hi command chalti hai. Session ke
+# doran host ke laptop par banner + "Band karo" hamesha nazar ata
+# hai, har action host ke log mein likha jata hai, password/OTP
+# host khud likhta hai, admin/UAC ijazat host apne laptop par deta
+# hai. Session file chmod 600 hai aur session band honay par
+# secret bekaar ho jata hai (host taraf secret memory se mit jata
+# hai); naya session = naya code + nayi ijazat.
+# ---------------------------------------------------------------------------
+
+REMOTE_HELP_SESSION_PATH = os.path.expanduser(
+    "~/.pc-agent-remote-help.json")
+
+
+def _remote_help_session_path(args) -> str:
+    return getattr(args, "session_file", None) or REMOTE_HELP_SESSION_PATH
+
+
+def _load_remote_help_session(args) -> dict:
+    path = _remote_help_session_path(args)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            session = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        raise ControllerError(
+            "Remote Help session nahi hai. Pehle remote-help-join "
+            "chalayein (host se code le kar).")
+    for key in ("relayUrl", "sessionId", "controllerToken",
+                "hostDeviceId", "sharedSecret"):
+        if not session.get(key):
+            raise ControllerError(
+                "Remote Help session file adhoori hai. Dobara "
+                "remote-help-join karein.")
+    return session
+
+
+def _remote_help_state(session: dict) -> dict:
+    status, body = http_json(
+        "GET", f"{session['relayUrl']}/help/{session['sessionId']}",
+        bearer=session["controllerToken"], timeout=15)
+    if status != 200 or not isinstance(body, dict):
+        raise ControllerError(
+            f"Remote Help halat nahi mili (HTTP {status}): "
+            f"{(body or {}).get('error', body)}")
+    return body
+
+
+def cmd_remote_help_join(args) -> int:
+    relay = _relay_base(None, args.relay)
+    name = (args.name or "Aamir").strip()[:60] or "Aamir"
+    device_name = (args.device_name or "").strip()[:60]
+    status, body = http_json(
+        "POST", f"{relay}/help/join",
+        {"code": args.code, "controllerName": name,
+         "controllerDeviceName": device_name},
+        timeout=20)
+    if status != 200 or not isinstance(body, dict):
+        _print_json({
+            "ok": False,
+            "error": (body or {}).get("error") or
+                     {"code": "help_join_failed",
+                      "message": f"HTTP {status}"},
+            "message": "Join nahi hua. Code host se dobara check "
+                       "karein (code 10 minute valid, ek dafa ka hai).",
+        })
+        return EXIT_USAGE
+    session_id = body["sessionId"]
+    secret = os.urandom(32)
+    payload = crypto.make_remote_help_payload(
+        args.code, name, device_name, session_id, secret)
+    status, payload_body = http_json(
+        "POST", f"{relay}/help/{session_id}/payload",
+        {"payload": payload}, bearer=body["controllerToken"],
+        timeout=20)
+    if status != 200:
+        _print_json({
+            "ok": False,
+            "error": (payload_body or {}).get("error") or
+                     {"code": "help_payload_failed",
+                      "message": f"HTTP {status}"},
+            "message": "Host laptop tak payload nahi gaya. Host ko "
+                       "app khula rakhne ko kahein; naya code le kar "
+                       "dobara join karein.",
+        })
+        return EXIT_USAGE
+    session = {
+        "relayUrl": relay,
+        "sessionId": session_id,
+        "controllerToken": body["controllerToken"],
+        "hostDeviceId": body["hostDeviceId"],
+        "hostName": body.get("hostName") or "",
+        "controllerName": name,
+        "sharedSecret": crypto.b64e(secret),
+        "fingerprint": crypto.remote_help_fingerprint(
+            secret, session_id),
+    }
+    save_config(_remote_help_session_path(args), session)
+    # Host ki ijazat ka intezar: consent screen host ke laptop par
+    # hai, yahan se koi zor nahi chal sakta.
+    deadline = time.monotonic() + max(0, args.wait)
+    state = body.get("state") or "consent_pending"
+    while state == "consent_pending" and time.monotonic() < deadline:
+        time.sleep(1.0)
+        state = _remote_help_state(session).get("state") or state
+    _print_json({
+        "ok": state == "active",
+        "state": state,
+        "sessionId": session_id,
+        "hostName": session["hostName"],
+        "fingerprint": session["fingerprint"],
+        "message": (
+            "Host ne ijazat de di hai. Ab remote-help-send se kaam "
+            "karein; host ke laptop par banner nazar aa raha hoga."
+            if state == "active" else
+            "Host ne abhi ijazat nahi di (halat: " + state + "). "
+            "Host ko apni screen par 'Ijazat do' dabane ko kahein; "
+            "tasdeeqi nishan dono taraf mila lein: " +
+            session["fingerprint"]),
+    })
+    return EXIT_OK if state == "active" else EXIT_USAGE
+
+
+def cmd_remote_help_status(args) -> int:
+    session = _load_remote_help_session(args)
+    state = _remote_help_state(session)
+    _print_json({"ok": True, "fingerprint": session.get("fingerprint"),
+                 **state})
+    return EXIT_OK
+
+
+def cmd_remote_help_end(args) -> int:
+    session = _load_remote_help_session(args)
+    status, body = http_json(
+        "POST",
+        f"{session['relayUrl']}/help/{session['sessionId']}/end",
+        {"reason": args.reason or "controller_end"},
+        bearer=session["controllerToken"], timeout=15)
+    if status != 200:
+        raise ControllerError(
+            f"Session band nahi hua (HTTP {status}): {body}")
+    _print_json({"ok": True, **body,
+                 "message": "Remote Help session band kar diya gaya. "
+                            "Host ke laptop par banner bhi band ho "
+                            "jayega."})
+    return EXIT_OK
+
+
+def cmd_remote_help_send(args) -> int:
+    session = _load_remote_help_session(args)
+    params = _parse_params(args.params)
+    params["helpSessionId"] = session["sessionId"]
+    refused = _policy_gate(args.task, args.type, params,
+                           origin="remote-help")
+    if refused is not None:
+        return refused
+    state = _remote_help_state(session)
+    if state.get("state") != "active":
+        _print_json({
+            "ok": False,
+            "error": {"code": "remote_help_not_active",
+                      "message": "Session active nahi hai (halat: " +
+                                 str(state.get("state")) + ")."},
+            "message": "Host ki ijazat ke baghair command nahi bheja "
+                       "gaya. Host ko consent screen par 'Ijazat do' "
+                       "dabane ko kahein, ya naya code le kar dobara "
+                       "join karein.",
+        })
+        return EXIT_USAGE
+    secret = crypto.b64d(session["sharedSecret"])
+    command_id = str(uuid.uuid4())
+    command = {
+        "id": command_id, "type": args.type, "params": params,
+        # Sensitive/admin par asal ijazat host apne laptop par dega;
+        # yah flag wahan kafi nahi hai.
+        "approved": bool(getattr(args, "approved", False)),
+        "origin": "remote-help",
+        "timeoutMs": int(getattr(args, "timeout", 60) or 60) * 1000,
+    }
+    envelope = crypto.build_envelope(
+        "command", session["hostDeviceId"], secret, command,
+        env_id=command_id, origin="remote-help")
+    relay = session["relayUrl"]
+    session_id = session["sessionId"]
+    status, body = http_json(
+        "POST", f"{relay}/help/{session_id}/commands",
+        {"envelope": envelope}, bearer=session["controllerToken"],
+        timeout=35)
+    result_envelope = None
+    if status == 200 and isinstance(body, dict):
+        result_envelope = body.get("envelope")
+    elif status == 202:
+        deadline = time.monotonic() + max(
+            10, int(getattr(args, "timeout", 60) or 60) + 30)
+        while time.monotonic() < deadline and result_envelope is None:
+            time.sleep(0.5)
+            r_status, r_body = http_json(
+                "GET",
+                f"{relay}/help/{session_id}/results/{command_id}",
+                bearer=session["controllerToken"], timeout=35)
+            if r_status == 200 and isinstance(r_body, dict) \
+                    and r_body.get("status") == "done":
+                result_envelope = r_body.get("envelope")
+            elif r_status == 404:
+                break
+    if result_envelope is None:
+        _print_json({
+            "ok": False,
+            "error": (body or {}).get("error") or
+                     {"code": "help_result_timeout",
+                      "message": f"HTTP {status}"},
+            "message": "Command ka jawab nahi aya. Host ne session "
+                       "band kar diya ho sakta hai ya laptop offline "
+                       "hai; remote-help-status se halat dekhein. "
+                       "Badalne wala kaam andha dobara na bhejein.",
+        })
+        return EXIT_USAGE
+    result = crypto.verify_and_decrypt_envelope(
+        result_envelope, secret, expected_kind="result")
+    return _emit_result(args, result, args.type)
+
+
 def _add_work_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--work-name", default=None,
@@ -2136,6 +2367,52 @@ def build_parser() -> argparse.ArgumentParser:
            lambda p: p.add_argument("--approval-id", required=True))
     _shell("shell-progress", "shell.progress: task/goal progress + reports",
            "shell.progress", lambda a: {})
+
+    # Remote Help: host ke code se join, host ki consent ke baad
+    # full control. Password/OTP host khud likhega, admin/UAC
+    # ijazat host apne laptop par dega.
+    p = sub.add_parser(
+        "remote-help-join",
+        help="host ke code se Remote Help session join karo "
+             "(control host ki ijazat ke baad milega)")
+    p.add_argument("--relay", default=DEFAULT_RELAY_URL,
+                   help="relay base URL (default app wala relay)")
+    p.add_argument("--code", required=True,
+                   help="host ne diya hua code, masalan ABCD-EFGH")
+    p.add_argument("--name", default="Aamir",
+                   help="consent screen par dikhne wala naam")
+    p.add_argument("--device-name", default="",
+                   help="consent screen par dikhne wala apna PC naam")
+    p.add_argument("--wait", type=int, default=180,
+                   help="host ki ijazat ka intezar (seconds)")
+    p.add_argument("--session-file", default=None)
+    p.set_defaults(func=cmd_remote_help_join)
+
+    p = sub.add_parser(
+        "remote-help-send",
+        help="ijazat shuda Remote Help session mein command bhejo")
+    p.add_argument("--type", required=True, help="command type")
+    p.add_argument("--params", default=None, help="params JSON object")
+    p.add_argument("--task", default=None,
+                   help="kaam ki tafseel (policy check ke liye)")
+    p.add_argument("--approved", action="store_true",
+                   help="sensitive kaam: asal ijazat host apne "
+                        "laptop par dega, yah flag wahan kafi nahi")
+    p.add_argument("--timeout", type=int, default=60)
+    p.add_argument("--save-screenshot", default=None)
+    p.add_argument("--session-file", default=None)
+    p.set_defaults(func=cmd_remote_help_send)
+
+    p = sub.add_parser("remote-help-status",
+                       help="Remote Help session ki halat dekho")
+    p.add_argument("--session-file", default=None)
+    p.set_defaults(func=cmd_remote_help_status)
+
+    p = sub.add_parser("remote-help-end",
+                       help="Remote Help session band karo")
+    p.add_argument("--reason", default="controller_end")
+    p.add_argument("--session-file", default=None)
+    p.set_defaults(func=cmd_remote_help_end)
 
     p = sub.add_parser("security-alert",
                        help="format one security event JSON as a Roman Urdu alert")

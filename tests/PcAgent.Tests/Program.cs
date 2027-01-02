@@ -38,7 +38,9 @@ string TempDir(string name)
     ConnectorRegistry? connectors = null, HealthMonitor? health = null,
     ShellManager? shell = null, AgentSettings? settings = null,
     CommentReplyGuard? commentGuard = null,
-    WorkStatusTracker? workStatus = null, EmergencyStopState? stop = null)
+    WorkStatusTracker? workStatus = null, EmergencyStopState? stop = null,
+    RemoteHelpHostManager? remoteHelp = null,
+    Func<CommandObj, string, Task<bool>>? remoteHelpApproval = null)
 {
     var os = new FakeOs();
     stop ??= new EmergencyStopState();
@@ -49,6 +51,8 @@ string TempDir(string name)
     var dispatcher = new CommandDispatcher(new DispatcherOptions
     {
         Os = os,
+        RemoteHelp = remoteHelp,
+        RemoteHelpApproval = remoteHelpApproval,
         Settings = () => settings,
         CommentGuard = commentGuard ?? new CommentReplyGuard(),
         WorkStatus = workStatus ?? new WorkStatusTracker(),
@@ -636,6 +640,7 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
         ["shell.approvalApprove"] = new { approvalId = "missing-approval" },
         ["shell.approvalDeny"] = new { approvalId = "missing-approval" },
         ["shell.progress"] = null,
+        ["remoteHelp.status"] = null,
     };
     AssertEq(CommandTypes.All.Count, cases.Count, "test must cover every command type");
     foreach (var (type, parms) in cases)
@@ -674,7 +679,8 @@ TestAsync("dispatcher: every command type reaches fake OS layer", async () =>
             !type.StartsWith("channel.") &&
             !type.StartsWith("voice.") &&
             !type.StartsWith("health.") && !type.StartsWith("shell.") &&
-            !type.StartsWith("care.") && !type.StartsWith("permission."))
+            !type.StartsWith("care.") && !type.StartsWith("permission.") &&
+            !type.StartsWith("remoteHelp."))
             Assert(os.Calls.Count > 0, type + " did not reach OS layer");
     }
 });
@@ -3549,7 +3555,7 @@ Test("ui: har page ka hero banner (design har page par)", () =>
         Assert(to.Length == 7 && to[0] == '#', sec.Id + " to");
         Assert(from != to, sec.Id + " gradient");
     }
-    AssertEq(11, UiLayout.PageHeroes.Length);
+    AssertEq(12, UiLayout.PageHeroes.Length);
     Assert(UiLayout.PageHeroHeight >= 84, "hero nazar aane wala");
     Assert(UiLayout.CardAccentWidth >= 4, "card accent patti");
 });
@@ -6931,7 +6937,7 @@ TestAsync("status patti v0.10.2: kul timer kabhi na rukay, ruka alag note", asyn
         "src", "PcAgent.App", "MainForm.cs"));
     Assert(main.Contains("EnsureStatusPill") &&
            main.Contains("status_pill"), "patti hamesha shuru");
-    AssertEq("0.14.2", File.ReadAllText(Path.Combine(
+    AssertEq("0.15.0", File.ReadAllText(Path.Combine(
         dir.FullName, "VERSION")).Trim());
 });
 
@@ -6962,7 +6968,7 @@ Test("crash dialog v0.10.3: shared font dispose nahi, kaam beech dialog nahi", (
     Assert(main.Contains("RecoverFromUiException") &&
            main.Contains("recover_status_pill"),
         "patti/floating dobara ban kar recover");
-    AssertEq("0.14.2", Read("VERSION").Trim());
+    AssertEq("0.15.0", Read("VERSION").Trim());
     // Patti sirf kaam ke doran + mukammal report phir chhup.
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
@@ -7073,7 +7079,7 @@ Test("background v0.10.5: Samne dekho/Background toggle sirf kaam doran", () =>
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.14.2", Read("VERSION").Trim());
+    AssertEq("0.15.0", Read("VERSION").Trim());
     var now = new DateTimeOffset(2026, 12, 27, 0, 0, 0,
         TimeSpan.Zero);
     var tracker = new WorkStatusTracker(() => now);
@@ -7179,7 +7185,7 @@ TestAsync("update v0.10.6: khud dobara koshish, Roman Urdu wajah, English error 
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.14.2", Read("VERSION").Trim());
+    AssertEq("0.15.0", Read("VERSION").Trim());
     AssertEq(3, UpdateChecker.MaxAttempts);
 
     const string releaseJson =
@@ -7277,7 +7283,7 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         dir = dir.Parent;
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
-    AssertEq("0.14.2", Read("VERSION").Trim());
+    AssertEq("0.15.0", Read("VERSION").Trim());
     AssertEq(TimeSpan.FromSeconds(90),
         WorkStatusTracker.BetweenCommandsGrace);
 
@@ -7371,11 +7377,14 @@ TestAsync("poora task v0.10.7: commands darmiyan patti timer button lagatar, muk
         "hadd se pehle jaari");
     now = now.AddSeconds(2);
     snap = idle.Snapshot();
-    AssertEq(WorkPillState.Completed, snap.State);
+    // Khamoshi mukammal ka saboot nahi: patti jhoot
+    // "Mukammal ho gaya" nahi kahegi.
+    AssertEq(WorkPillState.Paused, snap.State);
+    Assert(snap.Reason.Contains("confirm nahi"), snap.Reason);
     AssertEq("0:20", snap.ElapsedText);
     Assert(snap.PillVisible &&
            !snap.ViewWorkButtonVisible,
-        "idle mukammal report dikhe");
+        "idle ruka report dikhe");
     now = now.AddSeconds(9);
     Assert(!idle.Snapshot().PillVisible,
         "idle report ke baad chhup");
@@ -7720,7 +7729,7 @@ Test("offline v0.11.1: probe 2s, replacement, abort 6s, log spam band, watchdog"
     Assert(program.Contains("TryClaimAutoRestart") &&
            program.Contains("--restart-after-crash"),
         "crash par khud restart-after-crash, hadd ke saath");
-    AssertEq("0.14.2", File.ReadAllText(
+    AssertEq("0.15.0", File.ReadAllText(
         Path.Combine(root, "VERSION")).Trim());
 });
 
@@ -7889,7 +7898,7 @@ Test("gpu v0.13.0: Windows preference + settings pasand save", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.2", Read("VERSION").Trim());
+    AssertEq("0.15.0", Read("VERSION").Trim());
     var main = Read("src", "PcAgent.App", "MainForm.cs");
     Assert(main.Contains("CPU / GPU — speed pasand") &&
         main.Contains("CapCut ko GPU do"),
@@ -7916,7 +7925,7 @@ Test("v0.13.1: GPU naam kata nahi, plan target baghair quotes", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.2", Read("VERSION").Trim());
+    AssertEq("0.15.0", Read("VERSION").Trim());
     var main = Read("src", "PcAgent.App", "MainForm.cs");
     Assert(main.Contains("WrapText = true") &&
         main.Contains("ButtonRow(_gpuModeCpu, _gpuModeAuto)"),
@@ -8234,7 +8243,7 @@ Test("areaC source pin: UIA cache asal, CapCut button GPU check, refresh layout"
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.2", Read("VERSION").Trim(),
+    AssertEq("0.15.0", Read("VERSION").Trim(),
         "version bump nahi");
     var uia = Read("src", "PcAgent.App", "UiAutomationLayer.cs");
     Assert(uia.Contains("GetUpdatedCache(cache)") &&
@@ -8429,7 +8438,7 @@ Test("area B patti: Region dispose, Show se pehle Place", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray())).Replace("\r\n", "\n");
-    AssertEq("0.14.2", Read("VERSION").Trim());
+    AssertEq("0.15.0", Read("VERSION").Trim());
     var pill = Read("src", "PcAgent.App", "StatusPillForm.cs");
     // Purana Region dispose hota hai (GDI leak nahi), paint
     // clip clone bhi.
@@ -8853,7 +8862,7 @@ Test("v0.14.0: STOP patti visible, timer paused, gintee band, saaf halat", () =>
     string Read(params string[] parts) => File.ReadAllText(
         Path.Combine(new[] { dir!.FullName }
             .Concat(parts).ToArray()));
-    AssertEq("0.14.2", Read("VERSION").Trim());
+    AssertEq("0.15.0", Read("VERSION").Trim());
     var relayClient = Read("src", "PcAgent.App",
         "RelayClient.cs");
     Assert(relayClient.Contains("appVersion = AppVersion.Current") &&
@@ -8971,7 +8980,7 @@ Test("design area E: 150% kata fix, rail label, modal/right fit, normal size", (
              })
         Assert(theme.Contains(needle) || main.Contains(needle),
             "area E theme: " + needle);
-    AssertEq("0.14.2",
+    AssertEq("0.15.0",
         File.ReadAllText(Path.Combine(root, "VERSION")).Trim());
 });
 
@@ -9066,7 +9075,8 @@ Test("area D timer: grace ke baad wahi naam wapas, reset/jump nahi; Samne/Backgr
     // Grace paar: report, patti chhupne wali halat.
     now = now.AddSeconds(120);
     var snap = tracker.Snapshot();
-    AssertEq(WorkPillState.Completed, snap.State);
+    // Khamoshi par mukammal jhoot nahi: ruka + wajah.
+    AssertEq(WorkPillState.Paused, snap.State);
     AssertEq("0:30", snap.ElapsedText);
     AssertEq("5/28", snap.ProgressText);
     // 10 minute baad wahi task wapas: timer wahin se jaari
@@ -9214,7 +9224,7 @@ Test("area D ui-digest/button source: asal Button UIA naam, patti window merge, 
     var (kept, _) = UiMatching.TrimDigest(many, 50);
     Assert(kept.Any(e => e.Name == "Samne dekho"),
         "trim mein Samne dekho mehfooz");
-    AssertEq("0.14.2", Read("VERSION").Trim());
+    AssertEq("0.15.0", Read("VERSION").Trim());
 });
 
 
@@ -9294,6 +9304,498 @@ Test("v0.14.2 source pins: UIA self-extract, banner periodic, inner wajah", () =
         "PcAgent.Core", "Dispatcher.cs"));
     Assert(dispatcher.Contains("ex.InnerException"),
         "asal inner wajah report mein");
+});
+
+// ---------- Remote Help (host ki ijazat wala full control) ----------
+
+(RemoteHelpHostManager Mgr, CommandDispatcher D, FakeOs Os,
+    byte[] Secret, string SessionId, string Code) MakeRemoteHelp(
+    bool grant = true,
+    Func<CommandObj, string, Task<bool>>? approval = null,
+    LoginSessionState? session = null,
+    EmergencyStopState? stop = null,
+    RemoteHelpLog? log = null,
+    Func<DateTimeOffset>? clock = null)
+{
+    var mgr = new RemoteHelpHostManager(log, clock);
+    var (d, os, _) = MakeDispatcher(remoteHelp: mgr,
+        remoteHelpApproval: approval, session: session, stop: stop);
+    var sessionId = Guid.NewGuid().ToString();
+    var code = "ABCD-EFGH";
+    mgr.BeginWaiting(sessionId, code,
+        (clock?.Invoke() ?? DateTimeOffset.UtcNow).AddMinutes(10));
+    var secret = RandomNumberGenerator.GetBytes(32);
+    var wire = RemoteHelpCrypto.EncryptPayload(code,
+        new RemoteHelpPayloadData
+        {
+            ControllerName = "Aamir",
+            ControllerDeviceName = "Aamir-PC",
+            SessionId = sessionId,
+            SharedSecret = Convert.ToBase64String(secret),
+        });
+    Assert(mgr.AcceptPayload(code, wire, d, "host-device-1"),
+        "payload qabool hona chahiye");
+    if (grant) Assert(mgr.GrantConsent(), "consent grant hona chahiye");
+    return (mgr, d, os, secret, sessionId, code);
+}
+
+Test("remote-help: state machine consent se pehle control nahi", () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var session = new RemoteHelpSession(() => now);
+    Assert(!session.CanAcceptCommands);
+    session.BeginWaiting("s1", "ABCD-EFGH", now.AddMinutes(10));
+    AssertEq(RemoteHelpState.WaitingJoin, session.State);
+    Assert(!session.CanAcceptCommands, "code milna ijazat nahi");
+    Assert(!session.GrantConsent(), "join se pehle consent nahi");
+    Assert(session.ControllerJoined("Aamir", "Aamir-PC", "K7QX-3M9P"));
+    AssertEq(RemoteHelpState.ConsentPending, session.State);
+    Assert(!session.CanAcceptCommands, "join hona bhi ijazat nahi");
+    Assert(session.GrantConsent());
+    Assert(session.CanAcceptCommands);
+    Assert(session.Code is null, "consent ke baad code screen se gaya");
+    Assert(session.End("host_stop"));
+    Assert(!session.CanAcceptCommands, "band session dobara nahi");
+    Assert(!session.GrantConsent());
+
+    var rejected = new RemoteHelpSession(() => now);
+    rejected.BeginWaiting("s2", "ABCD-EFGH", now.AddMinutes(10));
+    rejected.ControllerJoined("Aamir", "", "AAAA-BBBB");
+    Assert(rejected.RejectConsent());
+    AssertEq(RemoteHelpState.Rejected, rejected.State);
+    Assert(!rejected.CanAcceptCommands);
+});
+
+Test("remote-help: code/consent/idle/session expiry", () =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var clock = now;
+    var s = new RemoteHelpSession(() => clock);
+    s.BeginWaiting("s1", "ABCD-EFGH", now.AddMinutes(10));
+    clock = now.AddMinutes(11);
+    AssertEq("code_expired", s.CheckExpiry());
+    AssertEq(RemoteHelpState.Expired, s.State);
+
+    clock = now;
+    var s2 = new RemoteHelpSession(() => clock);
+    s2.BeginWaiting("s2", "ABCD-EFGH", now.AddMinutes(10));
+    s2.ControllerJoined("Aamir", "", "AAAA-BBBB");
+    clock = now.AddMinutes(4);
+    AssertEq("consent_expired", s2.CheckExpiry());
+
+    clock = now;
+    var s3 = new RemoteHelpSession(() => clock);
+    s3.BeginWaiting("s3", "ABCD-EFGH", now.AddMinutes(10));
+    s3.ControllerJoined("Aamir", "", "AAAA-BBBB");
+    s3.GrantConsent();
+    clock = now.AddMinutes(31);
+    AssertEq("idle_timeout", s3.CheckExpiry());
+    Assert(!s3.CanAcceptCommands);
+
+    clock = now;
+    var s4 = new RemoteHelpSession(() => clock);
+    s4.BeginWaiting("s4", "ABCD-EFGH", now.AddMinutes(10));
+    s4.ControllerJoined("Aamir", "", "AAAA-BBBB");
+    s4.GrantConsent();
+    // Activity hoti rahe to bhi 4 ghante ki sakht hadd hai.
+    for (int i = 0; i < 16; i++)
+    {
+        clock = clock.AddMinutes(15);
+        s4.TouchActivity("mouse.click");
+    }
+    AssertEq("session_timeout", s4.CheckExpiry());
+});
+
+Test("remote-help: payload crypto + fingerprint", () =>
+{
+    var secret = RandomNumberGenerator.GetBytes(32);
+    var wire = RemoteHelpCrypto.EncryptPayload("ABCD-EFGH",
+        new RemoteHelpPayloadData
+        {
+            ControllerName = "Aamir",
+            ControllerDeviceName = "Aamir-PC",
+            SessionId = "session-1",
+            SharedSecret = Convert.ToBase64String(secret),
+        });
+    var data = RemoteHelpCrypto.DecryptPayload("abcdefgh", wire);
+    AssertEq("Aamir", data.ControllerName);
+    AssertEq(Convert.ToBase64String(secret), data.SharedSecret);
+    var wrongCodeFailed = false;
+    try { RemoteHelpCrypto.DecryptPayload("WXYZ-2345", wire); }
+    catch { wrongCodeFailed = true; }
+    Assert(wrongCodeFailed, "ghalat code se payload nahi khulna chahiye");
+    var fp1 = RemoteHelpCrypto.Fingerprint(secret, "session-1");
+    AssertEq(fp1, RemoteHelpCrypto.Fingerprint(secret, "session-1"));
+    Assert(fp1 != RemoteHelpCrypto.Fingerprint(secret, "session-2"),
+        "har session ka nishan alag");
+    AssertEq(9, fp1.Length);
+});
+
+TestAsync("remote-help: ijazat ke baad full control, login ke baghair bhi", async () =>
+{
+    // Host login nahi hai: consent hi ijazat hai.
+    var loggedOut = new LoginSessionState();
+    var (mgr, d, os, _, sessionId, _) = MakeRemoteHelp(
+        grant: false, session: loggedOut);
+    var before = await d.DispatchAsync(CommandObj.Create(
+        "mouse.click",
+        new { x = 10, y = 10, helpSessionId = sessionId },
+        origin: "remote-help"));
+    Assert(!before.Ok, "consent se pehle command mana");
+    AssertEq(ErrorCodes.RemoteHelpNotActive, before.Error!.Code);
+    Assert(!os.Calls.Contains("mouse.click"));
+
+    Assert(mgr.GrantConsent());
+    var click = await d.DispatchAsync(CommandObj.Create(
+        "mouse.click",
+        new { x = 10, y = 10, helpSessionId = sessionId },
+        origin: "remote-help"));
+    Assert(click.Ok, click.Error?.Message);
+    Assert(os.Calls.Contains("mouse.click"));
+    var shot = await d.DispatchAsync(CommandObj.Create(
+        "screen.screenshot", new { helpSessionId = sessionId },
+        origin: "remote-help"));
+    Assert(shot.Ok, shot.Error?.Message);
+    var shell = await d.DispatchAsync(CommandObj.Create(
+        "shell.run",
+        new
+        {
+            shell = "powershell",
+            script = "Get-Service wuauserv",
+            helpSessionId = sessionId,
+        },
+        origin: "remote-help"));
+    Assert(shell.Ok, shell.Error?.Message);
+
+    // Ghalat session id bandhi command mana hai.
+    var wrong = await d.DispatchAsync(CommandObj.Create(
+        "mouse.click",
+        new { x = 1, y = 1, helpSessionId = "doosra-session" },
+        origin: "remote-help"));
+    Assert(!wrong.Ok);
+    AssertEq(ErrorCodes.RemoteHelpNotActive, wrong.Error!.Code);
+
+    // Manager hi na ho to fail closed.
+    var (d2, os2, _) = MakeDispatcher(session: loggedOut);
+    var noMgr = await d2.DispatchAsync(CommandObj.Create(
+        "mouse.click",
+        new { x = 1, y = 1, helpSessionId = sessionId },
+        origin: "remote-help"));
+    Assert(!noMgr.Ok);
+    Assert(!os2.Calls.Contains("mouse.click"));
+
+    // Host band kare to foran control khatam.
+    Assert(mgr.End("host_stop"));
+    var after = await d.DispatchAsync(CommandObj.Create(
+        "mouse.click",
+        new { x = 1, y = 1, helpSessionId = sessionId },
+        origin: "remote-help"));
+    Assert(!after.Ok);
+    AssertEq(ErrorCodes.RemoteHelpNotActive, after.Error!.Code);
+});
+
+TestAsync("remote-help: envelope end-to-end consent ke baad hi", async () =>
+{
+    var (mgr, _, os, secret, sessionId, _) = MakeRemoteHelp(
+        grant: false);
+    string EnvelopeFor(string type)
+    {
+        var command = CommandObj.Create(type,
+            new { helpSessionId = sessionId },
+            origin: "remote-help");
+        return EnvelopeCrypto.Serialize(
+            EnvelopeCrypto.Encrypt("command", command.Id,
+                "host-device-1",
+                System.Text.Json.JsonSerializer.Serialize(
+                    command, JsonUtil.Options),
+                secret, origin: "remote-help"));
+    }
+    var before = await mgr.HandleEnvelopeJsonAsync(
+        EnvelopeFor("screen.screenshot"));
+    Assert(before is null, "consent se pehle envelope reject");
+    Assert(!os.Calls.Contains("screenshot"));
+
+    Assert(mgr.GrantConsent());
+    var resultJson = await mgr.HandleEnvelopeJsonAsync(
+        EnvelopeFor("screen.screenshot"));
+    Assert(resultJson is not null, "ijazat ke baad result ana chahiye");
+    var resultEnv = EnvelopeCrypto.Deserialize(resultJson!);
+    AssertEq("remote-help", resultEnv.Origin);
+    var result = System.Text.Json.JsonSerializer
+        .Deserialize<ResultObj>(
+            EnvelopeCrypto.Decrypt(resultEnv, secret),
+            JsonUtil.Options);
+    Assert(result!.Ok, result.Error?.Message);
+
+    Assert(mgr.End("host_stop"));
+    var after = await mgr.HandleEnvelopeJsonAsync(
+        EnvelopeFor("screen.screenshot"));
+    Assert(after is null, "band honay ke baad envelope reject");
+});
+
+TestAsync("remote-help: hamesha-mana kaam kabhi nahi", async () =>
+{
+    var (_, d, os, _, sessionId, _) = MakeRemoteHelp(
+        approval: (_, _) => Task.FromResult(true));
+    async Task AssertRefused(string type, object p, string why)
+    {
+        var r = await d.DispatchAsync(CommandObj.Create(type, p,
+            approved: true, origin: "remote-help"));
+        Assert(!r.Ok, why + " mana hona chahiye tha: " + type);
+    }
+    await AssertRefused("clipboard.get",
+        new { helpSessionId = sessionId }, "clipboard parhna");
+    await AssertRefused("task.create",
+        new { title = "x", helpSessionId = sessionId },
+        "session se aage ka kaam");
+    await AssertRefused("shell.scheduleCreate",
+        new { title = "x", helpSessionId = sessionId }, "schedule");
+    await AssertRefused("shell.run",
+        new
+        {
+            shell = "powershell",
+            script = "taskkill /im PcAgent.exe /f",
+            helpSessionId = sessionId,
+        }, "control chhupana");
+    await AssertRefused("file.delete",
+        new
+        {
+            path = @"C:\Users\host\AppData\Roaming\PcAgent\remote-help.jsonl",
+            helpSessionId = sessionId,
+        }, "log mitana");
+    await AssertRefused("shell.run",
+        new
+        {
+            shell = "powershell",
+            script = "Set-MpPreference -DisableRealtimeMonitoring $true",
+            helpSessionId = sessionId,
+        }, "Defender band");
+    await AssertRefused("keyboard.type",
+        new
+        {
+            text = "password type karo host ka",
+            helpSessionId = sessionId,
+        }, "password likhna");
+    await AssertRefused("shell.run",
+        new
+        {
+            shell = "powershell",
+            script = "payment karo jazzcash par paisay bhejo",
+            helpSessionId = sessionId,
+        }, "payment");
+    await AssertRefused("permission.set",
+        new { helpSessionId = sessionId }, "ijazat badalna local-only");
+    Assert(!os.Calls.Contains("clipboard.get"));
+});
+
+TestAsync("remote-help: sensitive/admin par host ki ijazat lazmi", async () =>
+{
+    var dir = TempDir("remote-help-delete");
+    var file = Path.Combine(dir, "purani.tmp");
+    File.WriteAllText(file, "x");
+
+    // Host mana kare to controller ka approved=true bhi kafi nahi.
+    var (_, dNo, _, _, sidNo, _) = MakeRemoteHelp(
+        approval: (_, _) => Task.FromResult(false));
+    var refused = await dNo.DispatchAsync(CommandObj.Create(
+        "file.delete",
+        new { path = file, helpSessionId = sidNo },
+        approved: true, origin: "remote-help"));
+    Assert(!refused.Ok);
+    AssertEq(ErrorCodes.ApprovalRequired, refused.Error!.Code);
+    Assert(File.Exists(file), "host mana kare to file nahi urni chahiye");
+
+    // Approval UI hi na ho to fail closed.
+    var (_, dNull, _, _, sidNull, _) = MakeRemoteHelp();
+    var noUi = await dNull.DispatchAsync(CommandObj.Create(
+        "file.delete",
+        new { path = file, helpSessionId = sidNull },
+        approved: true, origin: "remote-help"));
+    Assert(!noUi.Ok);
+    Assert(File.Exists(file));
+
+    // Host haan kahe to delete + admin shell dono chalte hain.
+    string? askedReason = null;
+    var (_, dYes, osYes, _, sidYes, _) = MakeRemoteHelp(
+        approval: (_, reason) =>
+        {
+            askedReason = reason;
+            return Task.FromResult(true);
+        });
+    var deleted = await dYes.DispatchAsync(CommandObj.Create(
+        "file.delete",
+        new { path = file, helpSessionId = sidYes },
+        origin: "remote-help"));
+    Assert(deleted.Ok, deleted.Error?.Message);
+    Assert(!File.Exists(file));
+    var elevated = await dYes.DispatchAsync(CommandObj.Create(
+        "shell.run",
+        new
+        {
+            shell = "powershell",
+            script = "pnputil /add-driver driver.inf /install",
+            elevated = true,
+            helpSessionId = sidYes,
+        },
+        origin: "remote-help"));
+    Assert(elevated.Ok, elevated.Error?.Message);
+    AssertEq("admin_elevation", askedReason);
+    Assert(osYes.Calls.Contains("shell.run.elevated"));
+
+    // Chat par bhi admin elevation sensitive hai (fresh+approved).
+    var (dChat, osChat, _) = MakeDispatcher(
+        session: LoggedInSession(fresh: false));
+    var chatElevated = await dChat.DispatchAsync(CommandObj.Create(
+        "shell.run",
+        new
+        {
+            shell = "powershell",
+            script = "Get-Service",
+            elevated = true,
+        },
+        approved: true, origin: "chat"));
+    Assert(!chatElevated.Ok,
+        "chat admin shell fresh login ke baghair mana");
+    Assert(!osChat.Calls.Contains("shell.run.elevated"));
+});
+
+TestAsync("remote-help: STOP aur Ijazat OFF dono rok dete hain", async () =>
+{
+    var stop = new EmergencyStopState();
+    var (_, d, os, _, sessionId, _) = MakeRemoteHelp(stop: stop);
+    stop.Stop();
+    var stopped = await d.DispatchAsync(CommandObj.Create(
+        "mouse.click",
+        new { x = 1, y = 1, helpSessionId = sessionId },
+        origin: "remote-help"));
+    Assert(!stopped.Ok);
+    AssertEq(ErrorCodes.Stopped, stopped.Error!.Code);
+    Assert(!os.Calls.Contains("mouse.click"));
+
+    var settings = new AgentSettings { LoginEmail = "aamir@gmail.com" };
+    settings.Permissions[PermissionCatalog.PcPower] = false;
+    var mgr = new RemoteHelpHostManager();
+    var (d2, _, _) = MakeDispatcher(settings: settings,
+        remoteHelp: mgr,
+        remoteHelpApproval: (_, _) => Task.FromResult(true));
+    var sid = Guid.NewGuid().ToString();
+    mgr.BeginWaiting(sid, "ABCD-EFGH",
+        DateTimeOffset.UtcNow.AddMinutes(10));
+    var secret = RandomNumberGenerator.GetBytes(32);
+    Assert(mgr.AcceptPayload("ABCD-EFGH",
+        RemoteHelpCrypto.EncryptPayload("ABCD-EFGH",
+            new RemoteHelpPayloadData
+            {
+                ControllerName = "Aamir",
+                SessionId = sid,
+                SharedSecret = Convert.ToBase64String(secret),
+            }), d2, "host-device-1"));
+    Assert(mgr.GrantConsent());
+    var power = await d2.DispatchAsync(CommandObj.Create(
+        "power.restart", new { helpSessionId = sid },
+        origin: "remote-help"));
+    Assert(!power.Ok, "Ijazat page OFF ho to restart mana");
+    AssertEq(ErrorCodes.PermissionOff, power.Error!.Code);
+});
+
+TestAsync("remote-help: har action log mein, secret/text kabhi nahi", async () =>
+{
+    var logPath = Path.Combine(TempDir("remote-help-log"),
+        "remote-help.jsonl");
+    var log = new RemoteHelpLog(logPath);
+    var (mgr, d, _, _, sessionId, code) = MakeRemoteHelp(log: log);
+    var typed = await d.DispatchAsync(CommandObj.Create(
+        "keyboard.type",
+        new { text = "driver theek karo", helpSessionId = sessionId },
+        origin: "remote-help"));
+    Assert(typed.Ok, typed.Error?.Message);
+    Assert(mgr.End("host_stop"));
+    var text = File.ReadAllText(logPath);
+    Assert(text.Contains("code_created"), text);
+    Assert(text.Contains("controller_joined"), text);
+    Assert(text.Contains("consent_granted"), text);
+    Assert(text.Contains("keyboard.type"), text);
+    Assert(text.Contains("session_ended"), text);
+    Assert(!text.Contains(code), "code log mein kabhi nahi");
+    Assert(!text.Contains("driver theek karo"),
+        "typed text log mein kabhi nahi");
+});
+
+Test("remote-help: rate limit alag bucket, chat hadd mehfooz", () =>
+{
+    var limiter = new RateLimiter();
+    for (int i = 0; i < 40; i++)
+        Assert(limiter.TryAcquire("screen.screenshot",
+            CommandOrigin.RemoteHelp), "interactive screenshot " + i);
+    for (int i = 0; i < 20; i++)
+        Assert(limiter.TryAcquire("screen.screenshot",
+            CommandOrigin.Chat), "chat screenshot " + i);
+    Assert(!limiter.TryAcquire("screen.screenshot",
+        CommandOrigin.Chat), "chat hadd phir bhi hai");
+});
+
+Test("remote-help source pins: banner, consent, page, relay, version", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    var root = dir!.FullName;
+    string Read(params string[] parts) =>
+        File.ReadAllText(Path.Combine(new[] { root }.Concat(parts)
+            .ToArray()));
+    var forms = Read("src", "PcAgent.App", "RemoteHelpForms.cs");
+    Assert(forms.Contains("Band karo") &&
+           forms.Contains("Ijazat do") &&
+           forms.Contains("control kar raha hai"),
+        "banner + consent screen");
+    var page = Read("src", "PcAgent.App", "MainForm.RemoteHelp.cs");
+    Assert(page.Contains("Madad lo") && page.Contains("Madad karo"),
+        "host + controller page");
+    var mainForm = Read("src", "PcAgent.App", "MainForm.cs");
+    Assert(mainForm.Contains("\"remotehelp\""), "nav mein Remote Help");
+    var relay = Read("relay", "src", "logic.js");
+    Assert(relay.Contains("createHelpSession") &&
+           relay.Contains("help_consent") &&
+           relay.Contains("remote-help"), "relay help session");
+    var worker = Read("relay", "src", "worker.js");
+    Assert(worker.Contains("/help/join") &&
+           worker.Contains("help_auth"), "relay help routes");
+    // Version bump/publish parent karega, yahan nahi.
+    AssertEq("0.15.0", Read("VERSION").Trim());
+});
+
+Test("v0.15.0: patti jhoot nahi, relay URL bhara, UIA win32 fallback", () =>
+{
+    var dir = new DirectoryInfo(AppContext.BaseDirectory);
+    while (dir is not null &&
+           !File.Exists(Path.Combine(dir.FullName, "VERSION")))
+        dir = dir.Parent;
+    string Read(params string[] parts) => File.ReadAllText(
+        Path.Combine(new[] { dir!.FullName }.Concat(parts).ToArray()));
+    AssertEq("0.15.0", Read("VERSION").Trim());
+    // Relay URL app mein bhara: team member likhe nahi.
+    var settings = new AgentSettings();
+    AssertEq(AgentSettings.DefaultRelayUrl, settings.RelayUrl);
+    settings.RelayUrl = "";
+    settings.Normalize();
+    AssertEq(AgentSettings.DefaultRelayUrl, settings.RelayUrl);
+    Assert(Read("controller", "pc_agent.py")
+        .Contains("DEFAULT_RELAY_URL"), "controller relay default");
+    // UIA fail ho to Win32 fallback digest/click.
+    var uia = Read("src", "PcAgent.App", "UiAutomationLayer.cs");
+    Assert(uia.Contains("CollectElementsWin32") &&
+           uia.Contains("PreloadUiaProviders") &&
+           uia.Contains("win32-bm-click"), "UIA fallback pins");
+    // Mukammal signal par gintee khud poori nahi banti.
+    var now = new DateTimeOffset(2027, 1, 1, 0, 0, 0,
+        TimeSpan.Zero);
+    var tracker = new WorkStatusTracker(() => now);
+    var id = tracker.Begin("Kaam", "Step", 5, 28, id: "x1",
+        progressExplicit: true);
+    tracker.Complete(id);
+    var snap = tracker.Snapshot();
+    AssertEq("5/28", snap.ProgressText);
 });
 
 foreach (var (name, run) in tests)
@@ -9400,6 +9902,16 @@ sealed class FakeOs : IOsLayer
     {
         Calls.Add("shell.run");
         return await _shell.RunAsync(shell, script, cwd, timeoutMs, ct);
+    }
+    public Task<ShellResult> ShellRunElevatedAsync(string shell, string script, string? cwd, int timeoutMs, CancellationToken ct)
+    {
+        Calls.Add("shell.run.elevated");
+        return Task.FromResult(new ShellResult(0, "elevated-ok", "", false));
+    }
+    public Task<string> AppOpenElevatedAsync(string target, string? args, CancellationToken ct)
+    {
+        LastAppTarget = target;
+        return Done("app.open.elevated", target);
     }
     public Task<List<FileEntry>> FileListAsync(string path, CancellationToken ct) =>
         Done("file.list", FileOps.List(path));

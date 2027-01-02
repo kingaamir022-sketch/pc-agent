@@ -68,6 +68,19 @@ public interface IOsLayer
     Task<List<ProcessInfo>> ProcessListAsync(CancellationToken ct);
     Task ProcessKillAsync(int pid, CancellationToken ct);
     Task<ShellResult> ShellRunAsync(string shell, string script, string? cwd, int timeoutMs, CancellationToken ct);
+    /// <summary>Admin (elevated) shell: Windows UAC prompt host ke
+    /// laptop par ayega aur host khud ijazat dega — controller UAC
+    /// screen dekh bhi nahi sakta, click to door ki baat. Host mana
+    /// kare to saaf error. Default: is platform par available nahi.</summary>
+    Task<ShellResult> ShellRunElevatedAsync(string shell, string script,
+        string? cwd, int timeoutMs, CancellationToken ct) =>
+        throw new AgentException(ErrorCodes.OsError,
+            "Admin shell is platform par available nahi hai.");
+    /// <summary>Admin haq se app/installer kholo (UAC host dega).</summary>
+    Task<string> AppOpenElevatedAsync(string target, string? args,
+        CancellationToken ct) =>
+        throw new AgentException(ErrorCodes.OsError,
+            "Admin app open is platform par available nahi hai.");
     Task<List<FileEntry>> FileListAsync(string path, CancellationToken ct);
     Task<FileReadResult> FileReadAsync(string path, int maxBytes, CancellationToken ct);
     Task FileWriteAsync(string path, byte[] content, bool overwrite, CancellationToken ct);

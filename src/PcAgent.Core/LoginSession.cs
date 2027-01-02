@@ -19,28 +19,37 @@ namespace PcAgent.Core;
 /// so neither the relay nor the device side can flip chat&lt;-&gt;voice
 /// without breaking authentication.
 /// </summary>
-public enum CommandOrigin { Chat, Voice, Local }
+public enum CommandOrigin { Chat, Voice, Local, RemoteHelp }
 
 public static class CommandOrigins
 {
     public const string Chat = "chat";
     public const string Voice = "voice";
     public const string Local = "local";
+    /// <summary>Remote Help session (host ki consent screen wali
+    /// ijazat ke baad hi; dispatcher session bandha check karta hai).</summary>
+    public const string RemoteHelp = "remote-help";
 
-    /// <summary>Only exact "chat"/"local" are trusted; anything else (incl.
-    /// missing, from an old controller) is treated as voice = most
-    /// restrictive for security/sensitive work.</summary>
+    /// <summary>Only exact "chat"/"local"/"remote-help" are trusted;
+    /// anything else (incl. missing, from an old controller) is
+    /// treated as voice = most restrictive for security/sensitive
+    /// work. Remote-help naam likh dena kafi nahi: dispatcher active
+    /// consent session + helpSessionId bhi check karta hai.</summary>
     public static CommandOrigin Parse(string? origin) =>
         string.Equals(origin, Chat, StringComparison.OrdinalIgnoreCase)
             ? CommandOrigin.Chat
             : string.Equals(origin, Local, StringComparison.OrdinalIgnoreCase)
                 ? CommandOrigin.Local
-                : CommandOrigin.Voice;
+                : string.Equals(origin, RemoteHelp,
+                      StringComparison.OrdinalIgnoreCase)
+                    ? CommandOrigin.RemoteHelp
+                    : CommandOrigin.Voice;
 
     public static string Name(CommandOrigin origin) => origin switch
     {
         CommandOrigin.Chat => Chat,
         CommandOrigin.Local => Local,
+        CommandOrigin.RemoteHelp => RemoteHelp,
         _ => Voice,
     };
 }

@@ -294,6 +294,34 @@ paid connectors need cost approval at the agent, free/local first.
   RFC value; other components should do the same and the spec line should
   be fixed.
 
+### Remote Help (team member ke laptop ki madad)
+
+Host (team member) app ke Remote Help page se code banata hai.
+Join karne se control nahi milta: host ki screen par consent
+screen ati hai, woh "Ijazat do" dabaye tab hi command chalti hai.
+Banner host ki screen par hamesha nazar ata hai, har action host
+ke log mein likha jata hai, password/OTP host khud likhta hai,
+admin/UAC ijazat host apne laptop par deta hai.
+
+```sh
+python3 controller/pc_agent.py remote-help-join \
+  --relay https://<relay>.workers.dev --code ABCD-EFGH --name Aamir
+# tasdeeqi nishan dono taraf mila lein, host ki ijazat ka intezar karein
+python3 controller/pc_agent.py remote-help-send \
+  --type screen.screenshot --task "driver masla dekho" \
+  --save-screenshot /tmp/host-screen.jpg
+python3 controller/pc_agent.py remote-help-send \
+  --type shell.run \
+  --params '{"shell":"powershell","script":"pnputil /scan-devices","elevated":true}' \
+  --task "driver theek karo"
+python3 controller/pc_agent.py remote-help-status
+python3 controller/pc_agent.py remote-help-end
+```
+
+Session file `~/.pc-agent-remote-help.json` chmod 600 hai.
+Sensitive/admin kaam par asal ijazat host apne laptop par dega;
+`--approved` wahan kafi nahi. Tafseel: `../docs/REMOTE-HELP.md`.
+
 ## Tests
 
 ```sh

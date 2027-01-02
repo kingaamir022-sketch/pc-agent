@@ -751,3 +751,63 @@ health boot check ka intezar nahi karte, crash recovery/khyal note
 background mein, doosri dafa double-click par maujooda window
 foran saamne (named event). Har startup step ka waqt
 `%AppData%\PcAgent\startup.log` mein likha jata hai.
+
+## 14. Remote Help — ijazat wala full control (team member ki madad)
+
+Design + sach: `docs/REMOTE-HELP.md`. Short protocol:
+
+- Host (team member) app ke Remote Help page se code banata hai:
+  `POST /help {hostDeviceId, hostName, appVersion}` ->
+  `{sessionId, code, hostToken, codeExpiresAt}`. Code `XXXX-XXXX`,
+  10 minute, single use, 5 ghalat join par burn; relay sirf hash
+  rakhta hai. Host socket wahi `/device/ws`, pehla message
+  `{type:"help_auth", sessionId, hostToken}`.
+- Controller (Aamir) `POST /help/join {code, controllerName,
+  controllerDeviceName}` -> `{sessionId, controllerToken,
+  hostDeviceId, hostName, state:"consent_pending"}`. Join control
+  NAHI hai. Phir `POST /help/:id/payload {payload}` (Bearer
+  controllerToken): session secret code-derived PBKDF2 key mein
+  (pairing wala tareeqa, AAD `pc-agent-remote-help-v1`), payload
+  `{controllerName, controllerDeviceName, sessionId,
+  sharedSecret}`. Relay payload nahi khol sakta; sirf
+  salt/nonce/ciphertext qabool hai.
+- Host payload khol kar **consent screen** dikhata hai (kaun, scope,
+  hamesha-mana, tasdeeqi nishan = HMAC fingerprint, scam warning).
+  Host ka faisla socket par `{type:"help_consent",
+  decision:"allow"|"reject"}`; sirf `consent_pending` se `active`
+  banta hai, consent ka waqt 3 minute. Reject/expire par koi
+  command kabhi nahi chalti.
+- Active session mein controller `POST /help/:id/commands
+  {envelope}` bhejta hai: envelope origin lazmi `remote-help`
+  (MAC/AAD mein bandha), deviceId host ka, command params mein
+  `helpSessionId`. Host dispatcher check karta hai: session
+  Active + wahi sessionId, warna `remote_help_not_active`. Login
+  gate ki jagah consent hai; STOP, PolicyGuard (password/OTP/
+  payment/ghalat kaam), Ijazat page aur local-only gate waisay
+  hi lagu hain. Result `GET /help/:id/results/:commandId` se
+  (ya commands jawab mein hi), host `{type:"help_result",
+  envelope}` bhejta hai.
+- Hamesha-mana Remote Help mein: `clipboard.get`, task/schedule/
+  pipeline/connector-use jaisa session se aage rehne wala kaam,
+  PC Agent band karna, log mitana, Defender/Firewall band karna,
+  scheduled task/Run key persistence. Sensitive/admin kaam
+  (delete/kill/power/destructive shell/installer/`elevated:true`)
+  par host ke laptop par ijazat prompt (60s, jawab na aye to
+  mana); controller ka `approved` kafi nahi. Admin elevation ke
+  baad Windows UAC host khud dega (secure desktop controller ko
+  nazar nahi ata); host mana kare to `approval_required`.
+- Banner host ki screen par hamesha (kaun, waqt, aakhri action,
+  "Band karo"); har action host ke `remote-help.jsonl` mein
+  (naam + nateeja, content kabhi nahi). Band: host
+  `{type:"help_end", reason}` ya controller `POST /help/:id/end`;
+  STOP/app band/idle 30 minute/session 4 ghante par bhi band.
+  Secret sirf host memory mein; relay session memory-only hai
+  (restart = band, persisted state mein kabhi nahi).
+- `remoteHelp.status` command session ki halat + scope deti hai;
+  `status.ping` mein bhi `remoteHelp` snapshot ata hai (code sirf
+  host ki WaitingJoin halat mein). Rate limit remote-help ke liye
+  alag bucket: 600 command/min, 90 screenshot/min, 30 shell/min
+  (host par); relay par 600 command/min per session.
+- Controller CLI: `remote-help-join/send/status/end` (session
+  file chmod 600). App mein host card + controller panel dono
+  Remote Help page par hain.

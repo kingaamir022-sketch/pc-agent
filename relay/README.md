@@ -64,6 +64,28 @@ Errors are `{ "error": { "code": "...", "message": "..." } }`.
 | `GET /devices/:id/login-status` | `{deviceId, online, login:{loggedIn, fresh, maskedEmail, expiresAt}}` — the snapshot the device reported. Read-only; login/logout happen only in the PC app. Expired `expiresAt` reads as logged out. |
 | `POST /devices/:id/otp/*`, `GET/POST /devices/:id/session*` | Removed (old email-OTP): always **410 `otp_removed`** with guidance to log in in the app. |
 
+Remote Help API — team member ki madad, host ki ijazat se full
+control (`../docs/REMOTE-HELP.md`). Yah routes CONTROLLER_TOKEN se
+nahi chalte; host/controller ke apne session token (Bearer) se
+chalte hain. Session memory-only hai (relay restart = band), code
+aur token sirf hash mein rehte hain, envelope opaque hai:
+
+| Route | Behaviour |
+|---|---|
+| `POST /help` `{hostDeviceId, hostName, appVersion}` | 201 `{sessionId, code, hostToken, state:"waiting", codeExpiresAt}`. Code `XXXX-XXXX`, 10-minute, single use. Active session ho to 409. |
+| `POST /help/join` `{code, controllerName, controllerDeviceName}` | 200 `{sessionId, controllerToken, hostDeviceId, hostName, state:"consent_pending"}`. Join control nahi hai; host consent baqi hai. Ghalat code 401, 5 ghalti par code burn, reuse 409. |
+| `POST /help/:id/payload` `{payload}` (controller Bearer) | Encrypted session-secret payload host socket par; sirf salt/nonce/ciphertext. Host offline 409. |
+| `GET /help/:id` (host ya controller Bearer) | Session halat: waiting/consent_pending/active/rejected/ended/expired + wajah. |
+| `POST /help/:id/commands` `{envelope}` (controller Bearer) | Sirf `active` (ijazat shuda) session mein; envelope origin lazmi `remote-help`, deviceId host ka. 25 s wait, warna 202 poll. |
+| `GET /help/:id/results/:commandId` (controller Bearer) | `{status:"pending"\|"done", envelope?}`. |
+| `POST /help/:id/end` `{reason}` (host ya controller Bearer) | Session band; controller band kare to host ko `help_ended` khabar. |
+
+Host socket wahi `GET /device/ws` hai, pehla message
+`{type:"help_auth", sessionId, hostToken}`; phir relay se
+`help_join`/`help_payload`/`help_command`/`help_ended`, host se
+`help_consent` (allow/reject, sirf consent_pending se),
+`help_result`, `help_end`, `ping`.
+
 Device WebSocket — `GET /device/ws` (upgrade). First message within 10 s
 must be one of:
 

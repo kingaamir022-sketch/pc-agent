@@ -66,6 +66,17 @@ export const LIMITS = Object.freeze({
   // ginna jata hai; 30 par flap mein app minute bhar ruk jati thi.
   authAttemptsPerMinute: 180,
   commandsPerMinutePerDevice: 60, // zero-cost: free-tier guardrail
+  // Remote Help (team member ki madad, host ki ijazat se full
+  // control): code ek dafa ka, consent host ki screen par, session
+  // ki sakht hadd. Interactive control hai is liye command hadd
+  // bari hai, lekin phir bhi hadd hai.
+  helpCodeTtlMs: 10 * 60 * 1000,
+  helpConsentTtlMs: 3 * 60 * 1000,
+  helpMaxSessionMs: 4 * 60 * 60 * 1000,
+  helpRecordRetentionMs: 10 * 60 * 1000, // band session ki halat poll ke liye
+  helpCreatePerMinute: 10,
+  helpJoinPerMinute: 10,
+  helpCommandsPerMinute: 600,
 });
 
 export class RelayError extends Error {
@@ -293,8 +304,17 @@ export class RelayCore {
     // freshUntil} — reported
     // by the device only; never a password/OTP (rejected, see below).
 
+    // Remote Help sessions: memory-only by design. Relay restart =
+    // sab help session band (host ko naya code + nayi ijazat deni
+    // hogi) — permanent access kabhi save nahi hota. Code aur
+    // host/controller token sirf hash mein rehte hain.
+    this.helpSessions = {}; // sessionId -> record (hashes only)
+    this.helpPending = {}; // sessionId -> { commandId -> entry }
+    this.helpResults = {}; // sessionId -> { commandId -> entry }
+
     // Live-only state (never serialized).
     this.sockets = new Map(); // deviceId -> socket {send(str), close(code, reason), readyState?}
+    this.helpSockets = new Map(); // sessionId -> host socket
     this.waiters = new Map(); // `${deviceId}\n${commandId}` -> Set<resolve>
   }
 
@@ -1063,6 +1083,529 @@ export class RelayCore {
     };
   }
 
+  // -- Remote Help sessions ------------------------------------------------
+  //
+  // Host (team member) code banata hai, controller (Aamir) code se
+  // join karta hai, lekin control sirf tab milta hai jab host apni
+  // screen par consent de (help_consent allow). Relay command/screen
+  // nahi dekh sakta: envelope opaque hai, origin "remote-help" hai,
+  // aur session secret code-derived key mein lapeta payload se banta
+  // hai jo relay khol hi nahi sakta. Host kabhi bhi band kar sakta
+  // hai (help_end / banner); band session dobara zinda nahi hota.
+
+  #helpRecord(sessionId) {
+    const record = this.helpSessions[sessionId];
+    if (!record) {
+      throw new RelayError(404, 'help_session_not_found',
+        'No such Remote Help session. Host se naya code lein.');
+    }
+    return record;
+  }
+
+  #helpAuth(record, token, role) {
+    const hash = role === 'host' ? record.hostTokenHash
+      : record.controllerTokenHash;
+    if (!hash || typeof token !== 'string' ||
+        !timingSafeEqual(sha256Hex(token), hash)) {
+      throw new RelayError(401, 'help_unauthorized',
+        'Remote Help session token nahi mila. Dobara join karein.');
+    }
+  }
+
+  #helpPublic(record) {
+    return {
+      sessionId: record.sessionId,
+      state: record.state, // waiting|consent_pending|active|rejected|ended|expired
+      hostDeviceId: record.hostDeviceId,
+      hostName: record.hostName,
+      controllerName: record.controllerName,
+      controllerDeviceName: record.controllerDeviceName,
+      hostOnline: this.#helpLiveSocket(record.sessionId) !== null,
+      createdAt: new Date(record.createdAt).toISOString(),
+      codeExpiresAt: new Date(record.codeExpiresAt).toISOString(),
+      consentExpiresAt: record.consentExpiresAt
+        ? new Date(record.consentExpiresAt).toISOString() : null,
+      consentAt: record.consentAt
+        ? new Date(record.consentAt).toISOString() : null,
+      sessionExpiresAt: record.consentAt
+        ? new Date(record.consentAt + this.limits.helpMaxSessionMs)
+            .toISOString()
+        : null,
+      endedAt: record.endedAt
+        ? new Date(record.endedAt).toISOString() : null,
+      endReason: record.endReason || null,
+    };
+  }
+
+  #helpLiveSocket(sessionId) {
+    const socket = this.helpSockets.get(sessionId);
+    if (!socket) return null;
+    if (socket.readyState !== undefined && socket.readyState !== 1) {
+      this.helpSockets.delete(sessionId);
+      return null;
+    }
+    return socket;
+  }
+
+  #helpEnd(record, state, reason) {
+    if (record.state === 'ended' || record.state === 'rejected' ||
+        record.state === 'expired') return false;
+    record.state = state;
+    record.endedAt = this.now();
+    record.endReason = reason;
+    // Rukay hue command jawab ke baghair khatam: controller poll
+    // par session band dekhega, jhooti kamyabi kabhi nahi.
+    const keyPrefix = `help:${record.sessionId}\n`;
+    for (const [key, resolvers] of this.waiters) {
+      if (key.startsWith(keyPrefix)) {
+        for (const resolve of resolvers) resolve(null);
+        this.waiters.delete(key);
+      }
+    }
+    delete this.helpPending[record.sessionId];
+    return true;
+  }
+
+  #helpNotifyHost(record, message) {
+    const socket = this.#helpLiveSocket(record.sessionId);
+    if (!socket) return false;
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      this.helpSockets.delete(record.sessionId);
+      return false;
+    }
+  }
+
+  /** Host code banata hai. Code sirf is jawab mein ek dafa ata hai. */
+  createHelpSession({ hostDeviceId, hostName, appVersion } = {}, rateKey) {
+    if (rateKey) this.#rateCheck(`help-create:${rateKey}`,
+      this.limits.helpCreatePerMinute, 'Remote Help code requests');
+    this.#validateDeviceId(hostDeviceId);
+    this.prune();
+    for (const record of Object.values(this.helpSessions)) {
+      if (record.hostDeviceId !== hostDeviceId) continue;
+      if (record.state === 'active') {
+        throw new RelayError(409, 'help_already_active',
+          'Is laptop par pehle se Remote Help session chal raha hai. ' +
+          'Pehle use band karein.');
+      }
+      if (record.state === 'waiting' ||
+          record.state === 'consent_pending') {
+        this.#helpEnd(record, 'ended', 'replaced_by_new_code');
+        this.#helpNotifyHost(record,
+          { type: 'help_ended', reason: 'replaced_by_new_code' });
+      }
+    }
+    const rawCode = generatePairingCode(this.randomBytes);
+    const sessionId = uuidFromBytes(this.randomBytes(16));
+    const hostToken = bytesToHex(this.randomBytes(32));
+    const t = this.now();
+    const record = {
+      sessionId,
+      codeHash: sha256Hex(rawCode),
+      hostTokenHash: sha256Hex(hostToken),
+      controllerTokenHash: null,
+      hostDeviceId,
+      hostName: cleanShortString(hostName, 100, 'Team member laptop'),
+      appVersion: cleanShortString(appVersion, 50, null),
+      controllerName: null,
+      controllerDeviceName: null,
+      state: 'waiting',
+      attempts: 0,
+      createdAt: t,
+      codeExpiresAt: t + this.limits.helpCodeTtlMs,
+      consentExpiresAt: null,
+      consentAt: null,
+      endedAt: null,
+      endReason: null,
+      payloadDelivered: false,
+    };
+    this.helpSessions[sessionId] = record;
+    return {
+      ...this.#helpPublic(record),
+      code: formatPairingCode(rawCode),
+      hostToken,
+    };
+  }
+
+  /**
+   * Controller code se join karta hai. Join = control NAHI; host ki
+   * consent screen abhi baqi hai. Ghalat code waiting session par
+   * gina jata hai, 5 ghalti par code jal jata hai (pairing jaisa).
+   */
+  joinHelpSession({ code, controllerName, controllerDeviceName } = {},
+      rateKey) {
+    if (rateKey) this.#rateCheck(`help-join:${rateKey}`,
+      this.limits.helpJoinPerMinute, 'Remote Help join attempts');
+    this.prune();
+    const rawCode = normalizePairingCode(code);
+    const codeHash = rawCode ? sha256Hex(rawCode) : null;
+    let matched = null;
+    if (codeHash) {
+      for (const record of Object.values(this.helpSessions)) {
+        if (timingSafeEqual(record.codeHash, codeHash)) {
+          matched = record;
+          break;
+        }
+      }
+    }
+    if (!matched) {
+      for (const record of Object.values(this.helpSessions)) {
+        if (record.state === 'waiting') {
+          record.attempts += 1;
+          if (record.attempts >= this.limits.maxWrongAttempts) {
+            this.#helpEnd(record, 'expired', 'code_burned');
+            this.#helpNotifyHost(record,
+              { type: 'help_ended', reason: 'code_burned' });
+          }
+        }
+      }
+      throw new RelayError(401, 'invalid_code',
+        'Yah Remote Help code sahi nahi hai. Host se code dobara ' +
+        'check karke likhein.');
+    }
+    if (matched.state !== 'waiting') {
+      throw new RelayError(409, 'help_code_already_used',
+        'Yah code pehle istemal ho chuka hai ya session band hai. ' +
+        'Host se naya code lein.');
+    }
+    const controllerToken = bytesToHex(this.randomBytes(32));
+    matched.controllerTokenHash = sha256Hex(controllerToken);
+    matched.controllerName =
+      cleanShortString(controllerName, 60, 'Madad karne wala');
+    matched.controllerDeviceName =
+      cleanShortString(controllerDeviceName, 60, '');
+    matched.state = 'consent_pending';
+    matched.consentExpiresAt = this.now() + this.limits.helpConsentTtlMs;
+    this.#helpNotifyHost(matched, {
+      type: 'help_join',
+      controllerName: matched.controllerName,
+      controllerDeviceName: matched.controllerDeviceName,
+    });
+    return { ...this.#helpPublic(matched), controllerToken };
+  }
+
+  /** Controller ya host apne token se session ki halat dekhta hai. */
+  getHelpSession(sessionId, token) {
+    this.prune();
+    const record = this.#helpRecord(sessionId);
+    const isController = record.controllerTokenHash &&
+      typeof token === 'string' &&
+      timingSafeEqual(sha256Hex(token), record.controllerTokenHash);
+    if (!isController) this.#helpAuth(record, token, 'host');
+    return this.#helpPublic(record);
+  }
+
+  /**
+   * Controller ka encrypted session-secret payload host tak pohanchta
+   * hai. Payload opaque hai (salt/nonce/ciphertext sirf); relay
+   * secret nahi dekh sakta. Consent is ke baad host ki screen par.
+   */
+  sendHelpPayload(sessionId, token, payload) {
+    this.prune();
+    const record = this.#helpRecord(sessionId);
+    this.#helpAuth(record, token, 'controller');
+    if (record.state !== 'consent_pending') {
+      throw new RelayError(409, 'help_not_consent_pending',
+        'Session ijazat ke intezar mein nahi hai.');
+    }
+    if (!isPlainObject(payload)) {
+      throw new RelayError(400, 'invalid_payload',
+        'payload must be a JSON object.');
+    }
+    for (const key of Object.keys(payload)) {
+      if (!['salt', 'nonce', 'ciphertext'].includes(key) ||
+          typeof payload[key] !== 'string') {
+        throw new RelayError(400, 'invalid_payload',
+          'payload mein sirf salt/nonce/ciphertext ho sakta hai.');
+      }
+    }
+    const message = JSON.stringify({
+      type: 'help_payload',
+      payload,
+      controllerName: record.controllerName,
+      controllerDeviceName: record.controllerDeviceName,
+    });
+    this.#checkSize(message, 'Remote Help payload message');
+    if (!this.#helpNotifyHost(record, JSON.parse(message))) {
+      throw new RelayError(409, 'help_host_offline',
+        'Host laptop is waqt relay se jura nahi hai. Host ko app ' +
+        'khula rakhne ko kahein, phir dobara try karein.');
+    }
+    record.payloadDelivered = true;
+    return this.#helpPublic(record);
+  }
+
+  #validateHelpEnvelope(envelope, expectedKind, record) {
+    if (!isPlainObject(envelope)) {
+      throw new RelayError(400, 'invalid_envelope',
+        'envelope must be a JSON object.');
+    }
+    if (envelope.v !== undefined && envelope.v !== 1) {
+      throw new RelayError(400, 'invalid_envelope',
+        'envelope.v must be 1.');
+    }
+    if (envelope.kind !== expectedKind) {
+      throw new RelayError(400, 'invalid_envelope',
+        `envelope.kind must be "${expectedKind}".`);
+    }
+    if (typeof envelope.id !== 'string' || envelope.id.length === 0 ||
+        envelope.id.length > 128) {
+      throw new RelayError(400, 'invalid_envelope',
+        'envelope.id must be a non-empty string.');
+    }
+    if (envelope.deviceId !== record.hostDeviceId) {
+      throw new RelayError(400, 'invalid_envelope',
+        'envelope.deviceId host laptop se match nahi karta.');
+    }
+    if (envelope.origin !== 'remote-help') {
+      throw new RelayError(403, 'invalid_origin',
+        'Remote Help envelope ka origin "remote-help" lazmi hai.');
+    }
+    if (typeof envelope.ciphertext !== 'string' ||
+        envelope.ciphertext.length === 0) {
+      throw new RelayError(400, 'invalid_envelope',
+        'envelope.ciphertext must be a non-empty string.');
+    }
+    this.#checkSize(JSON.stringify(envelope), 'Envelope');
+  }
+
+  /**
+   * Controller command bhejta hai — sirf Active (ijazat shuda)
+   * session mein. Host pal bhar offline ho to command thodi der
+   * queue mein rehta hai aur reconnect par pohanchta hai.
+   */
+  postHelpCommand(sessionId, token, envelope) {
+    this.prune();
+    const record = this.#helpRecord(sessionId);
+    this.#helpAuth(record, token, 'controller');
+    if (record.state !== 'active') {
+      throw new RelayError(409, 'help_not_active',
+        'Host ne abhi ijazat nahi di ya session band hai. ' +
+        'Command nahi bheja gaya.');
+    }
+    this.#rateCheck(`help-commands:${sessionId}`,
+      this.limits.helpCommandsPerMinute, 'Remote Help commands');
+    this.#validateHelpEnvelope(envelope, 'command', record);
+    const pending = (this.helpPending[sessionId] ??= {});
+    if (pending[envelope.id] ||
+        this.helpResults[sessionId]?.[envelope.id]) {
+      throw new RelayError(409, 'duplicate_command',
+        'A command with this id already exists.');
+    }
+    if (Object.keys(pending).length >= this.limits.maxPendingPerDevice) {
+      throw new RelayError(429, 'queue_full',
+        'Bohat zyada command rukay hue hain, thodi dair ruken.');
+    }
+    const entry = {
+      commandId: envelope.id, envelope, createdAt: this.now(),
+      delivered: false,
+    };
+    pending[envelope.id] = entry;
+    const sent = this.#helpNotifyHost(record,
+      { type: 'help_command', envelope });
+    if (sent) entry.sentAt = this.now();
+    return { commandId: envelope.id, queued: !sent };
+  }
+
+  waitForHelpResult(sessionId, commandId, timeoutMs) {
+    const existing = this.helpResults[sessionId]?.[commandId];
+    if (existing) return Promise.resolve(existing.envelope);
+    if (!this.helpPending[sessionId]?.[commandId]) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      const key = `help:${sessionId}\n${commandId}`;
+      let resolvers = this.waiters.get(key);
+      if (!resolvers) {
+        resolvers = new Set();
+        this.waiters.set(key, resolvers);
+      }
+      const timer = setTimeout(() => {
+        resolvers.delete(done);
+        if (resolvers.size === 0) this.waiters.delete(key);
+        resolve(null);
+      }, Math.max(0, timeoutMs));
+      const done = (envelope) => {
+        clearTimeout(timer);
+        resolve(envelope);
+      };
+      resolvers.add(done);
+    });
+  }
+
+  getHelpResult(sessionId, token, commandId) {
+    this.prune();
+    const record = this.#helpRecord(sessionId);
+    this.#helpAuth(record, token, 'controller');
+    const done = this.helpResults[sessionId]?.[commandId];
+    if (done) {
+      return { status: 'done', commandId, envelope: done.envelope };
+    }
+    const pending = this.helpPending[sessionId]?.[commandId];
+    if (pending) {
+      return {
+        status: 'pending', commandId,
+        hostOnline: this.#helpLiveSocket(sessionId) !== null,
+        queuedMs: Math.max(0, this.now() - pending.createdAt),
+        sessionState: record.state,
+      };
+    }
+    throw new RelayError(404, 'result_not_found',
+      'Is command ka result nahi mila (session band ho gaya ho ' +
+      'sakta hai).');
+  }
+
+  /** Controller ya host HTTP se session band karta hai. */
+  endHelpSession(sessionId, token, reason) {
+    this.prune();
+    const record = this.#helpRecord(sessionId);
+    const isController = record.controllerTokenHash &&
+      typeof token === 'string' &&
+      timingSafeEqual(sha256Hex(token), record.controllerTokenHash);
+    if (!isController) this.#helpAuth(record, token, 'host');
+    const cleanReason = cleanShortString(reason, 60,
+      isController ? 'controller_end' : 'host_stop');
+    if (this.#helpEnd(record, 'ended', cleanReason) && isController) {
+      this.#helpNotifyHost(record,
+        { type: 'help_ended', reason: cleanReason });
+    }
+    return this.#helpPublic(record);
+  }
+
+  /** Host apni help socket jorta hai (session token se). */
+  authHelpHost({ sessionId, hostToken } = {}, socket, rateKey) {
+    if (rateKey) this.#rateCheck(`help-auth:${rateKey}`,
+      this.limits.authAttemptsPerMinute, 'Remote Help auth attempts');
+    this.prune();
+    const record = this.#helpRecord(sessionId);
+    this.#helpAuth(record, hostToken, 'host');
+    if (record.state === 'ended' || record.state === 'rejected' ||
+        record.state === 'expired') {
+      throw new RelayError(410, 'help_session_ended',
+        'Yah Remote Help session band ho chuka hai. Naya code banayein.');
+    }
+    if (socket) {
+      const old = this.helpSockets.get(sessionId);
+      if (old && old !== socket) {
+        try { old.close(4000, 'replaced by new connection'); }
+        catch { /* already gone */ }
+      }
+      this.helpSockets.set(sessionId, socket);
+      // Queue walay command reconnect par dobara pohancha do
+      // (host duplicate par cached result deta hai).
+      const queued = Object.values(this.helpPending[sessionId] ?? {})
+        .sort((a, b) => a.createdAt - b.createdAt);
+      for (const entry of queued) {
+        if (this.now() - entry.createdAt >=
+            this.limits.offlineQueueMs && !entry.sentAt) continue;
+        try {
+          socket.send(JSON.stringify(
+            { type: 'help_command', envelope: entry.envelope }));
+          entry.sentAt = this.now();
+        } catch {
+          this.helpSockets.delete(sessionId);
+          break;
+        }
+      }
+    }
+    return this.#helpPublic(record);
+  }
+
+  detachHelpSocket(sessionId, socket) {
+    if (this.helpSockets.get(sessionId) === socket) {
+      this.helpSockets.delete(sessionId);
+    }
+  }
+
+  /**
+   * Host socket se aya message: consent, result, end, ping.
+   * Consent sirf consent_pending halat mein qabool hai — relay par
+   * bhi ijazat ke baghair Active nahi banta.
+   */
+  handleHelpHostMessage(sessionId, raw) {
+    if (typeof raw !== 'string') {
+      throw new RelayError(400, 'invalid_message',
+        'Device messages must be JSON text.');
+    }
+    this.#checkSize(raw, 'Remote Help message');
+    let msg;
+    try { msg = JSON.parse(raw); } catch {
+      throw new RelayError(400, 'invalid_message',
+        'Device message is not valid JSON.');
+    }
+    if (!isPlainObject(msg) || typeof msg.type !== 'string') {
+      throw new RelayError(400, 'invalid_message',
+        'Device message must be an object with a type.');
+    }
+    const record = this.#helpRecord(sessionId);
+    if (msg.type === 'ping') {
+      const seq = (typeof msg.seq === 'number' &&
+          Number.isFinite(msg.seq)) ||
+        (typeof msg.seq === 'string' && msg.seq.length <= 32)
+        ? msg.seq : null;
+      return { type: 'ping', reply: { type: 'pong', seq } };
+    }
+    this.prune();
+    switch (msg.type) {
+      case 'help_consent': {
+        if (record.state !== 'consent_pending') {
+          throw new RelayError(409, 'help_not_consent_pending',
+            'Ijazat is waqt nahi di ja sakti (session ki halat: ' +
+            record.state + ').');
+        }
+        if (msg.decision === 'allow') {
+          record.state = 'active';
+          record.consentAt = this.now();
+          return { type: 'help_consent', state: 'active' };
+        }
+        if (msg.decision === 'reject') {
+          this.#helpEnd(record, 'rejected', 'host_rejected');
+          return { type: 'help_consent', state: 'rejected' };
+        }
+        throw new RelayError(400, 'invalid_consent',
+          'decision "allow" ya "reject" hona chahiye.');
+      }
+      case 'help_result': {
+        this.#validateHelpEnvelope(msg.envelope, 'result', record);
+        const commandId = msg.envelope.id;
+        const results = (this.helpResults[sessionId] ??= {});
+        results[commandId] = {
+          commandId, envelope: msg.envelope,
+          completedAt: this.now(),
+        };
+        const entries = Object.values(results)
+          .sort((a, b) => a.completedAt - b.completedAt);
+        while (entries.length > this.limits.maxResultsPerDevice) {
+          delete results[entries.shift().commandId];
+        }
+        if (this.helpPending[sessionId]) {
+          delete this.helpPending[sessionId][commandId];
+        }
+        const key = `help:${sessionId}\n${commandId}`;
+        const resolvers = this.waiters.get(key);
+        if (resolvers) {
+          this.waiters.delete(key);
+          for (const resolve of resolvers) resolve(msg.envelope);
+        }
+        return {
+          type: 'help_result', commandId,
+          reply: { type: 'result_ack', commandId },
+        };
+      }
+      case 'help_end': {
+        const reason = cleanShortString(msg.reason, 60, 'host_stop');
+        this.#helpEnd(record, 'ended', reason);
+        return { type: 'help_end', state: record.state };
+      }
+      default:
+        throw new RelayError(400, 'unknown_message_type',
+          `Unknown Remote Help message type "${msg.type}".`);
+    }
+  }
+
   // -- housekeeping / persistence ------------------------------------------
 
   /**
@@ -1104,6 +1647,45 @@ export class RelayCore {
         delete this.pairings[pairingId];
       }
     }
+    // Remote Help expiry: code/consent waqt par khatam, active
+    // session zyada se zyada helpMaxSessionMs. Band record thodi
+    // der rehta hai taake controller ko wajah mil jaye.
+    for (const [sessionId, record] of Object.entries(this.helpSessions)) {
+      if (record.state === 'waiting' && t >= record.codeExpiresAt) {
+        this.#helpEnd(record, 'expired', 'code_expired');
+        this.#helpNotifyHost(record,
+          { type: 'help_ended', reason: 'code_expired' });
+      } else if (record.state === 'consent_pending' &&
+          record.consentExpiresAt && t >= record.consentExpiresAt) {
+        this.#helpEnd(record, 'expired', 'consent_expired');
+        this.#helpNotifyHost(record,
+          { type: 'help_ended', reason: 'consent_expired' });
+      } else if (record.state === 'active' && record.consentAt &&
+          t >= record.consentAt + this.limits.helpMaxSessionMs) {
+        this.#helpEnd(record, 'ended', 'session_timeout');
+        this.#helpNotifyHost(record,
+          { type: 'help_ended', reason: 'session_timeout' });
+      }
+      if ((record.state === 'ended' || record.state === 'rejected' ||
+           record.state === 'expired') && record.endedAt &&
+          t - record.endedAt >= this.limits.helpRecordRetentionMs) {
+        delete this.helpSessions[sessionId];
+        delete this.helpPending[sessionId];
+        delete this.helpResults[sessionId];
+        this.helpSockets.delete(sessionId);
+      }
+    }
+    for (const [sessionId, pending] of Object.entries(this.helpPending)) {
+      for (const [commandId, entry] of Object.entries(pending)) {
+        const expired = entry.sentAt
+          ? t - entry.createdAt >= this.limits.resultRetentionMs
+          : t - entry.createdAt >= this.limits.offlineQueueMs;
+        if (expired) delete pending[commandId];
+      }
+      if (Object.keys(pending).length === 0) {
+        delete this.helpPending[sessionId];
+      }
+    }
   }
 
   /**
@@ -1130,7 +1712,9 @@ export class RelayCore {
     // never read back, never re-exported.
   }
 
-  /** Full state including pending/results (tests, debugging). */
+  /** Full state including pending/results (tests, debugging).
+   * Remote Help sessions yahan sirf test/debug ke liye hain;
+   * exportPersisted mein woh kabhi nahi jate (restart = band). */
   exportState() {
     return JSON.parse(JSON.stringify({
       version: 1,
@@ -1138,6 +1722,7 @@ export class RelayCore {
       devices: this.devices,
       pending: this.pending,
       results: this.results,
+      helpSessions: this.helpSessions,
     }));
   }
 

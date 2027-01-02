@@ -179,6 +179,20 @@ _CATEGORY_TEXT: dict[str, tuple[str, str, str]] = {
         "Open the PC Agent app on the PC and do it there (backup ke liye "
         "Khyal page par folder chunein).",
     ),
+    "remote_help_forbidden": (
+        "This is outside the Remote Help scope. The host consented to "
+        "fixing their laptop in this session only: no clipboard reading, "
+        "no work that outlives the session (tasks/schedules/connectors), "
+        "no hiding control, erasing logs, or disabling security.",
+        "Yeh kaam Remote Help ke scope se bahar hai. Host ne sirf is "
+        "session mein laptop theek karne ki ijazat di hai: clipboard "
+        "parhna, session se aage rehne wala kaam (task/schedule/"
+        "connector), control chhupana, log mitana ya hifazat band "
+        "karna kabhi nahi hoga.",
+        "Laptop theek karne ka kaam session ke andar karein. Password/"
+        "OTP host khud likhega; sensitive/admin kaam par host apne "
+        "laptop par ijazat dega.",
+    ),
     "account_login_by_agent": (
         "The agent never logs any Gmail/account in anywhere. Login is "
         "done by you, in the app/website on the PC; the agent must not "
@@ -549,6 +563,10 @@ _DESTRUCTIVE_SHELL = [re.compile(p, re.IGNORECASE) for p in (
 
 
 def _is_sensitive(command_type: str | None, params: dict | None) -> bool:
+    # Admin elevation hamesha sensitive (agent bhi yahi kehta hai).
+    if command_type in ("shell.run", "app.open") and params \
+            and params.get("elevated") is True:
+        return True
     if command_type in _SENSITIVE_TYPES:
         return True
     if command_type == "shell.run":
@@ -584,6 +602,46 @@ def check_voice(command_type: str | None, params: dict | None) -> PolicyDecision
             or ctype in ("workspace.archive", "task.cancel") \
             or _is_sensitive(ctype, params):
         return _refusal("voice_security_refused", ctype)
+    return PolicyDecision(allowed=True)
+
+
+# Remote Help (host ki ijazat wala full control): session se aage
+# rehne wala / account-kharcha kaam aur clipboard parhna mana hai.
+# Agent (RemoteHelpPolicy) asal gate hai, yah usi ka mirror hai.
+_REMOTE_HELP_FORBIDDEN_TYPES = {
+    "clipboard.get", "task.create", "task.resume", "pipeline.create",
+    "connector.use", "connector.register", "connector.remove",
+    "shell.schedulecreate", "shell.approvalapprove",
+    "shell.approvaldeny", "workspace.archive",
+    "security.evidenceexport",
+}
+_REMOTE_HELP_FORBIDDEN_PATTERNS = [re.compile(p, re.IGNORECASE) for p in (
+    r"(taskkill|stop-process|kill)[^\n]{0,60}\bpcagent\b",
+    r"(activity|security|remote-help)\.jsonl",
+    r"(set-mppreference|disable[^\n]{0,30}(defender|antivirus|firewall)|"
+    r"netsh[^\n]{0,40}firewall[^\n]{0,40}\boff\b|"
+    r"sc(\.exe)?\s+(stop|config)[^\n]{0,30}(windefend|mpssvc))",
+    r"(schtasks\s+/create|new-scheduledtask|register-scheduledtask|"
+    r"currentversion\\run\b)",
+)]
+
+
+def check_remote_help(command_type: str | None,
+                      params: dict | None) -> PolicyDecision:
+    """Remote Help scope mirror: full control, lekin hamesha-mana
+    kaam (password/OTP/payment/ghalat) policy text se, aur session
+    se aage rehne wala kaam yahan se mana. Sensitive/admin kaam
+    host ki apne laptop par ijazat se hoga — controller ka
+    --approved wahan kafi nahi, is liye yahan mana nahi hai."""
+    ctype = (command_type or "").lower()
+    if ctype in _REMOTE_HELP_FORBIDDEN_TYPES:
+        return _refusal("remote_help_forbidden", ctype)
+    strings: list[str] = []
+    _collect_strings(params or {}, strings)
+    for text in strings:
+        if any(rx.search(text)
+               for rx in _REMOTE_HELP_FORBIDDEN_PATTERNS):
+            return _refusal("remote_help_forbidden", "pattern")
     return PolicyDecision(allowed=True)
 
 
@@ -664,7 +722,11 @@ def check_command(task_text: str | None, command_type: str | None,
     decision = check_secret_in_chat(task_text, command_type, params)
     if not decision.allowed:
         return decision
-    if (origin or "chat").lower() != "chat":
+    if (origin or "chat").lower() == "remote-help":
+        decision = check_remote_help(command_type, params)
+        if not decision.allowed:
+            return decision
+    elif (origin or "chat").lower() != "chat":
         decision = check_voice(command_type, params)
         if not decision.allowed:
             return decision

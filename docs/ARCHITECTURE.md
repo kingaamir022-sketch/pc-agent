@@ -90,3 +90,17 @@ testing/direct use. The command core is transport-agnostic.
   install (README explains More info → Run anyway).
 - Voice input lives in the Muse (voice notes/dictation); the agent app
   itself has no microphone UI in v1.
+
+## Remote Help
+
+Remote Help reuses the same relay, encrypted envelopes, dispatcher
+and OS layer instead of adding a second remote-control stack. The
+host creates a one-time code, the controller joins with an
+encrypted ephemeral session secret, and the host explicitly grants
+consent on their own screen before any command is accepted.
+Commands use origin `remote-help`, are bound to the consented
+session, remain subject to policy/permission/STOP gates, and are
+logged on the host. Sensitive/admin work requires host approval;
+Windows UAC stays local to the host. Relay help sessions are
+memory-only, so a relay restart ends them and leaves no permanent
+access. See `docs/REMOTE-HELP.md` and PROTOCOL section 14.

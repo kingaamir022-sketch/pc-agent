@@ -11,7 +11,7 @@ namespace PcAgent.App;
 /// Closing the window minimizes to tray. Every control from v0.1.x is
 /// kept and wired exactly as before — only the layout/design changed.
 /// </summary>
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private readonly AgentHost _host;
     private readonly StartupTiming? _timing;
@@ -346,6 +346,7 @@ public sealed class MainForm : Form
         ("chats", "chats", "Chats"),
         ("settings", "settings", "Settings"),
         ("log", "log", "Activity Log"),
+        ("remotehelp", "pairing", "Remote Help"),
     };
 
     public MainForm(AgentHost host, StartupTiming? timing = null)
@@ -3149,6 +3150,7 @@ public sealed class MainForm : Form
                 case "chats": BuildChats(); break;
                 case "settings": BuildSettings(); break;
                 case "log": BuildLog(); break;
+                case "remotehelp": BuildRemoteHelp(); break;
                 default: return true;
             }
             // Baad mein bana page bhi asal DPI par scale ho.

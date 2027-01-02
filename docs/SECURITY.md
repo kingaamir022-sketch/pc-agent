@@ -310,3 +310,31 @@ that purchases, upgrades or subscribes (purchase text is refused in
 agent + controller). External platforms' plans/credits are theirs and
 optional; Muse AI chat uses the user's existing Muse access. Free
 tiers are used lawfully within terms — no limit evasion.
+
+## Remote Help — consent-first full control
+
+Remote Help is separate from permanent pairing and creates no
+permanent access. A one-time code is not consent: no command runs
+until the host approves on the consent screen on their own laptop.
+The code is short-lived and single-use; wrong joins burn it; the
+relay stores only hashes and cannot read the session secret or
+command envelopes. During an active session the host sees a
+persistent banner with the controller name, elapsed time, last
+action and a stop button. The host can stop at any time; STOP,
+app/PC restart, disconnect, idle timeout and the maximum session
+limit also end control and require a new code and new consent.
+
+Full repair scope is available only inside that consented session
+and remains subject to PolicyGuard, permission categories,
+local-only restrictions and host approval for sensitive/admin
+work. Password/OTP entry, payment, illegal work, clipboard
+reading, persistence, hiding/disabling the agent, deleting logs,
+disabling Defender/Firewall and work that outlives consent are
+refused. Windows UAC and any admin password stay local to the
+host; the controller cannot see or operate the secure desktop.
+Every Remote Help event and command name/result is written to the
+host's append-only `remote-help.jsonl`; codes, typed text, scripts,
+file contents, screenshots and secrets are not logged. Relay help
+sessions are memory-only and are never persisted. No system is
+100% hack-proof; the protection is consent, visibility, logging,
+short-lived sessions and no access remaining after the session.

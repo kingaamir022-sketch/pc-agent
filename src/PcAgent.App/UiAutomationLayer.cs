@@ -54,8 +54,11 @@ public sealed partial class WindowsOsLayer
     public Task<UiDisplayInfo> UiDisplayAsync(CancellationToken ct) =>
         Task.FromResult(DisplayInfo());
 
+    // Element null = Win32 fallback element (UIA initializer
+    // fail ho to Hwnd se click/type hoga, digest khali nahi).
     private sealed record Collected(
-        AutomationElement Element, UiElementInfo Info);
+        AutomationElement? Element, UiElementInfo Info,
+        IntPtr Hwnd = default);
 
     private static string PatternName(AutomationPattern p) =>
         p == InvokePattern.Pattern ? "invoke"
@@ -202,9 +205,115 @@ public sealed partial class WindowsOsLayer
     /// mein ati thi. Waqt hadd 2.5s, raw hadd maxRaw (queue
     /// bhi hadd ke andar, result+queue kabhi maxRaw se zyada
     /// nahi).</summary>
+    private static bool _uiaPreloaded;
+    private static void PreloadUiaProviders()
+    {
+        if (_uiaPreloaded) return;
+        _uiaPreloaded = true;
+        // Single-file bundle se providers pehle load karo:
+        // Automation ka initializer file path se load karta
+        // hai, pehle se loaded assembly mil jaye to woh
+        // rasta nahi leta.
+        try
+        {
+            System.Reflection.Assembly.Load(
+                "UIAutomationClientSideProviders");
+        }
+        catch { }
+        try
+        {
+            var dir = AppContext.BaseDirectory;
+            var path = System.IO.Path.Combine(dir,
+                "UIAutomationClientSideProviders.dll");
+            if (System.IO.File.Exists(path))
+                System.Reflection.Assembly.LoadFrom(path);
+        }
+        catch { }
+    }
+
     private List<Collected> CollectElements(int maxRaw = 2500)
     {
         maxRaw = Math.Clamp(maxRaw, 10, 2500);
+        PreloadUiaProviders();
+        try
+        {
+            return CollectElementsUia(maxRaw);
+        }
+        catch
+        {
+            // UIA type initializer phir bhi fail ho to
+            // ui.digest/ui.click marna nahi chahiye:
+            // Win32 child-window tree se naam/bounds wala
+            // asal digest, click BM_CLICK/center se.
+            return CollectElementsWin32(maxRaw);
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(
+        IntPtr hWnd, EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(
+        IntPtr hWnd, System.Text.StringBuilder text, int count);
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(
+        IntPtr hWnd, out RectStruct rect);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetFocus();
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectStruct
+    { public int Left, Top, Right, Bottom; }
+
+    private List<Collected> CollectElementsWin32(int maxRaw)
+    {
+        var result = new List<Collected>();
+        var roots = new List<IntPtr>();
+        var fg = GetForegroundWindow();
+        if (fg != IntPtr.Zero) roots.Add(fg);
+        foreach (var pill in OwnPillWindows(fg))
+            roots.Add(pill);
+        void Add(IntPtr h, int depth)
+        {
+            if (result.Count >= maxRaw) return;
+            var nameSb = new System.Text.StringBuilder(512);
+            GetWindowText(h, nameSb, nameSb.Capacity);
+            var classSb = new System.Text.StringBuilder(256);
+            GetClassName(h, classSb, classSb.Capacity);
+            GetWindowRect(h, out var r);
+            var cls = classSb.ToString();
+            var type = cls.Contains("Button",
+                    StringComparison.OrdinalIgnoreCase)
+                ? "Button"
+                : cls.Contains("Edit",
+                    StringComparison.OrdinalIgnoreCase)
+                ? "Edit" : cls;
+            result.Add(new Collected(null, new UiElementInfo(
+                nameSb.ToString(), "", type, cls,
+                r.Left, r.Top,
+                Math.Max(0, r.Right - r.Left),
+                Math.Max(0, r.Bottom - r.Top),
+                IsWindowEnabled(h), !IsWindowVisible(h),
+                GetFocus() == h, false,
+                new List<string> { "win32" },
+                type == "Edit" ? nameSb.ToString() : null,
+                depth, result.Count), h));
+        }
+        foreach (var root in roots)
+        {
+            Add(root, 0);
+            EnumChildWindows(root, (h, _) =>
+            {
+                Add(h, 1);
+                return result.Count < maxRaw;
+            }, IntPtr.Zero);
+        }
+        return result;
+    }
+
+    private List<Collected> CollectElementsUia(int maxRaw)
+    {
         var hwnd = GetForegroundWindow();
         var pillWindows = OwnPillWindows(hwnd);
         // Patti ke liye jagah mehfooz: foreground tree
@@ -499,6 +608,9 @@ public sealed partial class WindowsOsLayer
         string strategy = "none";
         string? readback = null;
         bool? exact = null;
+        if (el is null)
+            return await Win32ActAsync(target, request, ct)
+                .ConfigureAwait(false);
         try
         {
             switch (request.Action)
@@ -613,6 +725,106 @@ public sealed partial class WindowsOsLayer
                   request.Text ?? "") + ".";
         return new UiActionResult(ok, strategy, attempts, info,
             readback, exact, detail);
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessage(
+        IntPtr hWnd, uint msg, IntPtr wParam, string? lParam);
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(
+        PointStruct point);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr hWnd);
+
+    /// <summary>UIA na chale to Win32 asal action: Button
+    /// par BM_CLICK, warna center click sirf tab jab point
+    /// ke neeche wahi hwnd ho; type WM_SETTEXT + readback.</summary>
+    private async Task<UiActionResult> Win32ActAsync(
+        Collected target, UiActionRequest request,
+        CancellationToken ct)
+    {
+        var info = target.Info;
+        var hwnd = target.Hwnd;
+        try
+        {
+            switch (request.Action)
+            {
+                case "click":
+                case "toggle":
+                case "select":
+                    if (info.ClassName.Contains("Button",
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        SendMessage(hwnd, 0x00F5 /*BM_CLICK*/,
+                            IntPtr.Zero, null);
+                        return new UiActionResult(true,
+                            "win32-bm-click", 1, info, null,
+                            null, $"\"{info.Name}\" win32 " +
+                            "BM_CLICK se ho gaya.");
+                    }
+                    var under = WindowFromPoint(new PointStruct
+                    { X = info.CenterX, Y = info.CenterY });
+                    if (under != hwnd)
+                        return new UiActionResult(false,
+                            "win32-refused", 1, info, null, null,
+                            "Center ke neeche wahi element " +
+                            "nahi — andha click nahi kiya.");
+                    await MouseClickAsync(info.CenterX,
+                        info.CenterY, request.Button,
+                        request.Count, ct).ConfigureAwait(false);
+                    return new UiActionResult(true,
+                        "win32-center-click", 1, info, null,
+                        null, $"\"{info.Name}\" center " +
+                        "click ho gaya (hwnd confirm).");
+                case "type":
+                    var text = request.Text ?? "";
+                    var beforeSb =
+                        new System.Text.StringBuilder(4096);
+                    GetWindowText(hwnd, beforeSb,
+                        beforeSb.Capacity);
+                    var expected = request.ClearFirst
+                        ? text : beforeSb.ToString() + text;
+                    SendMessage(hwnd, 0x000C /*WM_SETTEXT*/,
+                        IntPtr.Zero, expected);
+                    var afterSb =
+                        new System.Text.StringBuilder(4096);
+                    GetWindowText(hwnd, afterSb,
+                        afterSb.Capacity);
+                    var readback = afterSb.ToString();
+                    var exact = TypingVerify.Exact(
+                        readback, expected);
+                    return new UiActionResult(exact,
+                        "win32-settext", 1, info, readback,
+                        exact, exact
+                            ? "Type readback exact hai."
+                            : TypingVerify.Explain(readback,
+                                expected));
+                case "focus":
+                    SetFocus(hwnd);
+                    return new UiActionResult(true,
+                        "win32-focus", 1, info, null, null,
+                        "Focus ho gaya.");
+                case "scroll":
+                    await MouseScrollAsync(info.CenterX,
+                        info.CenterY,
+                        request.ScrollDeltaY == 0
+                            ? -3 : request.ScrollDeltaY,
+                        0, ct).ConfigureAwait(false);
+                    return new UiActionResult(true,
+                        "win32-scroll", 1, info, null, null,
+                        "Scroll ho gaya.");
+                default:
+                    return new UiActionResult(false, "none", 0,
+                        info, null, null,
+                        "Maloom action nahi: " +
+                        request.Action);
+            }
+        }
+        catch (Exception ex)
+        {
+            return new UiActionResult(false, "win32", 1, info,
+                null, null, "Win32 action fail: " + ex.Message);
+        }
     }
 
     /// <summary>Click tartib: Invoke -> Toggle -> Selection ->
