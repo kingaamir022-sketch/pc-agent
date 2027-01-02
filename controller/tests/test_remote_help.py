@@ -182,8 +182,9 @@ class RemoteHelpCliTest(unittest.TestCase):
         self.assertEqual(out["state"], "active")
         self.assertRegex(out["fingerprint"],
                          r"^[A-Z2-9]{4}-[A-Z2-9]{4}$")
-        mode = os.stat(self.session_file).st_mode & 0o777
-        self.assertEqual(mode, 0o600)
+        if os.name != "nt":  # Windows has ACLs, not POSIX mode bits
+            mode = os.stat(self.session_file).st_mode & 0o777
+            self.assertEqual(mode, 0o600)
 
         code, out = run_cli(relay, [
             "remote-help-send", "--type", "shell.run",
